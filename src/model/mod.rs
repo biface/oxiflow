@@ -19,8 +19,7 @@ pub use discretized::DiscretizedModel;
 pub use fields::{Evolution, FieldDefinition, FieldRank, Transport};
 pub use initial_condition::PrescribedInitialState;
 pub use spec::{InitialStateSpec, ModelSpec};
-pub use traits::PhysicalModel;
-pub use traits::RequiresContext;
+pub use traits::{PhysicalModel, PointwiseField, RequiresContext};
 
 // ── Test models ───────────────────────────────────────────────────────────────
 //

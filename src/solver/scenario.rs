@@ -16,14 +16,14 @@ use std::sync::Arc;
 
 use crate::boundary::{BoundaryCondition, BoundaryConditionSpec};
 use crate::context::error::OxiflowError;
-use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
-use crate::discretization::support::BoundSupports;
+use crate::discretization::support::{BoundSupport, BoundSupports};
 use crate::discretization::{FieldSupport, FieldSupports};
 use crate::mesh::{Discretization, Mesh, MeshSpec, UniformGrid1D};
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
+use crate::solver::initialisation::initial_state;
 
 // ── DomainId ──────────────────────────────────────────────────────────────────
 
@@ -140,6 +140,11 @@ impl Domain {
     /// mesh. The model does not know its supports: the same one runs on
     /// other supports by changing the domain (INV-8).
     ///
+    /// The binding is checked with the initial state, by
+    /// [`Scenario::validate`] and by the solvers: a field the model does not
+    /// define, a field bound twice or a support of another dimension than the
+    /// mesh is an `OxiflowError::InvalidDomain`.
+    ///
     /// # Examples
     ///
     /// The velocity of an acoustic model on the midpoints of the grid that
@@ -184,6 +189,11 @@ impl Domain {
     ) -> Self {
         self.bound_supports = self.bound_supports.with(field.into(), support);
         self
+    }
+
+    /// The supports bound to fields, in the order of the calls.
+    pub(crate) fn bound_supports(&self) -> &[BoundSupport] {
+        self.bound_supports.as_slice()
     }
 
     /// The supports of the fields, over the mesh of the domain: what the
@@ -386,7 +396,8 @@ impl TryFrom<DomainSpec> for Domain {
             boundary_conditions,
             bound_supports: BoundSupports::default(),
         };
-        check_domain(&domain)?;
+        check_mesh(&domain)?;
+        initial_state(&domain, 0.0)?;
         Ok(domain)
     }
 }
@@ -667,30 +678,47 @@ impl Scenario {
     /// Verifies that at least one domain is present, that no two domains
     /// share an identifier, that every coupling interface names two domains
     /// of the scenario ([#230](https://github.com/biface/oxiflow/issues/230)),
-    /// that no domain has an empty mesh, and that each domain's initial state
-    /// has one row per mesh node: the length of a `ScalarField`, the row
-    /// count of a `VectorField`, against `mesh.n_dof()`. Other `ContextValue`
-    /// variants are not sized by the mesh and are left unchecked. The initial
-    /// state is checked here because [`PhysicalModel::initial_state`] cannot
-    /// report an error, and a state prescribed from outside the model
-    /// ([`PrescribedInitialState`]) can be of any size.
+    /// that no domain has an empty mesh, and that the initial state of each
+    /// domain can be built and has the shape of its fields
+    /// ([`initial_state`]):
+    ///
+    /// - a model that defines fields ([`PhysicalModel::fields`]) has each of
+    ///   them bound to one support at most, of the dimension of the mesh, and
+    ///   an initial state with as many rows as the support has unknowns and
+    ///   as many components as the definition gives;
+    /// - for a model that defines none, the length of a `ScalarField` or the
+    ///   row count of a `VectorField` is the number of nodes of the mesh. The
+    ///   other `ContextValue` variants are not sized by the mesh and are left
+    ///   unchecked.
     ///
     /// Context requirements are not checked here: a requirement that no
     /// calculator provides is reported when the calculator chain is built
     /// ([`build_calculator_chain`](crate::solver::chain::build_calculator_chain)).
     ///
+    /// This method builds the initial states and drops them.
     /// [`Solver::solve`](crate::solver::Solver::solve) and the orchestrator
-    /// call it before the first step; a caller that drives
+    /// make the same checks before the first step, on the state they start
+    /// from; a caller that drives
     /// [`SteppableSolver::step`](crate::solver::methods::SteppableSolver::step)
-    /// in its own loop calls it itself.
+    /// in its own loop calls this method, or `initial_state`, itself.
     ///
     /// # Errors
     ///
     /// `OxiflowError::InvalidDomain` if the scenario has no domain, if two
     /// domains share an identifier, if an interface names a domain the
-    /// scenario does not hold, if a domain's mesh is empty, or if a domain's
-    /// initial state does not match its mesh.
+    /// scenario does not hold, if a domain's mesh is empty; and the errors of
+    /// `initial_state`.
     pub fn validate(&self) -> Result<(), OxiflowError> {
+        self.check_structure()?;
+        self.domains
+            .iter()
+            .try_for_each(|domain| initial_state(domain, self.t_start).map(drop))
+    }
+
+    /// The part of [`validate`](Self::validate) that does not need the
+    /// initial states: the solvers call it, then build each state, checked,
+    /// once.
+    pub(crate) fn check_structure(&self) -> Result<(), OxiflowError> {
         if self.domains.is_empty() {
             return Err(OxiflowError::InvalidDomain(
                 "Scenario has no domains".into(),
@@ -698,7 +726,7 @@ impl Scenario {
         }
         check_unique_ids(&self.domains)?;
         self.check_interfaces()?;
-        self.domains.iter().try_for_each(check_domain)
+        self.domains.iter().try_for_each(check_mesh)
     }
 
     /// Checks that every coupling interface names two domains of the
@@ -732,25 +760,11 @@ fn check_unique_ids(domains: &[Domain]) -> Result<(), OxiflowError> {
     Ok(())
 }
 
-/// Checks that `domain` has a non-empty mesh and an initial state sized by
-/// it: the per-domain part of [`Scenario::validate`], also run on a domain
-/// built from a [`DomainSpec`].
-fn check_domain(domain: &Domain) -> Result<(), OxiflowError> {
-    let n_dof = domain.mesh.n_dof();
-    if n_dof == 0 {
+/// Checks that `domain` has a non-empty mesh.
+fn check_mesh(domain: &Domain) -> Result<(), OxiflowError> {
+    if domain.mesh.n_dof() == 0 {
         return Err(OxiflowError::InvalidDomain(format!(
             "domain '{}' has empty mesh",
-            domain.id
-        )));
-    }
-    let rows = match domain.model.initial_state(domain.mesh.as_ref()) {
-        ContextValue::ScalarField(field) => Some(field.len()),
-        ContextValue::VectorField(field) => Some(field.nrows()),
-        _ => None,
-    };
-    if let Some(rows) = rows.filter(|&rows| rows != n_dof) {
-        return Err(OxiflowError::InvalidDomain(format!(
-            "domain '{}': initial state has {rows} rows, its mesh has {n_dof} nodes",
             domain.id
         )));
     }

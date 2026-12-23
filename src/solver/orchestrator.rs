@@ -55,15 +55,17 @@
 //!    calculators are those of the shared chain.
 //! 3. **Guard against divergence** across all domains.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::context::error::OxiflowError;
 use crate::context::quantity::PhysicalQuantity;
 use crate::context::state::MultiDomainState;
-use crate::context::{ContextCalculator, ContextValue};
+use crate::context::{ComputeContext, ContextCalculator, ContextValue};
 use crate::coupling::{CouplingContext, CouplingOperator};
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::{StepControl, TimeConfiguration};
+use crate::solver::initialisation::initial_state;
 use crate::solver::methods::{
     check_finite, context_for, enforce_boundary_conditions, SteppableSolver,
 };
@@ -208,10 +210,10 @@ impl MultiDomainSimulationResult {
 #[derive(Default)]
 pub struct MultiDomainOrchestrator {
     solvers: HashMap<DomainId, Box<dyn SteppableSolver>>,
-    /// The `PhysicalQuantity` each domain's primary state is keyed under
-    /// in `MultiDomainState` — convention established by
-    /// `tests/coupling_proto.rs` (v0.3.0): the caller picks one explicitly,
-    /// `PhysicalModel` does not declare it itself.
+    /// The `PhysicalQuantity` the caller keys a domain's state under in
+    /// `MultiDomainState` ([`with_domain`](Self::with_domain)). A domain
+    /// registered through [`with_solver`](Self::with_solver) has no entry:
+    /// its keys are the quantities its model defines.
     quantities: HashMap<DomainId, PhysicalQuantity>,
     /// Phase-1 dispatch threshold ([DA-048](https://github.com/biface/oxiflow/issues/140) consequence) — gates the
     /// "advance every domain" pass between a sequential loop and a Rayon
@@ -315,13 +317,43 @@ impl MultiDomainOrchestrator {
         self
     }
 
+    /// Registers the solver of `domain_id`, whose model defines its fields
+    /// ([`PhysicalModel::fields`](crate::model::PhysicalModel::fields)).
+    ///
+    /// Each field is then an entry of the
+    /// [`MultiDomainState`], under the quantity of its definition: this is
+    /// how a coupling reads and writes one field of a domain that has
+    /// several. [`with_domain`](Self::with_domain) is for a domain of one
+    /// field, under a quantity the caller gives.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use oxiflow::solver::methods::RK4Solver;
+    /// use oxiflow::solver::orchestrator::MultiDomainOrchestrator;
+    /// use oxiflow::solver::DomainId;
+    ///
+    /// let orchestrator = MultiDomainOrchestrator::new()
+    ///     .with_solver(DomainId::new("pipe"), Box::new(RK4Solver));
+    /// ```
+    pub fn with_solver(mut self, domain_id: DomainId, solver: Box<dyn SteppableSolver>) -> Self {
+        self.quantities.remove(&domain_id);
+        self.solvers.insert(domain_id, solver);
+        self
+    }
+
     /// Runs the orchestrated simulation and returns the collected states.
     ///
     /// # Errors
     ///
     /// - `OxiflowError::InvalidDomain` if any domain in `scenario` has no
-    ///   registered solver/quantity, if `scenario` has no domains, or if
-    ///   `dt`/`t_end` are invalid.
+    ///   registered solver, if `scenario` has no domains, or if `dt`/`t_end`
+    ///   are invalid.
+    /// - `OxiflowError::InvalidDomain` if a domain registered through
+    ///   [`with_solver`](Self::with_solver) has a model that defines no
+    ///   field, or if one registered through
+    ///   [`with_domain`](Self::with_domain) has a model that defines several,
+    ///   or one of another quantity.
     /// - `OxiflowError::InvalidDomain` if `config.time.step_control` is not
     ///   `StepControl::Fixed` ([DA-031](https://github.com/biface/oxiflow/issues/82) v1 scope).
     pub fn run(
@@ -329,7 +361,7 @@ impl MultiDomainOrchestrator {
         scenario: &Scenario,
         config: &OrchestratorConfig,
     ) -> Result<MultiDomainSimulationResult, OxiflowError> {
-        scenario.validate()?;
+        scenario.check_structure()?;
 
         if scenario.n_domains() == 0 {
             return Err(OxiflowError::InvalidDomain(
@@ -344,6 +376,12 @@ impl MultiDomainOrchestrator {
                 )));
             }
         }
+
+        let keys = scenario
+            .domains()
+            .iter()
+            .map(|domain| Ok((domain.id.clone(), self.state_keys(domain)?)))
+            .collect::<Result<HashMap<_, _>, OxiflowError>>()?;
 
         let dt = match &config.time.step_control {
             StepControl::Fixed { dt } => *dt,
@@ -383,10 +421,10 @@ impl MultiDomainOrchestrator {
         // ── Initial state — one entry per domain ────────────────────────────
         let mut multi_state = MultiDomainState::new();
         for domain in scenario.domains() {
-            let quantity = self.quantity_for(&domain.id)?;
-            let mut initial = domain.model.initial_state(domain.mesh.as_ref());
+            let mut initial = initial_state(domain, t_start)?;
+            self.solvers[&domain.id].complete_initial_state(domain, &mut initial, t_start)?;
             enforce_boundary_conditions(domain, &chain, &mut initial, t_start, dt)?;
-            multi_state.set(domain.id.clone(), quantity, initial);
+            keys[&domain.id].store(&mut multi_state, &domain.id, initial)?;
         }
 
         // Per-domain history buffers, sized to each domain's own solver
@@ -431,6 +469,7 @@ impl MultiDomainOrchestrator {
             // O(domain count), not the numerical work itself.
             let results: Vec<DomainStepResult> = self.compute_domain_steps(
                 scenario,
+                &keys,
                 &multi_state,
                 &histories,
                 &chain,
@@ -447,15 +486,20 @@ impl MultiDomainOrchestrator {
                         hist.truncate(result.history_depth);
                     }
                 }
-                multi_state.set(result.domain_id, result.quantity, result.next_state);
+                keys[&result.domain_id].store(
+                    &mut multi_state,
+                    &result.domain_id,
+                    result.next_state,
+                )?;
             }
 
             // 2. Exchange state across every coupling interface, in
             //    declaration order -- each operator sees the result of the
             //    previous one, and so do the values of its context.
             for coupling in scenario.couplings() {
-                let ctx = self.coupling_context(
+                let ctx = Self::coupling_context(
                     scenario,
+                    &keys,
                     coupling.as_ref(),
                     &multi_state,
                     &chain,
@@ -467,9 +511,10 @@ impl MultiDomainOrchestrator {
 
             // 3. Guard against divergence across all domains.
             for domain in scenario.domains() {
-                let quantity = self.quantity_for(&domain.id)?;
-                if let Some(value) = multi_state.get(&domain.id, &quantity) {
-                    check_finite(value, t_next)?;
+                for quantity in keys[&domain.id].quantities() {
+                    if let Some(value) = multi_state.get(&domain.id, quantity) {
+                        check_finite(value, t_next)?;
+                    }
                 }
             }
 
@@ -486,28 +531,40 @@ impl MultiDomainOrchestrator {
         })
     }
 
-    /// Looks up the registered quantity for `domain_id`.
-    fn quantity_for(&self, domain_id: &DomainId) -> Result<PhysicalQuantity, OxiflowError> {
-        self.quantities.get(domain_id).cloned().ok_or_else(|| {
-            OxiflowError::InvalidDomain(format!(
-                "no PhysicalQuantity key registered for domain '{domain_id}' -- call with_domain() for it"
-            ))
-        })
-    }
-
-    /// Borrows the state of `domain_id` in `multi_state`, under its
-    /// registered quantity.
-    fn domain_state<'a>(
-        &self,
-        multi_state: &'a MultiDomainState,
-        domain_id: &DomainId,
-    ) -> Result<&'a ContextValue, OxiflowError> {
-        let quantity = self.quantity_for(domain_id)?;
-        multi_state.get(domain_id, &quantity).ok_or_else(|| {
-            OxiflowError::InvalidDomain(format!(
-                "domain '{domain_id}' has no state for its registered quantity"
-            ))
-        })
+    /// How the state of `domain` is keyed in `MultiDomainState`: under the
+    /// quantity given to [`with_domain`](Self::with_domain), or under those
+    /// its model defines.
+    fn state_keys(&self, domain: &Domain) -> Result<StateKeys, OxiflowError> {
+        let invalid = |message: String| {
+            Err(OxiflowError::InvalidDomain(format!(
+                "domain '{}': {message}",
+                domain.id
+            )))
+        };
+        let mut defined: Vec<PhysicalQuantity> = domain
+            .model
+            .fields()
+            .into_iter()
+            .map(|field| field.quantity)
+            .collect();
+        match (self.quantities.get(&domain.id), defined.len()) {
+            (Some(quantity), 0) => Ok(StateKeys::Single(quantity.clone())),
+            (Some(quantity), 1) if *quantity != defined[0] => invalid(format!(
+                "registered under {quantity:?}, its model defines {:?}",
+                defined[0]
+            )),
+            (Some(_), n) if n > 1 => invalid(format!(
+                "its model defines {n} fields -- register it with with_solver(), which keys \
+                 each by its quantity"
+            )),
+            (None, 0) => invalid(
+                "its model defines no field -- register it with with_domain(), which takes the \
+                 quantity of its state"
+                    .to_string(),
+            ),
+            (_, 1) => Ok(StateKeys::Single(defined.remove(0))),
+            _ => Ok(StateKeys::Fields(defined)),
+        }
     }
 
     /// Builds the context of `coupling` at time `t`, step `dt`: on each side
@@ -515,8 +572,8 @@ impl MultiDomainOrchestrator {
     /// domain's current state in `multi_state` ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
     /// [#231](https://github.com/biface/oxiflow/issues/231)).
     fn coupling_context(
-        &self,
         scenario: &Scenario,
+        keys: &HashMap<DomainId, StateKeys>,
         coupling: &dyn CouplingOperator,
         multi_state: &MultiDomainState,
         chain: &[&dyn ContextCalculator],
@@ -527,8 +584,12 @@ impl MultiDomainOrchestrator {
         let interface = coupling.interface();
         let side = |domain_id: &DomainId| {
             let domain = scenario.domain(domain_id)?;
-            let state = self.domain_state(multi_state, domain_id)?;
-            context_for(domain, requirements.clone(), chain, state, t, dt)
+            if requirements.is_empty() {
+                // Nothing is computed on the state: do not assemble it.
+                return Ok(ComputeContext::new(t, dt).with_supports(domain.supports()));
+            }
+            let state = keys[domain_id].state(multi_state, domain_id)?;
+            context_for(domain, requirements.clone(), chain, &state, t, dt)
         };
         Ok(CouplingContext::from_sides(
             side(interface.source())?,
@@ -562,6 +623,7 @@ impl MultiDomainOrchestrator {
     fn compute_domain_steps(
         &self,
         scenario: &Scenario,
+        keys: &HashMap<DomainId, StateKeys>,
         multi_state: &MultiDomainState,
         histories: &HashMap<DomainId, Vec<ContextValue>>,
         chain: &[&dyn ContextCalculator],
@@ -570,10 +632,11 @@ impl MultiDomainOrchestrator {
         t_next: f64,
     ) -> Result<Vec<DomainStepResult>, OxiflowError> {
         let compute_one = |domain: &Domain| -> Result<DomainStepResult, OxiflowError> {
-            let quantity = self.quantity_for(&domain.id)?;
             let solver = &self.solvers[&domain.id];
 
-            let mut state = self.domain_state(multi_state, &domain.id)?.clone();
+            let mut state = keys[&domain.id]
+                .state(multi_state, &domain.id)?
+                .into_owned();
 
             let mut next_state = {
                 let history = &histories[&domain.id];
@@ -592,7 +655,6 @@ impl MultiDomainOrchestrator {
 
             Ok(DomainStepResult {
                 domain_id: domain.id.clone(),
-                quantity,
                 next_state,
                 history_entry,
                 history_depth: depth,
@@ -621,12 +683,84 @@ impl MultiDomainOrchestrator {
     }
 }
 
+/// Keys of the state of one domain in a [`MultiDomainState`]
+/// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 4).
+#[derive(Debug)]
+enum StateKeys {
+    /// The state is one field.
+    Single(PhysicalQuantity),
+    /// The state is a [`ContextValue::Fields`], with one entry per field in
+    /// the order of the definitions.
+    Fields(Vec<PhysicalQuantity>),
+}
+
+impl StateKeys {
+    fn quantities(&self) -> &[PhysicalQuantity] {
+        match self {
+            Self::Single(quantity) => std::slice::from_ref(quantity),
+            Self::Fields(quantities) => quantities,
+        }
+    }
+
+    /// The state of `domain_id` in `states`: borrowed for one field,
+    /// assembled for several.
+    fn state<'a>(
+        &self,
+        states: &'a MultiDomainState,
+        domain_id: &DomainId,
+    ) -> Result<Cow<'a, ContextValue>, OxiflowError> {
+        let field = |quantity: &PhysicalQuantity| {
+            states.get(domain_id, quantity).ok_or_else(|| {
+                OxiflowError::InvalidDomain(format!(
+                    "domain '{domain_id}' has no state for its quantity {quantity:?}"
+                ))
+            })
+        };
+        match self {
+            Self::Single(quantity) => field(quantity).map(Cow::Borrowed),
+            Self::Fields(quantities) => quantities
+                .iter()
+                .map(|quantity| field(quantity).cloned())
+                .collect::<Result<_, _>>()
+                .map(|fields| Cow::Owned(ContextValue::Fields(fields))),
+        }
+    }
+
+    /// Stores `state` as the state of `domain_id`, without copying it.
+    fn store(
+        &self,
+        states: &mut MultiDomainState,
+        domain_id: &DomainId,
+        state: ContextValue,
+    ) -> Result<(), OxiflowError> {
+        match (self, state) {
+            (Self::Single(quantity), state) => {
+                states.set(domain_id.clone(), quantity.clone(), state);
+            }
+            (Self::Fields(quantities), ContextValue::Fields(fields))
+                if fields.len() == quantities.len() =>
+            {
+                for (quantity, field) in quantities.iter().zip(fields) {
+                    states.set(domain_id.clone(), quantity.clone(), field);
+                }
+            }
+            (Self::Fields(quantities), state) => {
+                return Err(OxiflowError::InvalidDomain(format!(
+                    "domain '{domain_id}': its solver returned a {} for its {} fields",
+                    state.variant_name(),
+                    quantities.len()
+                )))
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One domain's Phase-1 result, collected by
 /// [`MultiDomainOrchestrator::compute_domain_steps`] for the sequential
 /// apply pass in [`MultiDomainOrchestrator::run`].
 struct DomainStepResult {
     domain_id: DomainId,
-    quantity: PhysicalQuantity,
     next_state: ContextValue,
     /// `Some(corrected_state)` when the solver's `history_depth() > 0` --
     /// the state `solver.step()` mutated in place via boundary-condition
@@ -967,9 +1101,21 @@ mod tests {
             );
         }
         let coupling = &scenario.couplings()[0];
-        let ctx = orchestrator
-            .coupling_context(&scenario, coupling.as_ref(), &multi_state, &[], 0.3, 0.1)
-            .unwrap();
+        let keys = scenario
+            .domains()
+            .iter()
+            .map(|domain| (domain.id.clone(), orchestrator.state_keys(domain).unwrap()))
+            .collect();
+        let ctx = MultiDomainOrchestrator::coupling_context(
+            &scenario,
+            &keys,
+            coupling.as_ref(),
+            &multi_state,
+            &[],
+            0.3,
+            0.1,
+        )
+        .unwrap();
         assert_eq!(ctx.time(), 0.3);
         assert_eq!(ctx.time_step(), 0.1);
         assert_eq!(ctx.target().time(), 0.3);
@@ -1103,5 +1249,77 @@ mod tests {
     fn parallel_threshold_defaults_to_five_thousand() {
         let orchestrator = MultiDomainOrchestrator::new();
         assert_eq!(orchestrator.parallel_threshold(), 5_000);
+    }
+
+    // ── Keys of the fields (DA-074) ──────────────────────────────────────────
+
+    #[test]
+    fn the_keys_follow_the_definitions_of_the_model() {
+        use crate::model::DefinedFields;
+
+        let id = || DomainId::new("pipe");
+        let mesh = || Box::new(UniformGrid1D::new(3, 0.0, 1.0).unwrap());
+        let none = || Domain::new(id(), Box::new(DefinedFields::default()), mesh());
+        let two = || Domain::new(id(), Box::new(DefinedFields::acoustic()), mesh());
+        let one = || {
+            let mut model = DefinedFields::acoustic();
+            model.fields.truncate(1);
+            Domain::new(id(), Box::new(model), mesh())
+        };
+        let given = |quantity| {
+            MultiDomainOrchestrator::new().with_domain(id(), Box::new(RK4Solver), quantity)
+        };
+        let defined = || MultiDomainOrchestrator::new().with_solver(id(), Box::new(RK4Solver));
+        let pressure = PhysicalQuantity::pressure;
+        let velocity = PhysicalQuantity::velocity;
+
+        for (orchestrator, domain, expected) in [
+            (given(velocity()), none(), vec![velocity()]),
+            (given(pressure()), one(), vec![pressure()]),
+            (defined(), one(), vec![pressure()]),
+            (defined(), two(), vec![pressure(), velocity()]),
+            // The last registration holds.
+            (
+                given(velocity()).with_solver(id(), Box::new(RK4Solver)),
+                one(),
+                vec![pressure()],
+            ),
+        ] {
+            assert_eq!(
+                orchestrator.state_keys(&domain).unwrap().quantities(),
+                expected
+            );
+        }
+        for (orchestrator, domain, reason) in [
+            (given(velocity()), one(), "defines Pressure"),
+            (given(pressure()), two(), "with_solver()"),
+            (defined(), none(), "with_domain()"),
+        ] {
+            let err = orchestrator.state_keys(&domain).unwrap_err().to_string();
+            assert!(err.contains("'pipe'") && err.contains(reason), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_state_of_several_fields_is_stored_and_assembled() {
+        let id = DomainId::new("pipe");
+        let field = |n, x| ContextValue::ScalarField(nalgebra::DVector::from_element(n, x));
+        let state = ContextValue::Fields(vec![field(3, 1.0), field(2, 2.0)]);
+        let keys = StateKeys::Fields(vec![
+            PhysicalQuantity::pressure(),
+            PhysicalQuantity::velocity(),
+        ]);
+        let mut states = MultiDomainState::new();
+        assert!(keys.state(&states, &id).is_err());
+        keys.store(&mut states, &id, state.clone()).unwrap();
+        assert_eq!(
+            states.get(&id, &PhysicalQuantity::velocity()),
+            Some(&field(2, 2.0))
+        );
+        assert_eq!(keys.state(&states, &id).unwrap().as_ref(), &state);
+        assert!(matches!(
+            keys.store(&mut states, &id, field(3, 1.0)),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
     }
 }

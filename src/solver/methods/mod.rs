@@ -103,6 +103,7 @@ use crate::context::variable::ContextVariable;
 use crate::context::ContextCalculator;
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::StepControl;
+use crate::solver::initialisation::initial_state;
 use crate::solver::scenario::{Domain, Scenario};
 use crate::solver::snapshot::SimulationSnapshot;
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
@@ -507,8 +508,9 @@ pub trait SteppableSolver: Solver {
         scenario: &Scenario,
         config: &SolverConfiguration,
     ) -> Result<SimulationResult, OxiflowError> {
-        scenario.validate()?;
+        scenario.check_structure()?;
         let domain = scenario.single_domain()?;
+        let mut u = initial_state(domain, scenario.t_start)?;
 
         let dt = match &config.time.step_control {
             StepControl::Fixed { dt } => *dt,
@@ -538,7 +540,7 @@ pub trait SteppableSolver: Solver {
         let requirements = scenario.context_requirements();
         let chain = build_calculator_chain(&requirements, &config.calculators)?;
 
-        let mut u = domain.model.initial_state(domain.mesh.as_ref());
+        self.complete_initial_state(domain, &mut u, t_start)?;
         enforce_boundary_conditions(domain, &chain, &mut u, t_start, dt)?;
         let mut history: Vec<ContextValue> = Vec::new();
 

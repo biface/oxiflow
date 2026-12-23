@@ -35,7 +35,7 @@ use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
 use crate::model::fields::FieldDefinition;
-use crate::model::traits::{PhysicalModel, RequiresContext};
+use crate::model::traits::{PhysicalModel, PointwiseField, RequiresContext};
 
 /// Sum of multiple [`PhysicalModel`] evaluated on the same state.
 ///
@@ -198,6 +198,11 @@ impl PhysicalModel for CompositeModel {
         // All operators share the same starting physical state; the first
         // one suffices. See the module docs for this assumption.
         self.operators[0].initial_state(mesh)
+    }
+
+    /// The condition of the first contribution, as for `initial_state`.
+    fn initial_condition(&self, field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+        self.operators[0].initial_condition(field)
     }
 
     fn name(&self) -> &str {
@@ -424,5 +429,44 @@ mod tests {
             add_context_values(state(1.0, 2), state(2.0, 1)),
             Err(OxiflowError::InvalidDomain(_))
         ));
+    }
+
+    /// Starts from its value, given both ways.
+    struct Start(f64);
+    impl RequiresContext for Start {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![]
+        }
+    }
+    impl PhysicalModel for Start {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            _ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            Ok(state.clone())
+        }
+        fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
+            ContextValue::ScalarField(DVector::from_element(mesh.n_dof(), self.0))
+        }
+        fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+            Some(Box::new(|_x, _t, out| out[0] = self.0))
+        }
+        fn name(&self) -> &str {
+            "start"
+        }
+    }
+
+    #[test]
+    fn the_start_is_that_of_the_first_contribution() {
+        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+        let model = CompositeModel::new(vec![Box::new(Start(1.0)), Box::new(Start(2.0))], "sum");
+        let model = model.unwrap();
+        assert_eq!(model.initial_state(&mesh), Start(1.0).initial_state(&mesh));
+
+        let field = &crate::model::DefinedFields::acoustic().fields[0];
+        let mut value = [0.0];
+        model.initial_condition(field).unwrap()(&[0.5], 0.0, &mut value);
+        assert_eq!(value, [1.0]);
     }
 }

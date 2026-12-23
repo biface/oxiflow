@@ -112,7 +112,7 @@ use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
 use crate::model::fields::FieldDefinition;
-use crate::model::traits::{PhysicalModel, RequiresContext};
+use crate::model::traits::{PhysicalModel, PointwiseField, RequiresContext};
 
 /// A [`PhysicalModel`] whose initial condition is replaced by a given state.
 ///
@@ -176,6 +176,12 @@ impl PhysicalModel for PrescribedInitialState {
     /// by `Scenario::validate`.
     fn initial_state(&self, _mesh: &dyn Mesh) -> ContextValue {
         self.state.clone()
+    }
+
+    /// `None`: the prescribed state takes precedence over the condition of
+    /// the wrapped model.
+    fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+        None
     }
 
     fn name(&self) -> &str {

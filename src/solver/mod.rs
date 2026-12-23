@@ -35,6 +35,7 @@ pub mod chain;
 pub mod config;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod initialisation;
 pub mod linear;
 pub mod methods;
 pub mod orchestrator;
@@ -54,6 +55,7 @@ pub use snapshot::SimulationSnapshot;
 pub use spec::IntegratorSpec;
 
 use crate::context::error::OxiflowError;
+use crate::context::value::ContextValue;
 
 // ── SimulationResult ──────────────────────────────────────────────────────────
 
@@ -107,7 +109,7 @@ use crate::context::error::OxiflowError;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SimulationResult {
     /// Saved field states at each recorded time.
-    pub states: Vec<crate::context::value::ContextValue>,
+    pub states: Vec<ContextValue>,
     /// Simulation times corresponding to each saved state.
     pub times: Vec<f64>,
     /// Total number of time steps taken (may be larger than `states.len()`
@@ -193,7 +195,6 @@ impl SimulationResult {
         mesh: &dyn crate::mesh::Mesh,
         path: &std::path::Path,
     ) -> Result<(), OxiflowError> {
-        use crate::context::value::ContextValue;
         use std::io::Write;
 
         if mesh.spatial_dimension() != 1 {
@@ -408,6 +409,32 @@ pub trait Solver: Send + Sync {
         config: &SolverConfiguration,
     ) -> Result<SimulationResult, OxiflowError>;
 
+    /// Completes the initial `state` of `domain` with what this integrator
+    /// needs, at time `t`: the last part of the
+    /// [`initialisation`], run once, before the boundary
+    /// conditions are applied.
+    ///
+    /// The default is that of an integrator of ordinary differential
+    /// equations: nothing to complete, and a model that defines an
+    /// [algebraic field](crate::model::Evolution::Algebraic) is refused. An
+    /// integrator of differential-algebraic systems computes here the values
+    /// of these fields that satisfy their constraints
+    /// ([DD-056](https://github.com/biface/oxiflow/issues/158)).
+    ///
+    /// # Errors
+    ///
+    /// By default, `OxiflowError::InvalidDomain`, naming the domain and the
+    /// field, for an algebraic field.
+    fn complete_initial_state(
+        &self,
+        domain: &Domain,
+        state: &mut ContextValue,
+        t: f64,
+    ) -> Result<(), OxiflowError> {
+        let _ = (state, t);
+        initialisation::refuse_algebraic_fields(domain)
+    }
+
     /// Called automatically right before a divergence-class error is
     /// returned, with a [`SimulationSnapshot`] capturing the state at the
     /// point of failure ([DT-025](https://github.com/biface/oxiflow/issues/66) Option B, issue [#71](https://github.com/biface/oxiflow/issues/71)). Two distinct
@@ -442,7 +469,6 @@ pub trait Solver: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::value::ContextValue;
     use nalgebra::DVector;
 
     #[test]

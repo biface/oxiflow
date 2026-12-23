@@ -46,6 +46,7 @@ use crate::context::value::ContextValue;
 use crate::context::ContextCalculator;
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::StepControl;
+use crate::solver::initialisation::initial_state;
 use crate::solver::methods::{
     check_finite, divergence_snapshot, enforce_boundary_conditions, SteppableSolver,
 };
@@ -184,6 +185,25 @@ impl OperatorSplittingSolver {
         )
     }
 
+    /// Checks that every operator defines the fields of `domain`, whose
+    /// state they advance in turn.
+    fn check_fields(&self, domain: &Domain) -> Result<(), OxiflowError> {
+        let fields = domain.model.fields();
+        match self
+            .operators
+            .iter()
+            .find(|op| op.domain.model.fields() != fields)
+        {
+            Some(op) => Err(OxiflowError::InvalidDomain(format!(
+                "domain '{}': operator '{}' does not define the same fields as model '{}'",
+                domain.id,
+                op.domain.model.name(),
+                domain.model.name()
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Advances `state` by one outer step `dt`, according to `self.scheme`.
     fn apply_step(
         &self,
@@ -263,8 +283,9 @@ impl Solver for OperatorSplittingSolver {
         scenario: &Scenario,
         config: &SolverConfiguration,
     ) -> Result<SimulationResult, OxiflowError> {
-        scenario.validate()?;
+        scenario.check_structure()?;
         let domain = scenario.single_domain()?;
+        let mut u = initial_state(domain, scenario.t_start)?;
 
         let dt = match &config.time.step_control {
             StepControl::Fixed { dt } => *dt,
@@ -294,7 +315,8 @@ impl Solver for OperatorSplittingSolver {
         let requirements = scenario.context_requirements();
         let chain = build_calculator_chain(&requirements, &config.calculators)?;
 
-        let mut u = domain.model.initial_state(domain.mesh.as_ref());
+        self.complete_initial_state(domain, &mut u, t_start)?;
+        self.check_fields(domain)?;
         enforce_boundary_conditions(domain, &chain, &mut u, t_start, dt)?;
 
         let n_steps = ((t_end - t_start) / dt).round() as usize;
@@ -383,6 +405,26 @@ mod tests {
         };
         let err = OperatorSplittingSolver::new(vec![op], SplittingScheme::Strang).unwrap_err();
         assert!(matches!(err, OxiflowError::PreconditionFailed { .. }));
+    }
+
+    #[test]
+    fn rejects_operators_that_define_other_fields() {
+        use crate::model::DefinedFields;
+
+        let mut model = DefinedFields::acoustic();
+        model.fields.truncate(1);
+        let domain = Domain::new("pipe", Box::new(model), Box::new(make_mesh()));
+        let scenario = Scenario::multi(vec![domain]).unwrap();
+        let config = SolverConfiguration::new(
+            TimeConfiguration::new(0.2, StepControl::Fixed { dt: 0.1 }),
+            IntegratorKind::Euler,
+        );
+        let err = make_solver().solve(&scenario, &config).unwrap_err();
+        assert!(
+            matches!(&err, OxiflowError::InvalidDomain(message)
+                if message.contains("does not define the same fields")),
+            "{err}"
+        );
     }
 
     #[test]

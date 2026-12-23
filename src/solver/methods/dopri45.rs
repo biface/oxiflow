@@ -95,6 +95,7 @@ use crate::context::value::ContextValue;
 use crate::context::ContextCalculator;
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::StepControl;
+use crate::solver::initialisation::initial_state;
 use crate::solver::methods::step_control::StepSizeController;
 use crate::solver::methods::{
     check_finite, divergence_snapshot, enforce_boundary_conditions, evaluate_derivative,
@@ -173,8 +174,9 @@ impl Solver for DoPri45Solver {
         scenario: &Scenario,
         config: &SolverConfiguration,
     ) -> Result<SimulationResult, OxiflowError> {
-        scenario.validate()?;
+        scenario.check_structure()?;
         let domain = scenario.single_domain()?;
+        let mut u = initial_state(domain, scenario.t_start)?;
 
         let (dt_init, dt_min, dt_max, rtol, atol) = match &config.time.step_control {
             StepControl::Adaptive {
@@ -208,7 +210,7 @@ impl Solver for DoPri45Solver {
         let requirements = scenario.context_requirements();
         let chain = build_calculator_chain(&requirements, &config.calculators)?;
 
-        let mut u = domain.model.initial_state(domain.mesh.as_ref());
+        self.complete_initial_state(domain, &mut u, t_start)?;
         enforce_boundary_conditions(domain, &chain, &mut u, t_start, dt_init)?;
         let mut t = t_start;
         let mut dt = dt_init;

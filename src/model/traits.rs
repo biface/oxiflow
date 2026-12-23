@@ -55,6 +55,12 @@ pub trait RequiresContext {
     }
 }
 
+/// Value of a field at a position and a time: `(x, t, out)`, with one entry
+/// of `x` per spatial dimension and one of `out` per component of the field.
+///
+/// Returned by [`PhysicalModel::initial_condition`].
+pub type PointwiseField<'a> = Box<dyn Fn(&[f64], f64, &mut [f64]) + Send + Sync + 'a>;
+
 /// Physical model — declares needs and computes field derivatives.
 ///
 /// Supertrait of `RequiresContext`. A model declares *what* context variables
@@ -126,8 +132,36 @@ pub trait PhysicalModel: RequiresContext + Send + Sync {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError>;
 
-    /// Returns the initial condition `u(x, t_start)` on `mesh`.
-    fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue;
+    /// Returns the initial condition `u(x, t_start)` on `mesh`, for a model
+    /// with one field on the nodes of the domain mesh.
+    ///
+    /// A model that gives its [`initial_condition`](Self::initial_condition)
+    /// does not need this method, which is then not called. The default
+    /// returns a state without a field, which the solvers refuse: a model
+    /// gives one or the other.
+    fn initial_state(&self, _mesh: &dyn Mesh) -> ContextValue {
+        ContextValue::Fields(vec![])
+    }
+
+    /// Physical initial condition of `field`, one of the fields the model
+    /// [defines](Self::fields): its value at a position and a time,
+    /// independent of the support and of the dimension
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 6).
+    ///
+    /// The engine evaluates it at the unknowns of the support the domain
+    /// gives the field; see
+    /// [`solver::initialisation`](crate::solver::initialisation). `None` by
+    /// default, for every field: the state then comes from
+    /// [`initial_state`](Self::initial_state). A model that gives the
+    /// condition of one evolutive field gives it for all of them.
+    ///
+    /// # Decorators
+    ///
+    /// A model that wraps another `PhysicalModel` must forward this method,
+    /// unless it prescribes the initial state itself.
+    fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+        None
+    }
 
     /// Human-readable identifier for logging and `SimulationResult` metadata.
     fn name(&self) -> &str;

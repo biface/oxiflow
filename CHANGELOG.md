@@ -37,6 +37,20 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on the nodes of the domain mesh. `ComputeContext::supports` gives the
   supports and the mesh of the domain to the model, the boundary conditions,
   the calculators and each side of a coupling.
+- `PhysicalModel::initial_condition` gives the initial value of a field at a
+  position and a time, independent of the support and of the dimension
+  ([#235](https://github.com/biface/oxiflow/issues/235)).
+  `solver::initialisation::initial_state` evaluates it at the unknowns of
+  the support of each field; a state prescribed by `PrescribedInitialState`
+  takes precedence over it, and it takes precedence over
+  `PhysicalModel::initial_state`, which now has a default for the models that
+  give a condition.
+- `Solver::complete_initial_state`, run once on the initial state, for the
+  integrators that compute the values of algebraic fields. The default
+  refuses a model that defines one: every integrator of this version does.
+- `MultiDomainOrchestrator::with_solver` registers a domain whose model
+  defines its fields: each is an entry of `MultiDomainState`, under its own
+  quantity. `with_domain` still registers a domain of one field.
 - `ContextValue::Fields`: the state of a model that defines several fields,
   each with its own number of unknowns
   ([#235](https://github.com/biface/oxiflow/issues/235)), read with
@@ -48,6 +62,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Scenario::validate` checks the fields a model defines: their bindings, the
+  dimension of their supports, and the shape of the initial state
+  ([#235](https://github.com/biface/oxiflow/issues/235)). The solvers and the
+  orchestrator make the same checks on the state they start from, and build
+  it once instead of twice.
 - **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
   `spatial_dimension`
   ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of
