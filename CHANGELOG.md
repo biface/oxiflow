@@ -16,6 +16,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([DA-074](https://github.com/biface/oxiflow/issues/233),
   [#235](https://github.com/biface/oxiflow/issues/235)). It has a module of
   its own and is re-exported as `mesh::Discretization`.
+- `NodeCoordinates`, in `mesh`: the node storage of a mesh, a contiguous
+  `D × n` matrix of Cartesian coordinates that returns each node as a slice
+  ([DA-049](https://github.com/biface/oxiflow/issues/150),
+  [#236](https://github.com/biface/oxiflow/issues/236)). `UniformGrid1D`
+  uses it, and a mesh implemented outside the crate can.
 
 ### Changed
 

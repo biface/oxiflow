@@ -11,7 +11,7 @@
 //! - Generalisation of `UniformGrid1D` to nD ([DD-051](https://github.com/biface/oxiflow/issues/152)).
 
 use crate::context::error::OxiflowError;
-use crate::mesh::{Discretization, Mesh};
+use crate::mesh::{Discretization, Mesh, NodeCoordinates};
 
 /// 1D uniform grid — first concrete implementation of [`Mesh`] (INV-1, J1).
 ///
@@ -25,7 +25,7 @@ use crate::mesh::{Discretization, Mesh};
 ///
 /// # Invariant compliance (INV-1)
 ///
-/// `dx` and `n_points` are private. Callers access spatial information only
+/// `dx` and the node storage are private. Callers access spatial information only
 /// through trait methods — `n_dof()` and `spatial_dimension()` of
 /// [`Discretization`], `coordinates()` and `characteristic_length()` of
 /// [`Mesh`].
@@ -48,12 +48,10 @@ use crate::mesh::{Discretization, Mesh};
 /// ```
 #[derive(Debug)]
 pub struct UniformGrid1D {
-    /// Number of nodes.
-    n_points: usize,
     /// Spatial step — private per INV-1.
     dx: f64,
-    /// Pre-computed node coordinates, length = n_points.
-    nodes: Vec<[f64; 1]>,
+    /// Pre-computed node coordinates.
+    nodes: NodeCoordinates,
 }
 
 impl UniformGrid1D {
@@ -105,19 +103,15 @@ impl UniformGrid1D {
         }
 
         let dx = (x_end - x_start) / (n_points - 1) as f64;
-        let nodes = (0..n_points).map(|i| [x_start + i as f64 * dx]).collect();
+        let nodes = NodeCoordinates::new((0..n_points).map(|i| [x_start + i as f64 * dx]));
 
-        Ok(Self {
-            n_points,
-            dx,
-            nodes,
-        })
+        Ok(Self { dx, nodes })
     }
 }
 
 impl Discretization for UniformGrid1D {
     fn n_dof(&self) -> usize {
-        self.n_points
+        self.nodes.len()
     }
 
     fn spatial_dimension(&self) -> usize {
@@ -128,13 +122,13 @@ impl Discretization for UniformGrid1D {
 impl Mesh for UniformGrid1D {
     /// Returns the coordinate of node `i` as a single-element slice `[x_i]`.
     ///
-    /// Zero allocation — the slice points into the pre-computed `nodes` table.
+    /// Zero allocation — the slice points into the pre-computed node storage.
     ///
     /// # Panics
     ///
     /// Panics if `i >= n_dof()`.
     fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
+        self.nodes.node(i)
     }
 
     /// Returns `dx` — the uniform node spacing.

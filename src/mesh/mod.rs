@@ -14,6 +14,7 @@
 //! ```text
 //! src/mesh/
 //! ├── mod.rs              — Mesh trait + public re-exports
+//! ├── coordinates.rs      — NodeCoordinates, the node storage of every mesh
 //! ├── structured/
 //! │   └── mod.rs          — UniformGrid1D (J1); nD generalisation at v0.11.5 (DD-051)
 //! └── unstructured/       — RESERVED v0.11.0 (J11) (UnstructuredMesh2D, TetrahedralMesh3D)
@@ -36,6 +37,7 @@
 //! neighbour. Both methods have a default for 1D meshes whose nodes are
 //! ordered along the axis.
 
+pub mod coordinates;
 pub mod spec;
 pub mod structured;
 
@@ -45,6 +47,7 @@ pub mod structured;
 // ── Public re-exports ─────────────────────────────────────────────────────────
 
 pub use crate::discretization::Discretization;
+pub use coordinates::NodeCoordinates;
 pub use spec::MeshSpec;
 pub use structured::UniformGrid1D;
 
@@ -175,26 +178,32 @@ fn default_face(
 ///
 /// # Implementing `Mesh`
 ///
-/// A minimal implementation for a 1D uniform grid:
+/// A minimal implementation for a 1D uniform grid, whose nodes are held by
+/// a [`NodeCoordinates`]:
 ///
 /// ```rust
-/// use oxiflow::mesh::{Discretization, Mesh};
+/// use oxiflow::mesh::{Discretization, Mesh, NodeCoordinates};
 ///
-/// struct MyGrid { n: usize, dx: f64 }
+/// struct MyGrid { nodes: NodeCoordinates, dx: f64 }
+///
+/// impl MyGrid {
+///     fn new(n: usize, dx: f64) -> Self {
+///         let nodes = NodeCoordinates::new((0..n).map(|i| [i as f64 * dx]));
+///         Self { nodes, dx }
+///     }
+/// }
 ///
 /// impl Discretization for MyGrid {
-///     fn n_dof(&self) -> usize { self.n }
-///     fn spatial_dimension(&self) -> usize { 1 }
+///     fn n_dof(&self) -> usize { self.nodes.len() }
+///     fn spatial_dimension(&self) -> usize { self.nodes.dimension() }
 /// }
 ///
 /// impl Mesh for MyGrid {
-///     fn coordinates(&self, i: usize) -> &[f64] {
-///         // In practice, return a slice into a pre-computed node table.
-///         // This example uses a workaround for illustration only.
-///         std::slice::from_ref(Box::leak(Box::new(i as f64 * self.dx)))
-///     }
+///     fn coordinates(&self, i: usize) -> &[f64] { self.nodes.node(i) }
 ///     fn characteristic_length(&self) -> f64 { self.dx }
 /// }
+///
+/// assert_eq!(MyGrid::new(3, 0.5).coordinates(2), [1.0]);
 /// ```
 ///
 /// # INV-1 compliance
@@ -205,8 +214,8 @@ pub trait Mesh: Discretization {
     /// Coordinates of node `i` as a slice of length `spatial_dimension()`.
     ///
     /// Returns `&[f64]` — zero allocation. Callers must not store the returned
-    /// reference beyond the lifetime of the mesh. Implementors typically return
-    /// a slice into a pre-computed node coordinate table.
+    /// reference beyond the lifetime of the mesh. Implementors return a
+    /// slice of their node storage, usually a [`NodeCoordinates`].
     ///
     /// # Panics
     ///
@@ -380,9 +389,7 @@ pub(crate) fn uniform_spacing(mesh: &dyn Mesh) -> Option<f64> {
 /// dimension `D`; `characteristic_length()` returns the declared `length`.
 #[cfg(test)]
 pub(crate) struct NodeCloud {
-    dimension: usize,
-    n_nodes: usize,
-    coordinates: Vec<f64>,
+    nodes: NodeCoordinates,
     length: f64,
 }
 
@@ -391,9 +398,7 @@ impl NodeCloud {
     /// One node per entry of `nodes`, in index order.
     pub(crate) fn new<const D: usize>(nodes: &[[f64; D]], length: f64) -> Self {
         Self {
-            dimension: D,
-            n_nodes: nodes.len(),
-            coordinates: nodes.concat(),
+            nodes: NodeCoordinates::new(nodes.iter().copied()),
             length,
         }
     }
@@ -402,17 +407,17 @@ impl NodeCloud {
 #[cfg(test)]
 impl Discretization for NodeCloud {
     fn n_dof(&self) -> usize {
-        self.n_nodes
+        self.nodes.len()
     }
     fn spatial_dimension(&self) -> usize {
-        self.dimension
+        self.nodes.dimension()
     }
 }
 
 #[cfg(test)]
 impl Mesh for NodeCloud {
     fn coordinates(&self, i: usize) -> &[f64] {
-        &self.coordinates[i * self.dimension..(i + 1) * self.dimension]
+        self.nodes.node(i)
     }
     fn characteristic_length(&self) -> f64 {
         self.length

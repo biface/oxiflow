@@ -63,7 +63,7 @@ fn assert_refused(result: Result<ContextValue, OxiflowError>, what: &str) {
 }
 
 /// Uniform 1D mesh implemented downstream: same nodes as `UniformGrid1D`,
-/// written with nothing but the public `Mesh` trait.
+/// written with nothing but the public `Mesh` trait and a storage of its own.
 #[derive(Debug)]
 struct DownstreamUniform1D {
     nodes: Vec<[f64; 1]>,

@@ -5,13 +5,13 @@
 //! by the integration tests that check how a component behaves on a mesh
 //! other than `UniformGrid1D`.
 
-use oxiflow::mesh::{Discretization, Mesh};
+use oxiflow::mesh::{Discretization, Mesh, NodeCoordinates};
 
 /// Non-uniform 1D mesh on `[0, 1]` with geometric spacing: each cell is
 /// `ratio` times wider than the previous one.
 #[derive(Debug)]
 pub struct StretchedGrid1D {
-    nodes: Vec<[f64; 1]>,
+    nodes: NodeCoordinates,
     h_min: f64,
 }
 
@@ -30,7 +30,10 @@ impl StretchedGrid1D {
         }
         // Pin the last node to the exact right end (removes rounding drift).
         nodes[n_points - 1] = [1.0];
-        Self { nodes, h_min: h0 }
+        Self {
+            nodes: NodeCoordinates::new(nodes),
+            h_min: h0,
+        }
     }
 }
 
@@ -45,7 +48,7 @@ impl Discretization for StretchedGrid1D {
 
 impl Mesh for StretchedGrid1D {
     fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
+        self.nodes.node(i)
     }
     fn characteristic_length(&self) -> f64 {
         self.h_min
@@ -56,7 +59,7 @@ impl Mesh for StretchedGrid1D {
 /// connectivity, which is all a pointwise model needs.
 #[derive(Debug)]
 pub struct ScatteredMesh2D {
-    nodes: Vec<[f64; 2]>,
+    nodes: NodeCoordinates,
     h: f64,
 }
 
@@ -73,7 +76,10 @@ impl ScatteredMesh2D {
                 nodes.push([i as f64 * h + jx, j as f64 * h + jy]);
             }
         }
-        Self { nodes, h }
+        Self {
+            nodes: NodeCoordinates::new(nodes),
+            h,
+        }
     }
 }
 
@@ -88,7 +94,7 @@ impl Discretization for ScatteredMesh2D {
 
 impl Mesh for ScatteredMesh2D {
     fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
+        self.nodes.node(i)
     }
     fn characteristic_length(&self) -> f64 {
         self.h
