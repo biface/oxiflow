@@ -34,6 +34,7 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
+use crate::model::fields::FieldDefinition;
 use crate::model::traits::{PhysicalModel, RequiresContext};
 
 /// Sum of multiple [`PhysicalModel`] evaluated on the same state.
@@ -50,7 +51,9 @@ impl CompositeModel {
     /// # Errors
     ///
     /// `OxiflowError::PreconditionFailed` if `operators` is empty — a
-    /// `CompositeModel` with no contribution makes no sense.
+    /// `CompositeModel` with no contribution makes no sense — or if two
+    /// operators do not define the same fields, in the same order
+    /// ([`PhysicalModel::fields`]): their derivatives could not be summed.
     pub fn new(
         operators: Vec<Box<dyn PhysicalModel>>,
         name: impl Into<String>,
@@ -59,6 +62,17 @@ impl CompositeModel {
             return Err(OxiflowError::PreconditionFailed {
                 context: "CompositeModel::new",
                 message: "at least one operator is required".into(),
+            });
+        }
+        let fields = operators[0].fields();
+        if let Some(other) = operators[1..].iter().find(|op| op.fields() != fields) {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "CompositeModel::new",
+                message: format!(
+                    "operators '{}' and '{}' do not define the same fields",
+                    operators[0].name(),
+                    other.name()
+                ),
             });
         }
         Ok(Self {
@@ -181,6 +195,11 @@ impl PhysicalModel for CompositeModel {
 
     fn description(&self) -> Option<&str> {
         Some("composite model — sums multiple PhysicalModel contributions (DA-037)")
+    }
+
+    /// The fields of the contributions, which all define the same.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        self.operators[0].fields()
     }
 
     /// The sum of the speeds the contributions declare
@@ -352,5 +371,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wave_speed_of(&model), Some(0.0));
+    }
+
+    #[test]
+    fn contributions_must_define_the_same_fields() {
+        use crate::model::DefinedFields;
+
+        let acoustic = || Box::new(DefinedFields::acoustic()) as Box<dyn PhysicalModel>;
+        let model = CompositeModel::new(vec![acoustic(), acoustic()], "sum").unwrap();
+        assert_eq!(model.fields(), DefinedFields::acoustic().fields);
+
+        let mut reversed = DefinedFields::acoustic();
+        reversed.fields.reverse();
+        for other in [
+            Box::new(reversed) as Box<dyn PhysicalModel>,
+            Box::new(ConstantSource(1.0)),
+        ] {
+            let name = other.name().to_string();
+            let err = CompositeModel::new(vec![acoustic(), other], "sum").unwrap_err();
+            assert!(
+                matches!(&err, OxiflowError::PreconditionFailed { message, .. }
+                    if message.contains("defined_fields") && message.contains(&name)),
+                "{err}"
+            );
+        }
     }
 }

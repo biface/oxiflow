@@ -21,6 +21,14 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([DA-049](https://github.com/biface/oxiflow/issues/150),
   [#236](https://github.com/biface/oxiflow/issues/236)). `UniformGrid1D`
   uses it, and a mesh implemented outside the crate can.
+- `PhysicalModel::fields` returns the definitions of the fields of a model
+  ([DA-074](https://github.com/biface/oxiflow/issues/233),
+  [#235](https://github.com/biface/oxiflow/issues/235)): name,
+  `PhysicalQuantity`, `FieldRank`, `Evolution` and `Transport`, gathered in
+  `FieldDefinition`. Empty by default, for one field on the nodes of the
+  domain mesh. A model that wraps another one must forward the method;
+  `CompositeModel::new` refuses contributions that do not define the same
+  fields, and `DiscretizedModel::with_field` defines the field of a scheme.
 
 ### Changed
 

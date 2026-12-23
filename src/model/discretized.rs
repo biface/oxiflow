@@ -77,6 +77,7 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
+use crate::model::fields::FieldDefinition;
 use crate::model::traits::{PhysicalModel, RequiresContext};
 use crate::operators::FluxDivergenceOperator;
 
@@ -125,6 +126,7 @@ pub struct DiscretizedModel<Op: FluxDivergenceOperator> {
     #[allow(dead_code)]
     flux_calculator: FluxDivergenceCalculator<Op>,
     name: String,
+    field: Option<FieldDefinition>,
 }
 
 impl<Op: FluxDivergenceOperator> DiscretizedModel<Op> {
@@ -141,7 +143,19 @@ impl<Op: FluxDivergenceOperator> DiscretizedModel<Op> {
             mesh,
             flux_calculator,
             name,
+            field: None,
         }
+    }
+
+    /// Defines the field the scheme transports
+    /// ([`PhysicalModel::fields`]), so that the flux term can be summed, in a
+    /// [`CompositeModel`](crate::model::CompositeModel), with a model that
+    /// defines its field.
+    ///
+    /// Without this call, the model defines no field.
+    pub fn with_field(mut self, field: FieldDefinition) -> Self {
+        self.field = Some(field);
+        self
     }
 }
 
@@ -187,6 +201,10 @@ impl<Op: FluxDivergenceOperator> PhysicalModel for DiscretizedModel<Op> {
 
     fn description(&self) -> Option<&str> {
         Some("discretized model — wraps a FluxDivergenceOperator as -∇·F(u, ∇u) (DA-038)")
+    }
+
+    fn fields(&self) -> Vec<FieldDefinition> {
+        self.field.iter().cloned().collect()
     }
 
     /// The speed of the wrapped scheme
@@ -302,5 +320,15 @@ mod tests {
     fn negate_context_value_rejects_boolean() {
         let err = negate_context_value(ContextValue::Boolean(true)).unwrap_err();
         assert!(matches!(err, OxiflowError::TypeMismatch { .. }));
+    }
+
+    #[test]
+    fn the_field_is_the_one_given_if_any() {
+        use crate::context::quantity::PhysicalQuantity;
+        use crate::model::fields::FieldRank;
+
+        let field = FieldDefinition::new("c", PhysicalQuantity::concentration(), FieldRank::Scalar);
+        assert!(fixture(1.0).fields().is_empty());
+        assert_eq!(fixture(1.0).with_field(field.clone()).fields(), vec![field]);
     }
 }

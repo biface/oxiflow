@@ -17,6 +17,7 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
+use crate::model::fields::FieldDefinition;
 
 /// Declares context variable requirements for any engine component.
 ///
@@ -134,6 +135,28 @@ pub trait PhysicalModel: RequiresContext + Send + Sync {
     /// Optional longer description.
     fn description(&self) -> Option<&str> {
         None
+    }
+
+    /// The fields the model evolves, in the order of its state
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233)).
+    ///
+    /// Empty by default: the state is then one field on the nodes of the
+    /// domain mesh, a `ScalarField` or a `VectorField`. A model defines its
+    /// fields when it has several of them, or when a domain may place its
+    /// field elsewhere than on those nodes.
+    ///
+    /// # Decorators
+    ///
+    /// A model that wraps another `PhysicalModel` must forward this method,
+    /// as it forwards `compute_physics`.
+    /// [`PrescribedInitialState`](crate::model::PrescribedInitialState)
+    /// does, [`CompositeModel`](crate::model::CompositeModel) requires the
+    /// same definitions from all its contributions, and
+    /// [`DiscretizedModel`](crate::model::DiscretizedModel), which wraps a
+    /// scheme, takes the definition of its field from
+    /// [`with_field`](crate::model::DiscretizedModel::with_field).
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![]
     }
 
     /// Maximum absolute wave speed of the advective terms of the model on
