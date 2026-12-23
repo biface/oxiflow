@@ -229,7 +229,8 @@ where
 /// truncation error from the linear approximation itself.
 ///
 /// Rows and columns follow the flat ordering of [`StateLayout`]: for a
-/// `VectorField` state, unknowns are interleaved by node ([#192](https://github.com/biface/oxiflow/issues/192)).
+/// `VectorField` state, unknowns are interleaved by node ([#192](https://github.com/biface/oxiflow/issues/192)); for a
+/// `Fields` state, the matrix has one block per pair of fields.
 ///
 /// A work state, cloned from `state`, is refilled before each column and
 /// perturbed in place ([#197](https://github.com/biface/oxiflow/issues/197)): the boundary conditions modify the evaluated
@@ -248,7 +249,6 @@ pub(crate) fn finite_difference_jacobian(
     dispatch: &JacobianDispatch,
 ) -> Result<DMatrix<f64>, OxiflowError> {
     let layout = StateLayout::of(state)?;
-    let base = layout.values(state)?;
     let n = layout.len();
 
     let mut base_state = state.clone();
@@ -269,17 +269,13 @@ pub(crate) fn finite_difference_jacobian(
         dispatch.is_parallel_for(n),
         state,
         |work, (j, column)| {
-            let values = layout.values_mut(work)?;
-            values.copy_from_slice(base);
-            values[layout.storage_index(j)] += FD_EPSILON;
+            layout.copy_values(state, work)?;
+            *layout.unknown_mut(work, j)? += FD_EPSILON;
 
             let f_j = evaluate_derivative(domain, chain, work, t, dt)?;
-            let f_j_values = layout.values(&f_j)?;
-
-            for (i, entry) in column.iter_mut().enumerate() {
-                *entry = (f_j_values[layout.storage_index(i)] - f0_field[i]) / FD_EPSILON;
-            }
-            Ok(())
+            layout.for_each_unknown(&f_j, |i, value| {
+                column[i] = (value - f0_field[i]) / FD_EPSILON;
+            })
         },
     )?;
 
@@ -489,12 +485,12 @@ fn implicit_newton<S: NewtonSystem>(
         &u_star,
         alpha,
         coeff,
-        move |candidate: &DVector<f64>| {
+        |candidate: &DVector<f64>| {
             let mut candidate_state = layout.rebuild(candidate.clone())?;
             let f = evaluate_derivative(domain, chain, &mut candidate_state, t_target, dt)?;
             Ok(layout.flatten(&f)?.into_owned())
         },
-        &mut system(layout, t_target),
+        &mut system(layout.clone(), t_target),
         newton,
     )?;
 
@@ -542,6 +538,7 @@ pub(crate) fn banded_finite_difference_jacobian(
     dispatch: &JacobianDispatch,
 ) -> Result<SparseColMat<usize, f64>, OxiflowError> {
     let layout = StateLayout::of(state)?;
+    let layout = layout.single_field()?;
     let base = layout.values(state)?;
     let n = layout.len();
 
@@ -671,7 +668,12 @@ pub(crate) fn implicit_step_adaptive(
     newton: &NewtonParams,
     dispatch: &JacobianDispatch,
 ) -> Result<ContextValue, OxiflowError> {
-    let n = StateLayout::of(state)?.len();
+    let layout = StateLayout::of(state)?;
+    if jacobian_bandwidth.is_some() {
+        // Refused whatever the size, not only once the banded path is taken.
+        layout.single_field()?;
+    }
+    let n = layout.len();
 
     match jacobian_bandwidth {
         Some(bandwidth) if n > sparse_threshold => implicit_newton(
@@ -1851,6 +1853,130 @@ mod sparse_tests {
                     "theta {theta}: got {v}, expected {expected}"
                 );
             }
+        }
+    }
+}
+
+/// States of several fields ([DA-074](https://github.com/biface/oxiflow/issues/233)).
+#[cfg(test)]
+mod fields_tests {
+    use nalgebra::{DMatrix, DVector};
+
+    use super::*;
+    use crate::context::{ComputeContext, ContextVariable};
+    use crate::mesh::{Mesh, UniformGrid1D};
+    use crate::model::{PhysicalModel, RequiresContext};
+
+    /// `du/dt = A·u` on the flat vector of a state of any layout: the
+    /// Jacobian is `A`.
+    struct Linear(DMatrix<f64>);
+
+    impl RequiresContext for Linear {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![]
+        }
+    }
+
+    impl PhysicalModel for Linear {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            _ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            let layout = StateLayout::of(state)?;
+            layout.rebuild(&self.0 * layout.flatten(state)?.as_ref())
+        }
+
+        fn initial_state(&self, _mesh: &dyn Mesh) -> ContextValue {
+            state()
+        }
+
+        fn name(&self) -> &str {
+            "linear"
+        }
+    }
+
+    /// 3 scalar unknowns, then 2 nodes of 2 components.
+    fn state() -> ContextValue {
+        ContextValue::Fields(vec![
+            ContextValue::ScalarField(DVector::from_vec(vec![1.0, 2.0, 3.0])),
+            ContextValue::VectorField(DMatrix::from_row_slice(2, 2, &[4.0, 5.0, 6.0, 7.0])),
+        ])
+    }
+
+    /// Every entry different, diagonally dominant.
+    fn matrix() -> DMatrix<f64> {
+        DMatrix::from_fn(7, 7, |i, j| {
+            0.01 * (7 * i + j) as f64 - if i == j { 5.0 } else { 0.0 }
+        })
+    }
+
+    fn domain() -> Domain {
+        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+        Domain::new("fields", Box::new(Linear(matrix())), Box::new(mesh))
+    }
+
+    #[test]
+    fn dense_jacobian_couples_the_fields() {
+        let dispatch = JacobianDispatch::default();
+        let assemble =
+            || finite_difference_jacobian(&domain(), &[], &state(), 0.0, 0.1, &dispatch).unwrap();
+        let sequential = assemble();
+        assert!((&sequential - matrix()).amax() < 1e-6);
+
+        #[cfg(feature = "parallel")]
+        {
+            dispatch.set(1);
+            assert_eq!(assemble(), sequential);
+        }
+    }
+
+    #[test]
+    fn a_backward_euler_step_solves_the_coupled_system() {
+        let dt = 0.1;
+        let next = implicit_step_newton(
+            &domain(),
+            &[],
+            &mut state(),
+            0.0,
+            dt,
+            ImplicitFormula::Theta(1.0),
+            &NalgebraDenseSolver,
+            &NewtonParams::default(),
+            &JacobianDispatch::default(),
+        )
+        .unwrap();
+        let layout = StateLayout::of(&state()).unwrap();
+        let system = DMatrix::identity(7, 7) - matrix() * dt;
+        let residual = system * layout.flatten(&next).unwrap().as_ref()
+            - layout.flatten(&state()).unwrap().as_ref();
+        assert!(residual.amax() < 1e-6, "residual {}", residual.amax());
+    }
+
+    #[cfg(feature = "sparse")]
+    #[test]
+    fn a_bandwidth_is_refused_below_the_sparse_threshold_too() {
+        for threshold in [0, 100] {
+            let err = implicit_step_adaptive(
+                &domain(),
+                &[],
+                &mut state(),
+                0.0,
+                0.1,
+                ImplicitFormula::Theta(1.0),
+                &NalgebraDenseSolver,
+                &crate::solver::sparse::FaerSparseSolver,
+                threshold,
+                Some(1),
+                &NewtonParams::default(),
+                &JacobianDispatch::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&err, OxiflowError::PreconditionFailed { message, .. }
+                    if message.contains("2 fields")),
+                "threshold {threshold}: {err}"
+            );
         }
     }
 }

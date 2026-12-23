@@ -365,6 +365,17 @@ fn evaluate_in_context(
     Ok((derivative, ctx))
 }
 
+/// Whether every value of `state` is finite, field by field.
+fn is_finite(state: &ContextValue) -> bool {
+    match state {
+        ContextValue::Scalar(x) => x.is_finite(),
+        ContextValue::Boolean(_) => true,
+        ContextValue::Vector(v) | ContextValue::ScalarField(v) => v.iter().all(|x| x.is_finite()),
+        ContextValue::Matrix(m) | ContextValue::VectorField(m) => m.iter().all(|x| x.is_finite()),
+        ContextValue::Fields(fields) => fields.iter().all(is_finite),
+    }
+}
+
 /// Checks that every value in `state` is finite.
 ///
 /// Shared between integrators — returns `OxiflowError::SolverDivergence`
@@ -372,13 +383,7 @@ fn evaluate_in_context(
 /// state: a `VectorField` is checked component by component, like a
 /// `ScalarField` ([#192](https://github.com/biface/oxiflow/issues/192)). A `Boolean` state has nothing to check.
 pub(crate) fn check_finite(state: &ContextValue, t: f64) -> Result<(), OxiflowError> {
-    let finite = match state {
-        ContextValue::Scalar(x) => x.is_finite(),
-        ContextValue::Boolean(_) => true,
-        ContextValue::Vector(v) | ContextValue::ScalarField(v) => v.iter().all(|x| x.is_finite()),
-        ContextValue::Matrix(m) | ContextValue::VectorField(m) => m.iter().all(|x| x.is_finite()),
-    };
-    if finite {
+    if is_finite(state) {
         Ok(())
     } else {
         Err(OxiflowError::SolverDivergence {
@@ -642,6 +647,18 @@ mod tests {
             m[(row, col)] = f64::INFINITY;
             assert!(diverges(ContextValue::VectorField(m)), "({row}, {col})");
         }
+    }
+
+    #[test]
+    fn check_finite_looks_into_every_field() {
+        let field = |x: f64| ContextValue::ScalarField(DVector::from_element(2, x));
+        let finite = ContextValue::Fields(vec![field(0.0), field(1.0)]);
+        assert!(check_finite(&finite, 0.0).is_ok());
+        let last = ContextValue::Fields(vec![field(0.0), field(f64::NAN)]);
+        assert!(matches!(
+            check_finite(&last, 2.0),
+            Err(OxiflowError::SolverDivergence { time, .. }) if time == 2.0
+        ));
     }
 
     #[test]

@@ -121,6 +121,21 @@ pub enum ContextValue {
     /// is row-major; any transposition is resolved at the future GPU upload
     /// boundary, never in this type.
     VectorField(DMatrix<f64>),
+
+    /// The fields of a model that defines several of them
+    /// ([`PhysicalModel::fields`](crate::model::PhysicalModel::fields)), in
+    /// the order of their definitions
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 4).
+    ///
+    /// Each element is a `ScalarField` or a `VectorField`, without nesting,
+    /// with one row per unknown of the support of that field: the fields may
+    /// have different lengths. A state of one field stays a plain
+    /// `ScalarField` or `VectorField`.
+    ///
+    /// Memory layout: each field is contiguous
+    /// ([DA-026](https://github.com/biface/oxiflow/issues/73) INV-GPU-1);
+    /// the state as a whole is not, and goes to a GPU one field at a time.
+    Fields(Vec<ContextValue>),
     // Reserved for v0.14.0 (J14) (DD-057) — requires DiscreteOperator (INV-2):
     // Tensor4(ndarray::Array4<f64>)  — rank-4 tensor C_ijkl
     // TensorField(...)               — rank-2 tensor per node D_ij(x)
@@ -141,6 +156,7 @@ impl ContextValue {
             Self::Matrix(_) => "Matrix",
             Self::ScalarField(_) => "ScalarField",
             Self::VectorField(_) => "VectorField",
+            Self::Fields(_) => "Fields",
             // v0.14.0 variants (Tensor4, TensorField, DD-057) return their name when added
             #[allow(unreachable_patterns)]
             _ => "Unknown",
@@ -261,6 +277,37 @@ impl ContextValue {
         }
     }
 
+    /// Borrows the fields of a `Fields`, in the order of their definitions.
+    ///
+    /// # Errors
+    ///
+    /// Returns `OxiflowError::TypeMismatch` for every other variant.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use nalgebra::DVector;
+    /// use oxiflow::context::ContextValue;
+    ///
+    /// let state = ContextValue::Fields(vec![
+    ///     ContextValue::ScalarField(DVector::zeros(5)), // pressure, on the nodes
+    ///     ContextValue::ScalarField(DVector::zeros(4)), // velocity, on the midpoints
+    /// ]);
+    /// let [pressure, velocity] = state.as_fields()? else { unreachable!() };
+    /// assert_eq!(pressure.as_scalar_field()?.len(), 5);
+    /// assert_eq!(velocity.as_scalar_field()?.len(), 4);
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn as_fields(&self) -> Result<&[ContextValue], OxiflowError> {
+        match self {
+            Self::Fields(fields) => Ok(fields),
+            other => Err(OxiflowError::TypeMismatch {
+                expected: "Fields",
+                actual: other.variant_name(),
+            }),
+        }
+    }
+
     /// Extracts a single per-node scalar field to run stencil math against,
     /// whether stored directly (`ScalarField`, `component` must be `None`)
     /// or as one column of a per-node `VectorField` (`component` must be
@@ -374,11 +421,10 @@ impl ContextValue {
         terms: &[(f64, &ContextValue)],
     ) -> Result<ContextValue, OxiflowError> {
         match self {
-            Self::ScalarField(_) | Self::VectorField(_) => self.clone().accumulate(terms, 0),
-            other => Err(OxiflowError::TypeMismatch {
-                expected: "ScalarField or VectorField",
-                actual: other.variant_name(),
-            }),
+            Self::ScalarField(_) | Self::VectorField(_) | Self::Fields(_) => {
+                self.clone().accumulate(terms, 0)
+            }
+            other => Err(other.not_a_state()),
         }
     }
 
@@ -404,17 +450,21 @@ impl ContextValue {
                 message: "at least one term is required".to_string(),
             });
         };
-        let scaled = match first {
-            Self::ScalarField(v) => Self::ScalarField(v * coefficient),
-            Self::VectorField(m) => Self::VectorField(m * coefficient),
-            other => {
-                return Err(OxiflowError::TypeMismatch {
-                    expected: "ScalarField or VectorField",
-                    actual: other.variant_name(),
-                })
-            }
-        };
-        scaled.accumulate(rest, 1)
+        first.scaled(coefficient)?.accumulate(rest, 1)
+    }
+
+    /// `coefficient · self`, field by field.
+    fn scaled(&self, coefficient: f64) -> Result<ContextValue, OxiflowError> {
+        match self {
+            Self::ScalarField(v) => Ok(Self::ScalarField(v * coefficient)),
+            Self::VectorField(m) => Ok(Self::VectorField(m * coefficient)),
+            Self::Fields(fields) => fields
+                .iter()
+                .map(|field| field.scaled(coefficient))
+                .collect::<Result<_, _>>()
+                .map(Self::Fields),
+            other => Err(other.not_a_state()),
+        }
     }
 
     /// Adds `Σ cᵢ · termᵢ` to `self` in place, in order. `first_index` is
@@ -425,40 +475,69 @@ impl ContextValue {
         first_index: usize,
     ) -> Result<ContextValue, OxiflowError> {
         for (offset, &(coefficient, term)) in terms.iter().enumerate() {
-            let index = first_index + offset;
-            match (&mut self, term) {
-                (Self::ScalarField(acc), Self::ScalarField(v)) => {
-                    if v.len() != acc.len() {
-                        return Err(OxiflowError::InvalidDomain(format!(
-                            "state length {} != length {} of term {index}",
-                            acc.len(),
-                            v.len()
-                        )));
-                    }
-                    acc.zip_apply(v, |a, b| *a += coefficient * b);
-                }
-                (Self::VectorField(acc), Self::VectorField(v)) => {
-                    if v.shape() != acc.shape() {
-                        return Err(OxiflowError::InvalidDomain(format!(
-                            "state shape {:?} != shape {:?} of term {index}",
-                            acc.shape(),
-                            v.shape()
-                        )));
-                    }
-                    acc.zip_apply(v, |a, b| *a += coefficient * b);
-                }
-                (state, term) => return Err(Self::term_mismatch(state, term)),
-            }
+            self.add_term(coefficient, term, first_index + offset)?;
         }
         Ok(self)
     }
 
-    /// `TypeMismatch` for a linear-combination term whose variant differs
-    /// from the state's.
-    fn term_mismatch(state: &ContextValue, term: &ContextValue) -> OxiflowError {
+    /// Adds `coefficient · term` to `self` in place, field by field.
+    /// `index` is the position of `term` in the caller's list.
+    fn add_term(
+        &mut self,
+        coefficient: f64,
+        term: &ContextValue,
+        index: usize,
+    ) -> Result<(), OxiflowError> {
+        match (self, term) {
+            (Self::ScalarField(acc), Self::ScalarField(v)) => {
+                if v.len() != acc.len() {
+                    return Err(OxiflowError::InvalidDomain(format!(
+                        "state length {} != length {} of term {index}",
+                        acc.len(),
+                        v.len()
+                    )));
+                }
+                acc.zip_apply(v, |a, b| *a += coefficient * b);
+            }
+            (Self::VectorField(acc), Self::VectorField(v)) => {
+                if v.shape() != acc.shape() {
+                    return Err(OxiflowError::InvalidDomain(format!(
+                        "state shape {:?} != shape {:?} of term {index}",
+                        acc.shape(),
+                        v.shape()
+                    )));
+                }
+                acc.zip_apply(v, |a, b| *a += coefficient * b);
+            }
+            (Self::Fields(acc), Self::Fields(fields)) => {
+                if fields.len() != acc.len() {
+                    return Err(OxiflowError::InvalidDomain(format!(
+                        "the state has {} fields, term {index} has {}",
+                        acc.len(),
+                        fields.len()
+                    )));
+                }
+                for (acc, field) in acc.iter_mut().zip(fields) {
+                    acc.add_term(coefficient, field, index)?;
+                }
+            }
+            (state @ (Self::ScalarField(_) | Self::VectorField(_) | Self::Fields(_)), term) => {
+                return Err(OxiflowError::TypeMismatch {
+                    expected: state.variant_name(),
+                    actual: term.variant_name(),
+                })
+            }
+            (state, _) => return Err(state.not_a_state()),
+        }
+        Ok(())
+    }
+
+    /// `TypeMismatch` for a value that is not a state an integrator can
+    /// combine.
+    fn not_a_state(&self) -> OxiflowError {
         OxiflowError::TypeMismatch {
-            expected: state.variant_name(),
-            actual: term.variant_name(),
+            expected: "ScalarField, VectorField or Fields",
+            actual: self.variant_name(),
         }
     }
 
@@ -487,6 +566,10 @@ impl ContextValue {
     /// Returns `true` if this is a `VectorField`.
     pub fn is_vector_field(&self) -> bool {
         matches!(self, Self::VectorField(_))
+    }
+    /// Returns `true` if this is a `Fields`.
+    pub fn is_fields(&self) -> bool {
+        matches!(self, Self::Fields(_))
     }
 }
 
@@ -872,5 +955,75 @@ mod tests {
         let a = field_by_rows(2, &[1.0, 2.0, 3.0, 4.0]);
         let result = ContextValue::weighted_sum(&[(1.0, &a), (1.0, &field(&[1.0, 2.0]))]);
         assert!(matches!(result, Err(OxiflowError::TypeMismatch { .. })));
+    }
+
+    // ── Fields ───────────────────────────────────────────────────────────────
+
+    /// Two fields of different lengths and variants, filled with `x`.
+    fn two_fields(x: f64) -> ContextValue {
+        ContextValue::Fields(vec![
+            ContextValue::ScalarField(DVector::from_element(3, x)),
+            ContextValue::VectorField(DMatrix::from_element(2, 2, 10.0 * x)),
+        ])
+    }
+
+    #[test]
+    fn fields_are_borrowed_in_order() {
+        let state = two_fields(1.0);
+        assert!(state.is_fields());
+        assert_eq!(state.variant_name(), "Fields");
+        let fields = state.as_fields().unwrap();
+        assert_eq!(fields[0].as_scalar_field().unwrap().len(), 3);
+        assert_eq!(fields[1].as_vector_field().unwrap().shape(), (2, 2));
+        assert!(matches!(
+            fields[0].as_fields(),
+            Err(OxiflowError::TypeMismatch {
+                expected: "Fields",
+                actual: "ScalarField"
+            })
+        ));
+    }
+
+    #[test]
+    fn fields_are_combined_one_by_one() {
+        let (u, k1, k2) = (two_fields(1.0), two_fields(0.1), two_fields(-0.7));
+        let terms = [(0.3, &k1), (1.7, &k2)];
+        let combined = u.linear_combination(&terms).unwrap();
+        let summed = ContextValue::weighted_sum(&terms).unwrap();
+        for k in 0..2 {
+            let field = |state: &ContextValue| state.as_fields().unwrap()[k].clone();
+            let (k1, k2) = (field(&k1), field(&k2));
+            let terms = [(0.3, &k1), (1.7, &k2)];
+            assert_eq!(
+                field(&combined),
+                field(&u).linear_combination(&terms).unwrap()
+            );
+            assert_eq!(field(&summed), ContextValue::weighted_sum(&terms).unwrap());
+        }
+    }
+
+    #[test]
+    fn fields_reject_another_count_shape_or_content() {
+        let u = two_fields(1.0);
+        let one = ContextValue::Fields(vec![ContextValue::ScalarField(DVector::zeros(3))]);
+        let mut swapped = u.as_fields().unwrap().to_vec();
+        swapped.reverse();
+        let scalars = ContextValue::Fields(vec![ContextValue::Scalar(1.0)]);
+        assert!(matches!(
+            u.linear_combination(&[(1.0, &one)]),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+        assert!(matches!(
+            u.linear_combination(&[(1.0, &ContextValue::Fields(swapped))]),
+            Err(OxiflowError::TypeMismatch { .. })
+        ));
+        assert!(matches!(
+            scalars.linear_combination(&[(1.0, &scalars)]),
+            Err(OxiflowError::TypeMismatch { .. })
+        ));
+        assert!(matches!(
+            ContextValue::weighted_sum(&[(1.0, &scalars)]),
+            Err(OxiflowError::TypeMismatch { .. })
+        ));
     }
 }

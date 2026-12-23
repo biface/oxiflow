@@ -106,6 +106,17 @@ fn add_context_values(a: ContextValue, b: ContextValue) -> Result<ContextValue, 
         (Matrix(x), Matrix(y)) => Ok(Matrix(x + y)),
         (ScalarField(x), ScalarField(y)) => Ok(ScalarField(x + y)),
         (VectorField(x), VectorField(y)) => Ok(VectorField(x + y)),
+        (Fields(x), Fields(y)) if x.len() == y.len() => x
+            .into_iter()
+            .zip(y)
+            .map(|(x, y)| add_context_values(x, y))
+            .collect::<Result<_, _>>()
+            .map(Fields),
+        (Fields(x), Fields(y)) => Err(OxiflowError::InvalidDomain(format!(
+            "cannot add states of {} and {} fields",
+            x.len(),
+            y.len()
+        ))),
         (a, b) => Err(OxiflowError::TypeMismatch {
             expected: a.variant_name(),
             actual: b.variant_name(),
@@ -395,5 +406,23 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    #[test]
+    fn states_of_several_fields_are_added_one_by_one() {
+        let state = |x: f64, n: usize| {
+            ContextValue::Fields(vec![
+                ContextValue::ScalarField(DVector::from_element(3, x));
+                n
+            ])
+        };
+        assert_eq!(
+            add_context_values(state(1.0, 2), state(2.0, 2)).unwrap(),
+            state(3.0, 2)
+        );
+        assert!(matches!(
+            add_context_values(state(1.0, 2), state(2.0, 1)),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
     }
 }

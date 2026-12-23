@@ -37,6 +37,14 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on the nodes of the domain mesh. `ComputeContext::supports` gives the
   supports and the mesh of the domain to the model, the boundary conditions,
   the calculators and each side of a coupling.
+- `ContextValue::Fields`: the state of a model that defines several fields,
+  each with its own number of unknowns
+  ([#235](https://github.com/biface/oxiflow/issues/235)), read with
+  `as_fields`. The integrators combine and check it field by field, and the
+  implicit ones assemble its Jacobian in dense form. Two refusals with an
+  explicit error: a Jacobian bandwidth, which has no meaning across fields,
+  and `SimulationResult::write_vtk`, until the field-wise export
+  ([#238](https://github.com/biface/oxiflow/issues/238)).
 
 ### Changed
 

@@ -140,10 +140,9 @@ pub fn to_gpu_bytes(value: &ContextValue) -> Result<&[u8], OxiflowError> {
             expected: "numeric ContextValue (Scalar/Vector/Matrix/ScalarField/VectorField)",
             actual: "Boolean",
         }),
-        // `#[non_exhaustive]` on ContextValue: reserved v0.14.0 (J14) variants (DD-057)
-        // (Tensor4/TensorField) are not yet defined in the enum itself, so
-        // this arm is unreachable today, not a gap.
-        #[allow(unreachable_patterns)]
+        // `Fields` is not contiguous: each of its fields is, and goes to the
+        // GPU on its own (INV-GPU-1). The variants reserved for v0.14.0
+        // (DD-057) will come through here too until they are handled.
         _ => Err(OxiflowError::TypeMismatch {
             expected: "numeric ContextValue (Scalar/Vector/Matrix/ScalarField/VectorField)",
             actual: value.variant_name(),
@@ -175,6 +174,19 @@ mod tests {
         let value = ContextValue::Scalar(42.0);
         let bytes = to_gpu_bytes(&value).unwrap();
         assert_eq!(bytes.len(), std::mem::size_of::<f64>());
+    }
+
+    #[test]
+    fn to_gpu_bytes_takes_fields_one_at_a_time() {
+        let field = ContextValue::ScalarField(DVector::from_vec(vec![1.0, 2.0]));
+        let state = ContextValue::Fields(vec![field.clone(), field]);
+        assert!(matches!(
+            to_gpu_bytes(&state),
+            Err(OxiflowError::TypeMismatch { .. })
+        ));
+        for field in state.as_fields().unwrap() {
+            assert_eq!(to_gpu_bytes(field).unwrap().len(), 16);
+        }
     }
 
     #[test]

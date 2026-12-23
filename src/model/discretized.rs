@@ -92,8 +92,14 @@ fn negate_context_value(value: ContextValue) -> Result<ContextValue, OxiflowErro
         Matrix(x) => Ok(Matrix(-x)),
         ScalarField(x) => Ok(ScalarField(-x)),
         VectorField(x) => Ok(VectorField(-x)),
+        Fields(x) => x
+            .into_iter()
+            .map(negate_context_value)
+            .collect::<Result<_, _>>()
+            .map(Fields),
         other => Err(OxiflowError::TypeMismatch {
-            expected: "negatable ContextValue (Scalar/Vector/Matrix/ScalarField/VectorField)",
+            expected:
+                "negatable ContextValue (Scalar/Vector/Matrix/ScalarField/VectorField/Fields)",
             actual: other.variant_name(),
         }),
     }
@@ -330,5 +336,17 @@ mod tests {
         let field = FieldDefinition::new("c", PhysicalQuantity::concentration(), FieldRank::Scalar);
         assert!(fixture(1.0).fields().is_empty());
         assert_eq!(fixture(1.0).with_field(field.clone()).fields(), vec![field]);
+    }
+
+    #[test]
+    fn negate_context_value_reaches_every_field() {
+        let field = |x| ContextValue::ScalarField(DVector::from_element(2, x));
+        assert_eq!(
+            negate_context_value(ContextValue::Fields(vec![field(1.0), field(-2.0)])).unwrap(),
+            ContextValue::Fields(vec![field(-1.0), field(2.0)])
+        );
+        assert!(
+            negate_context_value(ContextValue::Fields(vec![ContextValue::Boolean(true)])).is_err()
+        );
     }
 }

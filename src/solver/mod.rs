@@ -181,7 +181,9 @@ impl SimulationResult {
     /// Returns [`OxiflowError::Persistence`] if: `states` is empty; `mesh`
     /// has `spatial_dimension() != 1` or zero degrees of freedom; the last
     /// state is neither a [`crate::context::value::ContextValue::ScalarField`]
-    /// nor a [`crate::context::value::ContextValue::VectorField`]; a
+    /// nor a [`crate::context::value::ContextValue::VectorField`] (a state of
+    /// several fields waits for
+    /// [#238](https://github.com/biface/oxiflow/issues/238)); a
     /// `ScalarField` length or a `VectorField` row count doesn't match
     /// `mesh.n_dof()`; a `VectorField` has no column; or the file cannot be
     /// created or written.
@@ -245,7 +247,8 @@ impl SimulationResult {
             }
             other => {
                 return Err(OxiflowError::Persistence(format!(
-                    "write_vtk only supports ScalarField and VectorField states, got {other:?}"
+                    "write_vtk only supports ScalarField and VectorField states, got {}",
+                    other.variant_name()
                 )));
             }
         };
@@ -800,6 +803,8 @@ mod tests {
         for state in [
             ContextValue::ScalarField(DVector::from_element(2, 0.0)),
             ContextValue::Scalar(1.0),
+            // Several fields, until the field-wise export of #238.
+            ContextValue::Fields(vec![ContextValue::ScalarField(DVector::zeros(3))]),
         ] {
             let result = SimulationResult {
                 states: vec![state],
