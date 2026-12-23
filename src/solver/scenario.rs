@@ -18,7 +18,7 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
-use crate::mesh::{Mesh, MeshSpec, UniformGrid1D};
+use crate::mesh::{Discretization, Mesh, MeshSpec, UniformGrid1D};
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
 

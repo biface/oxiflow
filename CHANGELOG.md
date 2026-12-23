@@ -9,6 +9,23 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `Discretization` (`n_dof`, `spatial_dimension`), the common ancestor of the
+  supports a field can be placed on
+  ([DA-074](https://github.com/biface/oxiflow/issues/233),
+  [#235](https://github.com/biface/oxiflow/issues/235)). It has a module of
+  its own and is re-exported as `mesh::Discretization`.
+
+### Changed
+
+- **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
+  `spatial_dimension`
+  ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of
+  `Mesh` moves these two methods to a separate `impl Discretization` block. A
+  call on a concrete mesh, such as `grid.n_dof()`, needs `Discretization` in
+  scope; calls through `dyn Mesh` or a `T: Mesh` bound are unchanged.
+
 ---
 
 ## [0.10.0] - 2026-11-06

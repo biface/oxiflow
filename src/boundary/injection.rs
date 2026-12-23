@@ -402,16 +402,19 @@ mod tests {
         let ctx = ComputeContext::new(10.0, 0.01);
 
         struct DummyMesh;
-        impl crate::mesh::Mesh for DummyMesh {
+        impl crate::mesh::Discretization for DummyMesh {
             fn n_dof(&self) -> usize {
                 3
             }
+            fn spatial_dimension(&self) -> usize {
+                1
+            }
+        }
+
+        impl crate::mesh::Mesh for DummyMesh {
             fn coordinates(&self, i: usize) -> &[f64] {
                 const COORDS: [[f64; 1]; 3] = [[0.0], [1.0], [2.0]];
                 &COORDS[i]
-            }
-            fn spatial_dimension(&self) -> usize {
-                1
             }
             fn characteristic_length(&self) -> f64 {
                 1.0

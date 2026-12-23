@@ -521,6 +521,7 @@ mod tests {
     use super::*;
     use crate::context::variable::ContextVariable;
     use crate::mesh::structured::UniformGrid1D;
+    use crate::mesh::Discretization;
 
     // ── Fixtures ──────────────────────────────────────────────────────────────
 

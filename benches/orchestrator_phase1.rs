@@ -72,7 +72,7 @@ use criterion::{measurement::WallTime, BenchmarkGroup, BenchmarkId, Criterion};
 use nalgebra::DMatrix;
 use oxiflow::{
     context::{error::OxiflowError, quantity::PhysicalQuantity, value::ContextValue},
-    mesh::Mesh,
+    mesh::Discretization,
     model::PrescribedInitialState,
     solver::{
         methods::{ForwardEulerSolver, SteppableSolver},

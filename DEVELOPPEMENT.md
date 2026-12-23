@@ -167,13 +167,15 @@ pub trait RequiresContext {
 ### 3.4 Trait Mesh — INV-1
 
 ```rust
-pub trait Mesh: Send + Sync {
-    fn n_dof(&self) -> usize;
-    fn coordinates(&self, i: usize) -> Vec<f64>;
-    fn spatial_dimension(&self) -> usize;
+pub trait Mesh: Discretization {
+    fn coordinates(&self, i: usize) -> &[f64];
     fn characteristic_length(&self) -> f64;
 }
 ```
+
+Depuis v0.11.0, `n_dof()` et `spatial_dimension()` appartiennent au supertrait `Discretization`,
+ancêtre commun de tous les supports sur lesquels un champ peut être placé
+([DA-074](https://github.com/biface/oxiflow/issues/233)).
 
 **Critère de sortie :** un modèle de chromatographie simple fonctionne de bout en bout
 avec `ComputeContext`. `UniformGrid1D` implémente `Mesh`.

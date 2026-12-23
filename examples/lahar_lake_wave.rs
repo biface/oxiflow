@@ -141,7 +141,7 @@
 use std::error::Error;
 
 use nalgebra::DMatrix;
-use oxiflow::mesh::Mesh;
+use oxiflow::mesh::{Discretization, Mesh};
 
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;

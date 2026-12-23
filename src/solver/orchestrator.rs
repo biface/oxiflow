@@ -216,7 +216,7 @@ pub struct MultiDomainOrchestrator {
     /// Phase-1 dispatch threshold ([DA-048](https://github.com/biface/oxiflow/issues/140) consequence) — gates the
     /// "advance every domain" pass between a sequential loop and a Rayon
     /// dispatch across domains. Measured against the *aggregate* mesh
-    /// volume (sum of every domain's [`Mesh::n_dof`](crate::mesh::Mesh::n_dof)
+    /// volume (sum of every domain's [`n_dof`](crate::mesh::Discretization::n_dof)
     /// in the scenario being run), not the number of domains — domain
     /// count alone is blind to workload: two domains can mean two heavy
     /// meshes or two trivial ones, and `n_dof()` already exists on every

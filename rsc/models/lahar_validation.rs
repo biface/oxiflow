@@ -35,7 +35,7 @@ use oxiflow::{
         calculators::{FDGradientCalculator, FDScheme},
         error::OxiflowError,
     },
-    mesh::{Mesh, UniformGrid1D},
+    mesh::{Discretization, Mesh, UniformGrid1D},
     model::{CompositeModel, DiscretizedModel},
     operators::limiters::Limiter,
     solver::{scenario::Scenario, SimulationResult},

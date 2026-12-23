@@ -44,6 +44,7 @@ pub mod structured;
 
 // ── Public re-exports ─────────────────────────────────────────────────────────
 
+pub use crate::discretization::Discretization;
 pub use spec::MeshSpec;
 pub use structured::UniformGrid1D;
 
@@ -161,6 +162,12 @@ fn default_face(
 /// All spatial information consumed by the engine passes through this trait.
 /// No implementation detail (`dx`, `nx`, node table) leaks into the public API.
 ///
+/// A mesh is a [`Discretization`]: `n_dof()`, its number of nodes, and
+/// `spatial_dimension()` come from that supertrait
+/// ([DA-074](https://github.com/biface/oxiflow/issues/233)). Calls through
+/// `dyn Mesh` or a `T: Mesh` bound find them directly; a call on a concrete
+/// type, such as `grid.n_dof()`, needs `Discretization` in scope.
+///
 /// # Object safety
 ///
 /// This trait is object-safe: it can be used as `Box<dyn Mesh>` and `&dyn Mesh`.
@@ -171,18 +178,21 @@ fn default_face(
 /// A minimal implementation for a 1D uniform grid:
 ///
 /// ```rust
-/// use oxiflow::mesh::Mesh;
+/// use oxiflow::mesh::{Discretization, Mesh};
 ///
 /// struct MyGrid { n: usize, dx: f64 }
 ///
-/// impl Mesh for MyGrid {
+/// impl Discretization for MyGrid {
 ///     fn n_dof(&self) -> usize { self.n }
+///     fn spatial_dimension(&self) -> usize { 1 }
+/// }
+///
+/// impl Mesh for MyGrid {
 ///     fn coordinates(&self, i: usize) -> &[f64] {
 ///         // In practice, return a slice into a pre-computed node table.
 ///         // This example uses a workaround for illustration only.
 ///         std::slice::from_ref(Box::leak(Box::new(i as f64 * self.dx)))
 ///     }
-///     fn spatial_dimension(&self) -> usize { 1 }
 ///     fn characteristic_length(&self) -> f64 { self.dx }
 /// }
 /// ```
@@ -191,13 +201,7 @@ fn default_face(
 ///
 /// Implementations must **not** expose `dx`, `nx` or raw indices in any public
 /// method beyond those defined here. Spatial parameters are internal details.
-pub trait Mesh: Send + Sync {
-    /// Total number of degrees of freedom (nodes) in the mesh.
-    ///
-    /// For a 1D uniform grid: `n_dof() == n_points`.
-    /// For a 2D FEM mesh: `n_dof()` is the number of mesh nodes.
-    fn n_dof(&self) -> usize;
-
+pub trait Mesh: Discretization {
     /// Coordinates of node `i` as a slice of length `spatial_dimension()`.
     ///
     /// Returns `&[f64]` — zero allocation. Callers must not store the returned
@@ -209,13 +213,6 @@ pub trait Mesh: Send + Sync {
     /// Implementations may panic if `i >= n_dof()`. Use `n_dof()` to guard
     /// iteration bounds.
     fn coordinates(&self, i: usize) -> &[f64];
-
-    /// Number of spatial dimensions of this mesh.
-    ///
-    /// - `1` for 1D grids (chromatography column, 1D heat transfer)
-    /// - `2` for 2D meshes (surface flow, 2D diffusion)
-    /// - `3` for 3D meshes (volumetric FEM)
-    fn spatial_dimension(&self) -> usize;
 
     /// A representative spatial length scale of the mesh.
     ///
@@ -308,7 +305,7 @@ pub trait Mesh: Send + Sync {
 ///
 /// ```rust
 /// use std::sync::Arc;
-/// use oxiflow::mesh::{Mesh, UniformGrid1D};
+/// use oxiflow::mesh::{Discretization, Mesh, UniformGrid1D};
 ///
 /// let grid = Arc::new(UniformGrid1D::new(5, 0.0, 1.0)?);
 /// let owned: Box<dyn Mesh> = Box::new(Arc::clone(&grid));
@@ -317,16 +314,8 @@ pub trait Mesh: Send + Sync {
 /// # Ok::<(), oxiflow::context::OxiflowError>(())
 /// ```
 impl<M: Mesh + ?Sized> Mesh for std::sync::Arc<M> {
-    fn n_dof(&self) -> usize {
-        (**self).n_dof()
-    }
-
     fn coordinates(&self, i: usize) -> &[f64] {
         (**self).coordinates(i)
-    }
-
-    fn spatial_dimension(&self) -> usize {
-        (**self).spatial_dimension()
     }
 
     fn characteristic_length(&self) -> f64 {
@@ -411,15 +400,19 @@ impl NodeCloud {
 }
 
 #[cfg(test)]
-impl Mesh for NodeCloud {
+impl Discretization for NodeCloud {
     fn n_dof(&self) -> usize {
         self.n_nodes
     }
-    fn coordinates(&self, i: usize) -> &[f64] {
-        &self.coordinates[i * self.dimension..(i + 1) * self.dimension]
-    }
     fn spatial_dimension(&self) -> usize {
         self.dimension
+    }
+}
+
+#[cfg(test)]
+impl Mesh for NodeCloud {
+    fn coordinates(&self, i: usize) -> &[f64] {
+        &self.coordinates[i * self.dimension..(i + 1) * self.dimension]
     }
     fn characteristic_length(&self) -> f64 {
         self.length
@@ -536,16 +529,19 @@ mod tests {
     /// overrides the default.
     struct Lattice2D;
 
-    impl Mesh for Lattice2D {
+    impl Discretization for Lattice2D {
         fn n_dof(&self) -> usize {
             4
         }
+        fn spatial_dimension(&self) -> usize {
+            2
+        }
+    }
+
+    impl Mesh for Lattice2D {
         fn coordinates(&self, i: usize) -> &[f64] {
             const NODES: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
             &NODES[i]
-        }
-        fn spatial_dimension(&self) -> usize {
-            2
         }
         fn characteristic_length(&self) -> f64 {
             1.0

@@ -20,7 +20,7 @@ use oxiflow::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
         variable::ContextVariable,
     },
-    mesh::Mesh,
+    mesh::{Discretization, Mesh},
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

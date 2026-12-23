@@ -22,7 +22,7 @@ use oxiflow::{
         value::ContextValue,
         variable::ContextVariable,
     },
-    mesh::{Mesh, UniformGrid1D},
+    mesh::{Discretization, Mesh, UniformGrid1D},
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -78,15 +78,18 @@ impl DownstreamUniform1D {
     }
 }
 
-impl Mesh for DownstreamUniform1D {
+impl Discretization for DownstreamUniform1D {
     fn n_dof(&self) -> usize {
         self.nodes.len()
     }
-    fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
-    }
     fn spatial_dimension(&self) -> usize {
         1
+    }
+}
+
+impl Mesh for DownstreamUniform1D {
+    fn coordinates(&self, i: usize) -> &[f64] {
+        &self.nodes[i]
     }
     fn characteristic_length(&self) -> f64 {
         self.step

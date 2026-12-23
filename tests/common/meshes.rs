@@ -5,7 +5,7 @@
 //! by the integration tests that check how a component behaves on a mesh
 //! other than `UniformGrid1D`.
 
-use oxiflow::mesh::Mesh;
+use oxiflow::mesh::{Discretization, Mesh};
 
 /// Non-uniform 1D mesh on `[0, 1]` with geometric spacing: each cell is
 /// `ratio` times wider than the previous one.
@@ -34,15 +34,18 @@ impl StretchedGrid1D {
     }
 }
 
-impl Mesh for StretchedGrid1D {
+impl Discretization for StretchedGrid1D {
     fn n_dof(&self) -> usize {
         self.nodes.len()
     }
-    fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
-    }
     fn spatial_dimension(&self) -> usize {
         1
+    }
+}
+
+impl Mesh for StretchedGrid1D {
+    fn coordinates(&self, i: usize) -> &[f64] {
+        &self.nodes[i]
     }
     fn characteristic_length(&self) -> f64 {
         self.h_min
@@ -74,15 +77,18 @@ impl ScatteredMesh2D {
     }
 }
 
-impl Mesh for ScatteredMesh2D {
+impl Discretization for ScatteredMesh2D {
     fn n_dof(&self) -> usize {
         self.nodes.len()
     }
-    fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
-    }
     fn spatial_dimension(&self) -> usize {
         2
+    }
+}
+
+impl Mesh for ScatteredMesh2D {
+    fn coordinates(&self, i: usize) -> &[f64] {
+        &self.nodes[i]
     }
     fn characteristic_length(&self) -> f64 {
         self.h

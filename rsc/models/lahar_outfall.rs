@@ -46,7 +46,7 @@ use oxiflow::{
         variable::ContextVariable,
     },
     coupling::{CouplingContext, CouplingOperator, Interface},
-    mesh::{Mesh, UniformGrid1D},
+    mesh::{Discretization, Mesh, UniformGrid1D},
     model::{CompositeModel, DiscretizedModel, PrescribedInitialState, RequiresContext},
     operators::limiters::Limiter,
     solver::{

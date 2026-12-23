@@ -533,15 +533,18 @@ mod tests {
     #[test]
     fn write_vtk_rejects_2d_mesh() {
         struct FakeMesh2D;
-        impl crate::mesh::Mesh for FakeMesh2D {
+        impl crate::mesh::Discretization for FakeMesh2D {
             fn n_dof(&self) -> usize {
                 1
             }
-            fn coordinates(&self, _i: usize) -> &[f64] {
-                &[0.0, 0.0]
-            }
             fn spatial_dimension(&self) -> usize {
                 2
+            }
+        }
+
+        impl crate::mesh::Mesh for FakeMesh2D {
+            fn coordinates(&self, _i: usize) -> &[f64] {
+                &[0.0, 0.0]
             }
             fn characteristic_length(&self) -> f64 {
                 1.0

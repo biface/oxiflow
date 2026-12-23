@@ -11,7 +11,7 @@
 //! - Generalisation of `UniformGrid1D` to nD ([DD-051](https://github.com/biface/oxiflow/issues/152)).
 
 use crate::context::error::OxiflowError;
-use crate::mesh::Mesh;
+use crate::mesh::{Discretization, Mesh};
 
 /// 1D uniform grid — first concrete implementation of [`Mesh`] (INV-1, J1).
 ///
@@ -26,13 +26,14 @@ use crate::mesh::Mesh;
 /// # Invariant compliance (INV-1)
 ///
 /// `dx` and `n_points` are private. Callers access spatial information only
-/// through the `Mesh` trait methods — `n_dof()`, `coordinates()`,
-/// `spatial_dimension()`, `characteristic_length()`.
+/// through trait methods — `n_dof()` and `spatial_dimension()` of
+/// [`Discretization`], `coordinates()` and `characteristic_length()` of
+/// [`Mesh`].
 ///
 /// # Examples
 ///
 /// ```rust
-/// use oxiflow::mesh::{Mesh, UniformGrid1D};
+/// use oxiflow::mesh::{Discretization, Mesh, UniformGrid1D};
 ///
 /// let grid = UniformGrid1D::new(5, 0.0, 1.0).unwrap();
 ///
@@ -71,7 +72,7 @@ impl UniformGrid1D {
     /// # Examples
     ///
     /// ```rust
-    /// use oxiflow::mesh::{Mesh, UniformGrid1D};
+    /// use oxiflow::mesh::{Discretization, UniformGrid1D};
     ///
     /// let grid = UniformGrid1D::new(100, 0.0, 1.0).unwrap();
     /// assert_eq!(grid.n_dof(), 100);
@@ -114,11 +115,17 @@ impl UniformGrid1D {
     }
 }
 
-impl Mesh for UniformGrid1D {
+impl Discretization for UniformGrid1D {
     fn n_dof(&self) -> usize {
         self.n_points
     }
 
+    fn spatial_dimension(&self) -> usize {
+        1
+    }
+}
+
+impl Mesh for UniformGrid1D {
     /// Returns the coordinate of node `i` as a single-element slice `[x_i]`.
     ///
     /// Zero allocation — the slice points into the pre-computed `nodes` table.
@@ -128,10 +135,6 @@ impl Mesh for UniformGrid1D {
     /// Panics if `i >= n_dof()`.
     fn coordinates(&self, i: usize) -> &[f64] {
         &self.nodes[i]
-    }
-
-    fn spatial_dimension(&self) -> usize {
-        1
     }
 
     /// Returns `dx` — the uniform node spacing.
