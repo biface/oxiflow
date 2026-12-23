@@ -85,7 +85,7 @@ impl From<&str> for DomainId {
 /// # Serialisation
 ///
 /// `Domain` does not implement `serde::Serialize` / `serde::Deserialize`.
-/// It holds `Box<dyn PhysicalModel>`, `Box<dyn Mesh>`, and
+/// It holds `Box<dyn PhysicalModel>`, `Arc<dyn Mesh>`, and
 /// `Box<dyn BoundaryCondition>` (trait objects), which cannot be serialised
 /// directly. See `SimulationSnapshot` ([DT-025](https://github.com/biface/oxiflow/issues/66) Option B).
 #[non_exhaustive]
@@ -94,8 +94,12 @@ pub struct Domain {
     pub id: DomainId,
     /// Physical model — declares and computes field equations.
     pub model: Box<dyn PhysicalModel>,
-    /// Spatial mesh — INV-1.
-    pub mesh: Box<dyn Mesh>,
+    /// Spatial mesh, the geometry of the domain — INV-1.
+    ///
+    /// Shared, so that what is built on this geometry (the support of a
+    /// field, a flux scheme, a calculator) can hold it without copying the
+    /// nodes ([DA-074](https://github.com/biface/oxiflow/issues/233), item 8).
+    pub mesh: Arc<dyn Mesh>,
     /// Boundary conditions applied after context calculation, before physics.
     pub boundary_conditions: Vec<Box<dyn BoundaryCondition>>,
 }
@@ -105,6 +109,9 @@ impl Domain {
     ///
     /// `boundary_conditions` is initialised to an empty list. Use
     /// `with_boundary_conditions` to attach BCs.
+    ///
+    /// The domain takes the boxed mesh over as a shared one, `domain.mesh`:
+    /// clone that `Arc` to build a component on the same nodes.
     pub fn new(
         id: impl Into<DomainId>,
         model: Box<dyn PhysicalModel>,
@@ -113,7 +120,7 @@ impl Domain {
         Self {
             id: id.into(),
             model,
-            mesh,
+            mesh: Arc::from(mesh),
             boundary_conditions: vec![],
         }
     }
@@ -305,8 +312,12 @@ impl TryFrom<DomainSpec> for Domain {
             .into_iter()
             .map(BoundaryConditionSpec::into_condition)
             .collect::<Result<Vec<_>, _>>()?;
-        let domain = Domain::new(spec.id, model, Box::new(grid))
-            .with_boundary_conditions(boundary_conditions);
+        let domain = Domain {
+            id: spec.id,
+            model,
+            mesh: grid,
+            boundary_conditions,
+        };
         check_domain(&domain)?;
         Ok(domain)
     }
@@ -328,7 +339,7 @@ impl TryFrom<DomainSpec> for Domain {
 ///
 /// `Scenario` does not implement `serde::Serialize` / `serde::Deserialize`.
 /// It contains `Vec<Domain>`, which holds trait objects (`Box<dyn PhysicalModel>`,
-/// `Box<dyn Mesh>`). Restoring a simulation from a snapshot requires user code
+/// `Arc<dyn Mesh>`). Restoring a simulation from a snapshot requires user code
 /// to reconstruct `Scenario` from its own configuration and inject the physical
 /// state from `SimulationSnapshot` ([DT-025](https://github.com/biface/oxiflow/issues/66) Option B, v0.6.0).
 ///
@@ -1012,6 +1023,19 @@ mod tests {
         let domain =
             Domain::new("col", Box::new(NeedsTime), make_mesh()).with_boundary_conditions(vec![bc]);
         assert_eq!(domain.boundary_conditions.len(), 1);
+    }
+
+    #[test]
+    fn the_domain_mesh_is_shared_without_a_copy() {
+        let grid = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
+        let nodes = grid.coordinates(0).as_ptr();
+        let domain = Domain::new("d", Box::new(NeedsTime), Box::new(Arc::clone(&grid)));
+        assert_eq!(domain.mesh.coordinates(0).as_ptr(), nodes);
+
+        let held = Arc::clone(&domain.mesh);
+        drop(domain);
+        assert_eq!(held.n_dof(), 5);
+        assert_eq!(held.coordinates(0).as_ptr(), nodes);
     }
 
     #[test]

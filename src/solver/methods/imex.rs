@@ -89,7 +89,7 @@ pub struct OperatorSplittingSolver {
     scheme: SplittingScheme,
 }
 
-/// Manual `Debug` — `Domain` (via `Box<dyn PhysicalModel>`/`Box<dyn Mesh>`)
+/// Manual `Debug` — `Domain` (via `Box<dyn PhysicalModel>`/`Arc<dyn Mesh>`)
 /// has no `Debug` supertrait, so `#[derive(Debug)]` isn't available here.
 /// Same proxy pattern as `FDGradientCalculator`'s `mesh_n_dof` field
 /// (`context::calculators::spatial`): expose what's inspectable instead of

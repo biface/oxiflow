@@ -30,6 +30,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Mesh` moves these two methods to a separate `impl Discretization` block. A
   call on a concrete mesh, such as `grid.n_dof()`, needs `Discretization` in
   scope; calls through `dyn Mesh` or a `T: Mesh` bound are unchanged.
+- **Breaking:** `Domain::mesh` is an `Arc<dyn Mesh>` instead of a
+  `Box<dyn Mesh>`, so that the supports of the fields can hold the geometry
+  of the domain without copying it
+  ([#235](https://github.com/biface/oxiflow/issues/235)). `Domain::new`,
+  `Scenario::single` and `Scenario::single_from` still take a
+  `Box<dyn Mesh>`; code that assigns the field must wrap the mesh in an
+  `Arc`, code that reads it is unchanged.
 
 ---
 

@@ -303,7 +303,7 @@ pub trait Mesh: Discretization {
 
 /// A mesh behind an [`Arc`](std::sync::Arc) is a mesh: one grid, built once,
 /// can then serve a component that holds an `Arc` (a flux scheme, a
-/// calculator) and a [`Domain`](crate::solver::Domain), which owns a
+/// calculator) and a [`Domain`](crate::solver::Domain), built from a
 /// `Box<dyn Mesh>`, without being copied or built twice.
 ///
 /// Every method forwards to the shared mesh, including those with a default
