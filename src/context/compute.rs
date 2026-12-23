@@ -22,6 +22,12 @@
 //! evaluations hands it over through
 //! [`ContextCalculator::compute_shared`](crate::context::calculator::ContextCalculator::compute_shared)
 //! without copying it; the accessors still return plain references.
+//!
+//! ## Supports of the fields ([DA-074](https://github.com/biface/oxiflow/issues/233))
+//!
+//! The engine places the supports of the domain's fields in the context:
+//! [`supports`](ComputeContext::supports) gives them, with the mesh of the
+//! domain, to whoever receives the context.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,6 +37,7 @@ use nalgebra::{DMatrix, DVector};
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
+use crate::discretization::FieldSupports;
 
 /// Type-safe computation context provided to physical models during time integration.
 ///
@@ -61,6 +68,8 @@ pub struct ComputeContext {
     /// Resolved context variables, keyed by typed `ContextVariable`.
     /// Shared so that a calculator can hand over a value it keeps ([DT-068](https://github.com/biface/oxiflow/issues/195)).
     variables: HashMap<ContextVariable, Arc<ContextValue>>,
+    /// Supports of the fields of the domain, set by the engine.
+    supports: Option<FieldSupports>,
 }
 
 impl ComputeContext {
@@ -72,7 +81,17 @@ impl ComputeContext {
             time,
             time_step,
             variables: HashMap::new(),
+            supports: None,
         }
+    }
+
+    /// Sets the supports of the fields.
+    ///
+    /// The engine does it for every context it builds; a unit test that
+    /// builds its own calls this method if what it tests reads the supports.
+    pub fn with_supports(mut self, supports: FieldSupports) -> Self {
+        self.supports = Some(supports);
+        self
     }
 
     /// Inserts a resolved variable into the context.
@@ -102,6 +121,42 @@ impl ComputeContext {
     /// Returns the current time step `dt`.
     pub fn time_step(&self) -> f64 {
         self.time_step
+    }
+
+    // ── Supports ──────────────────────────────────────────────────────────────
+
+    /// The supports of the fields of the domain, and its mesh
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 5).
+    ///
+    /// In a coupling, each side of the
+    /// [`CouplingContext`](crate::coupling::CouplingContext) has those of
+    /// its own domain.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if the context was built outside
+    /// the engine without [`with_supports`](Self::with_supports).
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::context::ComputeContext;
+    /// use oxiflow::discretization::{Discretization, FieldSupports};
+    /// use oxiflow::mesh::UniformGrid1D;
+    ///
+    /// let mesh = Arc::new(UniformGrid1D::new(5, 0.0, 1.0)?);
+    /// let ctx = ComputeContext::new(0.0, 0.1).with_supports(FieldSupports::new(mesh));
+    /// assert_eq!(ctx.supports()?.of("pressure").n_dof(), 5);
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn supports(&self) -> Result<&FieldSupports, OxiflowError> {
+        self.supports
+            .as_ref()
+            .ok_or_else(|| OxiflowError::PreconditionFailed {
+                context: "ComputeContext::supports",
+                message: "this context was built without the supports of a domain".to_string(),
+            })
     }
 
     // ── Typed accessors ───────────────────────────────────────────────────────
@@ -484,5 +539,21 @@ mod tests {
         ctx.insert(var.clone(), ContextValue::Scalar(1.0));
         ctx.insert_shared(var.clone(), Arc::new(ContextValue::Scalar(3.0)));
         assert_eq!(ctx.scalar(var).unwrap(), 3.0);
+    }
+
+    #[test]
+    fn supports_are_refused_until_they_are_set() {
+        use crate::discretization::Discretization;
+        use crate::mesh::UniformGrid1D;
+
+        let ctx = ComputeContext::new(0.0, 0.1);
+        assert!(matches!(
+            ctx.supports(),
+            Err(OxiflowError::PreconditionFailed { .. })
+        ));
+
+        let mesh = Arc::new(UniformGrid1D::new(4, 0.0, 1.0).unwrap());
+        let ctx = ctx.with_supports(FieldSupports::new(mesh));
+        assert_eq!(ctx.supports().unwrap().of("pressure").n_dof(), 4);
     }
 }

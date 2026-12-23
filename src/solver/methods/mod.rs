@@ -185,8 +185,9 @@ fn boundary_calculators(domain: &Domain, chain: &[&dyn ContextCalculator]) -> Ve
     required_calculators(boundary_requirements(domain), chain)
 }
 
-/// Builds the context at time `t`, step `dt`, holding the values of
-/// `requirements` computed on `state`: only the calculators of `chain` that
+/// Builds the context of `domain` at time `t`, step `dt`, holding the
+/// supports of its fields and the values of `requirements` computed on
+/// `state`: only the calculators of `chain` that
 /// provide them, with their dependencies, run, in the order of `chain`.
 ///
 /// Used for the boundary conditions of a domain
@@ -195,13 +196,14 @@ fn boundary_calculators(domain: &Domain, chain: &[&dyn ContextCalculator]) -> Ve
 /// [#231](https://github.com/biface/oxiflow/issues/231)). No calculator runs
 /// when `requirements` holds only built-in variables, or nothing.
 pub(crate) fn context_for(
+    domain: &Domain,
     requirements: Vec<ContextVariable>,
     chain: &[&dyn ContextCalculator],
     state: &ContextValue,
     t: f64,
     dt: f64,
 ) -> Result<ComputeContext, OxiflowError> {
-    let mut ctx = ComputeContext::new(t, dt);
+    let mut ctx = ComputeContext::new(t, dt).with_supports(domain.supports());
     let marked = required_calculators(requirements, chain);
     for (calc, _) in chain.iter().zip(&marked).filter(|(_, &m)| m) {
         run_calculator(*calc, state, &mut ctx)?;
@@ -226,7 +228,7 @@ pub(crate) fn enforce_boundary_conditions(
     if domain.boundary_conditions.is_empty() {
         return Ok(());
     }
-    let ctx = context_for(boundary_requirements(domain), chain, state, t, dt)?;
+    let ctx = context_for(domain, boundary_requirements(domain), chain, state, t, dt)?;
     apply_boundary_conditions(domain, state, &ctx)
 }
 
@@ -339,7 +341,7 @@ fn evaluate_in_context(
     t: f64,
     dt: f64,
 ) -> Result<(ContextValue, ComputeContext), OxiflowError> {
-    let mut ctx = ComputeContext::new(t, dt);
+    let mut ctx = ComputeContext::new(t, dt).with_supports(domain.supports());
 
     if domain.boundary_conditions.is_empty() {
         for calc in chain {
@@ -1435,13 +1437,23 @@ mod boundary_condition_tests {
         let chain: Vec<&dyn ContextCalculator> = vec![&unrelated, &base, &inlet];
         let external = |name: &'static str| ContextVariable::External { name: name.into() };
         let state = ContextValue::ScalarField(DVector::zeros(3));
+        let domain = Domain::new("test", Box::new(Heat { alpha: ALPHA }), Box::new(grid(3)));
 
-        let ctx = context_for(vec![external("inlet")], &chain, &state, 1.0, 0.1).unwrap();
+        let ctx = context_for(&domain, vec![external("inlet")], &chain, &state, 1.0, 0.1).unwrap();
         assert_eq!(ctx.scalar(external("inlet")).unwrap(), 1.5);
         assert_eq!(ctx.scalar(external("base")).unwrap(), 3.0);
         assert!(ctx.try_get(external("unrelated")).is_none());
+        assert_eq!(ctx.supports().unwrap().mesh().n_dof(), 3);
 
-        let ctx = context_for(vec![ContextVariable::Time], &chain, &state, 1.0, 0.1).unwrap();
+        let ctx = context_for(
+            &domain,
+            vec![ContextVariable::Time],
+            &chain,
+            &state,
+            1.0,
+            0.1,
+        )
+        .unwrap();
         assert_eq!(ctx.time(), 1.0);
         assert!(chain.iter().all(|c| ctx.try_get(c.provides()).is_none()));
     }

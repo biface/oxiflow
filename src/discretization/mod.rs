@@ -18,6 +18,12 @@
 //!
 //! The trait is re-exported next to `Mesh`, as
 //! [`mesh::Discretization`](crate::mesh::Discretization).
+//!
+//! [`FieldSupport`] is what a domain binds a field to; see [`support`].
+
+pub mod support;
+
+pub use support::{FieldSupport, FieldSupports, NodalSupport};
 
 /// Where the unknowns of one field live: how many per component, in which
 /// spatial dimension ([DA-074](https://github.com/biface/oxiflow/issues/233)).

@@ -10,6 +10,7 @@
 //! case without verbosity; additional domains and coupling operators are added
 //! without any API change ([DD-020](https://github.com/biface/oxiflow/issues/57)).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -18,6 +19,8 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
+use crate::discretization::support::BoundSupports;
+use crate::discretization::{FieldSupport, FieldSupports};
 use crate::mesh::{Discretization, Mesh, MeshSpec, UniformGrid1D};
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
@@ -102,6 +105,9 @@ pub struct Domain {
     pub mesh: Arc<dyn Mesh>,
     /// Boundary conditions applied after context calculation, before physics.
     pub boundary_conditions: Vec<Box<dyn BoundaryCondition>>,
+    /// Supports bound to the fields of the model, by name; the nodes of the
+    /// mesh for the others.
+    bound_supports: BoundSupports,
 }
 
 impl Domain {
@@ -122,7 +128,68 @@ impl Domain {
             model,
             mesh: Arc::from(mesh),
             boundary_conditions: vec![],
+            bound_supports: BoundSupports::default(),
         }
+    }
+
+    /// Places the unknowns of a field the model defines
+    /// ([`PhysicalModel::fields`]) on `support`
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 3).
+    ///
+    /// A field without a support of its own is on the nodes of the domain
+    /// mesh. The model does not know its supports: the same one runs on
+    /// other supports by changing the domain (INV-8).
+    ///
+    /// # Examples
+    ///
+    /// The velocity of an acoustic model on the midpoints of the grid that
+    /// carries the pressure:
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::discretization::{Discretization, FieldSupport};
+    /// use oxiflow::mesh::UniformGrid1D;
+    /// use oxiflow::solver::Domain;
+    /// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity};
+    /// # use oxiflow::mesh::Mesh;
+    /// # use oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, RequiresContext};
+    /// # struct Acoustics;
+    /// # impl RequiresContext for Acoustics {
+    /// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+    /// # }
+    /// # impl PhysicalModel for Acoustics {
+    /// #     fn compute_physics(&self, state: &ContextValue, _: &ComputeContext)
+    /// #         -> Result<ContextValue, OxiflowError> { Ok(state.clone()) }
+    /// #     fn initial_state(&self, _: &dyn Mesh) -> ContextValue { ContextValue::Scalar(0.0) }
+    /// #     fn name(&self) -> &str { "acoustics" }
+    /// #     fn fields(&self) -> Vec<FieldDefinition> {
+    /// #         vec![
+    /// #             FieldDefinition::new("pressure", PhysicalQuantity::pressure(), FieldRank::Scalar),
+    /// #             FieldDefinition::new("velocity", PhysicalQuantity::velocity(), FieldRank::Vector),
+    /// #         ]
+    /// #     }
+    /// # }
+    /// let midpoints = UniformGrid1D::new(4, 0.125, 0.875)?;
+    /// let domain = Domain::new("pipe", Box::new(Acoustics), Box::new(UniformGrid1D::new(5, 0.0, 1.0)?))
+    ///     .with_field_support("velocity", FieldSupport::Mesh(Arc::new(midpoints)));
+    ///
+    /// assert_eq!(domain.supports().of("pressure").n_dof(), 5);
+    /// assert_eq!(domain.supports().of("velocity").n_dof(), 4);
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    pub fn with_field_support(
+        mut self,
+        field: impl Into<Cow<'static, str>>,
+        support: FieldSupport,
+    ) -> Self {
+        self.bound_supports = self.bound_supports.with(field.into(), support);
+        self
+    }
+
+    /// The supports of the fields, over the mesh of the domain: what the
+    /// engine places in each [`ComputeContext`](crate::context::ComputeContext).
+    pub fn supports(&self) -> FieldSupports {
+        FieldSupports::from_parts(Arc::clone(&self.mesh), self.bound_supports.clone())
     }
 
     /// Attaches boundary conditions to this domain.
@@ -317,6 +384,7 @@ impl TryFrom<DomainSpec> for Domain {
             model,
             mesh: grid,
             boundary_conditions,
+            bound_supports: BoundSupports::default(),
         };
         check_domain(&domain)?;
         Ok(domain)
@@ -529,6 +597,20 @@ impl Scenario {
     /// Returns a reference to all domains.
     pub fn domains(&self) -> &[Domain] {
         &self.domains
+    }
+
+    /// The domain `id`.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` if the scenario does not hold it.
+    pub(crate) fn domain(&self, id: &DomainId) -> Result<&Domain, OxiflowError> {
+        self.domains
+            .iter()
+            .find(|domain| &domain.id == id)
+            .ok_or_else(|| {
+                OxiflowError::InvalidDomain(format!("the scenario does not hold domain '{id}'"))
+            })
     }
 
     /// Returns the single domain — convenience for J1 single-domain scenarios.
@@ -1071,5 +1153,25 @@ mod tests {
             reqs.iter().filter(|v| **v == ContextVariable::Time).count(),
             1
         );
+    }
+
+    // ── Field supports ───────────────────────────────────────────────────────
+
+    #[test]
+    fn a_bound_support_reaches_the_supports_of_the_domain() {
+        use crate::discretization::support::tests::Midpoints;
+        use crate::model::DefinedFields;
+
+        let grid = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
+        let domain = Domain::new(
+            "pipe",
+            Box::new(DefinedFields::acoustic()),
+            Box::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap()),
+        )
+        .with_field_support("velocity", FieldSupport::Nodal(Arc::new(Midpoints(grid))));
+
+        let supports = domain.supports();
+        assert_eq!(supports.of("velocity").n_dof(), 4);
+        assert!(Arc::ptr_eq(supports.mesh(), &domain.mesh));
     }
 }

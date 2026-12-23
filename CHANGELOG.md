@@ -29,6 +29,14 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   domain mesh. A model that wraps another one must forward the method;
   `CompositeModel::new` refuses contributions that do not define the same
   fields, and `DiscretizedModel::with_field` defines the field of a scheme.
+- `FieldSupport`, in `discretization`: where the unknowns of a field live
+  ([#235](https://github.com/biface/oxiflow/issues/235)), on the nodes of a
+  mesh, on unknowns with a position (`NodalSupport`: midpoints, faces, nodes
+  of a finite-element space) or on unknowns without one (a modal basis).
+  `Domain::with_field_support` binds a field to its support; the others are
+  on the nodes of the domain mesh. `ComputeContext::supports` gives the
+  supports and the mesh of the domain to the model, the boundary conditions,
+  the calculators and each side of a coupling.
 
 ### Changed
 

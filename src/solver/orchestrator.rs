@@ -454,8 +454,14 @@ impl MultiDomainOrchestrator {
             //    declaration order -- each operator sees the result of the
             //    previous one, and so do the values of its context.
             for coupling in scenario.couplings() {
-                let ctx =
-                    self.coupling_context(coupling.as_ref(), &multi_state, &chain, t_next, dt)?;
+                let ctx = self.coupling_context(
+                    scenario,
+                    coupling.as_ref(),
+                    &multi_state,
+                    &chain,
+                    t_next,
+                    dt,
+                )?;
                 multi_state = coupling.apply(&multi_state, &ctx, coupling.interface())?;
             }
 
@@ -505,11 +511,12 @@ impl MultiDomainOrchestrator {
     }
 
     /// Builds the context of `coupling` at time `t`, step `dt`: on each side
-    /// of its interface, the variables it requires computed on that
+    /// of its interface, the supports of that domain and the variables it requires computed on that
     /// domain's current state in `multi_state` ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
     /// [#231](https://github.com/biface/oxiflow/issues/231)).
     fn coupling_context(
         &self,
+        scenario: &Scenario,
         coupling: &dyn CouplingOperator,
         multi_state: &MultiDomainState,
         chain: &[&dyn ContextCalculator],
@@ -519,8 +526,9 @@ impl MultiDomainOrchestrator {
         let requirements = coupling.required_variables();
         let interface = coupling.interface();
         let side = |domain_id: &DomainId| {
+            let domain = scenario.domain(domain_id)?;
             let state = self.domain_state(multi_state, domain_id)?;
-            context_for(requirements.clone(), chain, state, t, dt)
+            context_for(domain, requirements.clone(), chain, state, t, dt)
         };
         Ok(CouplingContext::from_sides(
             side(interface.source())?,
@@ -960,11 +968,21 @@ mod tests {
         }
         let coupling = &scenario.couplings()[0];
         let ctx = orchestrator
-            .coupling_context(coupling.as_ref(), &multi_state, &[], 0.3, 0.1)
+            .coupling_context(&scenario, coupling.as_ref(), &multi_state, &[], 0.3, 0.1)
             .unwrap();
         assert_eq!(ctx.time(), 0.3);
         assert_eq!(ctx.time_step(), 0.1);
         assert_eq!(ctx.target().time(), 0.3);
+
+        // Each side holds the supports of its own domain.
+        for (side, id) in [(ctx.source(), source_id()), (ctx.target(), target_id())] {
+            let mesh = side.supports().unwrap().mesh();
+            assert!(std::sync::Arc::ptr_eq(
+                mesh,
+                &scenario.domain(&id).unwrap().mesh
+            ));
+        }
+        assert!(scenario.domain(&DomainId::new("absent")).is_err());
     }
 
     // ── Mixed integrators per domain ─────────────────────────────────────────────
