@@ -19,11 +19,12 @@
 //! *at the boundary as time advances* — a Dirac has nothing to evaluate
 //! past `t = 0`.
 
+use crate::boundary::danckwerts::lower_face;
 use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::BoundaryNode;
+use crate::mesh::{BoundaryNode, BoundaryRegion};
 use crate::model::traits::RequiresContext;
 use nalgebra::DVector;
 
@@ -147,7 +148,7 @@ impl TemporalInjection {
 /// profile, evaluated at the current simulation time via `ctx.time()`.
 ///
 /// Applies no direct constraint to `state` (`apply()` is a no-op): the
-/// profile only supplies the ghost value `FluxBoundary::GhostCell` needs to
+/// profile only supplies the ghost value a scheme needs to
 /// close its face-flux/gradient stencil at the boundary. Interior evolution
 /// (including the boundary node itself) proceeds through the normal
 /// transport equation. It therefore declares no constrained node, unlike
@@ -156,13 +157,23 @@ impl TemporalInjection {
 #[derive(Debug, Clone)]
 pub struct InjectionInlet {
     profile: TemporalInjection,
+    region: BoundaryRegion,
 }
 
 impl InjectionInlet {
     /// Creates an inlet boundary condition from a [`TemporalInjection`]
-    /// profile.
+    /// profile, on the lower face of axis 0.
     pub fn new(profile: TemporalInjection) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            region: lower_face(),
+        }
+    }
+
+    /// Moves the inlet to `region`.
+    pub fn on(mut self, region: BoundaryRegion) -> Self {
+        self.region = region;
+        self
     }
 }
 
@@ -180,6 +191,10 @@ impl BoundaryCondition for InjectionInlet {
         // even though it arrives through the ghost-value mechanism rather
         // than a direct `apply()` constraint.
         BoundaryType::Dirichlet
+    }
+
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
     }
 
     fn apply(
@@ -231,7 +246,7 @@ impl BoundaryCondition for InjectionInlet {
 /// need an explicit location and a mass-to-nodal-value conversion once
 /// unstructured meshes exist, so it is left to that cycle ([#151](https://github.com/biface/oxiflow/issues/151)) rather than
 /// broken twice ([#187](https://github.com/biface/oxiflow/issues/187)). The location now has its mechanism: a
-/// [`BoundaryRegion`](crate::mesh::BoundaryRegion) resolved by
+/// [`BoundaryRegion`] resolved by
 /// [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes) ([DA-071](https://github.com/biface/oxiflow/issues/203)), as
 /// the Danckwerts conditions do. Only the mass conversion, which needs the
 /// control volume of a node, still holds the signature back until [#151](https://github.com/biface/oxiflow/issues/151).

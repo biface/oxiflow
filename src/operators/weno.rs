@@ -76,7 +76,6 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
-use crate::operators::GhostEdges;
 use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, wrap,
     FluxBoundary, FluxDivergenceOperator,
@@ -347,7 +346,8 @@ impl FluxDivergenceOperator for WENO3 {
                     )?
                 }
             }
-            FluxBoundary::GhostCell(left_bc, right_bc) => {
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => {
+                let edges = self.boundary.edges(mesh, ctx)?;
                 // NOT the same margins as Truncation: computing face_flux(-1)
                 // (needed for div[0]'s left face) reaches one cell further
                 // left than face_flux(0) does, so margin_left here is
@@ -363,7 +363,7 @@ impl FluxDivergenceOperator for WENO3 {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("WENO3", ctx),
                         threshold,
                         |u, n, i| self.face_flux(dx, u, n, i),
@@ -375,7 +375,7 @@ impl FluxDivergenceOperator for WENO3 {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("WENO3", ctx),
                         |u, n, i| self.face_flux(dx, u, n, i),
                     )?
@@ -511,7 +511,8 @@ impl FluxDivergenceOperator for WENO5 {
                     )?
                 }
             }
-            FluxBoundary::GhostCell(left_bc, right_bc) => {
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => {
+                let edges = self.boundary.edges(mesh, ctx)?;
                 // See WENO3's GhostCell arm for why margin_left = Truncation's
                 // margin_left + 1 here, margin_right unchanged.
                 let margins = if self.velocity >= 0.0 { (3, 2) } else { (2, 3) };
@@ -523,7 +524,7 @@ impl FluxDivergenceOperator for WENO5 {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("WENO5", ctx),
                         threshold,
                         |u, n, i| self.face_flux(dx, u, n, i),
@@ -535,7 +536,7 @@ impl FluxDivergenceOperator for WENO5 {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("WENO5", ctx),
                         |u, n, i| self.face_flux(dx, u, n, i),
                     )?

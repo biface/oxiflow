@@ -187,7 +187,7 @@ pub trait FluxDivergenceOperator: RequiresContext + Send + Sync {
 /// or lacks enough neighbors for a wide stencil at the edges (WENO) unless
 /// the domain wraps around.
 ///
-/// Three treatments exist, one variant each: periodic wrap
+/// The treatments are: periodic wrap
 /// ([`FluxBoundary::Periodic`], exact conservation by telescoping),
 /// FD-style one-sided truncation at the boundary
 /// ([`FluxBoundary::Truncation`], breaks FV's conservation property), and
@@ -247,6 +247,19 @@ pub enum FluxBoundary {
         std::sync::Arc<dyn crate::boundary::BoundaryCondition>,
         std::sync::Arc<dyn crate::boundary::BoundaryCondition>,
     ),
+
+    /// Ghost cells, as for `GhostCell`, from the boundary conditions of the
+    /// domain ([DA-075](https://github.com/biface/oxiflow/issues/234)): they
+    /// are declared once, on the
+    /// [`Domain`](crate::solver::Domain::with_boundary_conditions), and the
+    /// scheme reads them in the context.
+    ///
+    /// Each end of the grid needs a condition; one without is refused. A
+    /// condition that holds the end node, as
+    /// [`Dirichlet`](crate::boundary::Dirichlet), places the boundary on that
+    /// node, and the ghost cells mirror the interior through it. The boundary
+    /// is the outer face of the end cell otherwise.
+    Conditions,
 }
 
 // ── Shared wide-stencil divergence helpers ──────────────────────────────────
@@ -641,7 +654,7 @@ mod tests {
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
         let grid = crate::mesh::UniformGrid1D::new(u.len(), 0.0, 1.0).unwrap();
-        let edges = GhostEdges::new(&grid, &left_bc, &right_bc);
+        let edges = GhostEdges::new(&grid, (&left_bc, false), (&right_bc, false));
         let seq = ghost_cell_wide_divergence(
             &u,
             0.1,

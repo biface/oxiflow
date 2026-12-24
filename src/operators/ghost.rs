@@ -4,7 +4,8 @@
 use crate::boundary::BoundaryCondition;
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
-use crate::mesh::{BoundaryNode, Discretization, Mesh, UniformGrid1D};
+use crate::mesh::{BoundaryNode, BoundaryRegion, Discretization, FaceSide, Mesh, UniformGrid1D};
+use crate::operators::FluxBoundary;
 
 /// One end of a 1D grid with the condition that holds there: gives the
 /// values of its ghost cells.
@@ -13,6 +14,9 @@ pub(crate) struct GhostEdge<'a> {
     /// Coordinates of the end node.
     x: &'a [f64],
     node: BoundaryNode,
+    /// Whether the condition holds the end node, which is then on the
+    /// boundary.
+    held: bool,
 }
 
 /// The two ends of a 1D grid.
@@ -22,15 +26,17 @@ pub(crate) struct GhostEdges<'a> {
 }
 
 impl<'a> GhostEdges<'a> {
-    /// The ends of `grid`, with the condition that holds at each.
+    /// The ends of `grid`, with the condition at each and whether it holds
+    /// the end node.
     pub(crate) fn new(
         grid: &'a UniformGrid1D,
-        lower: &'a dyn BoundaryCondition,
-        upper: &'a dyn BoundaryCondition,
+        lower: (&'a dyn BoundaryCondition, bool),
+        upper: (&'a dyn BoundaryCondition, bool),
     ) -> Self {
         let last = grid.n_dof() - 1;
-        let edge = |condition, node, inner| GhostEdge {
+        let edge = |(condition, held), node, inner| GhostEdge {
             condition,
+            held,
             x: grid.coordinates(node),
             node: BoundaryNode::new(node, inner, grid.characteristic_length()),
         };
@@ -41,12 +47,61 @@ impl<'a> GhostEdges<'a> {
     }
 }
 
+impl FluxBoundary {
+    /// The ends of `grid` for the variants that use ghost cells.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` for [`FluxBoundary::Conditions`] if
+    /// the context has no conditions, or none on one of the ends; also for a
+    /// variant without ghost cells.
+    pub(crate) fn edges<'a>(
+        &'a self,
+        grid: &'a UniformGrid1D,
+        ctx: &'a ComputeContext,
+    ) -> Result<GhostEdges<'a>, OxiflowError> {
+        let refuse = |message: String| OxiflowError::PreconditionFailed {
+            context: "FluxBoundary",
+            message,
+        };
+        match self {
+            Self::GhostCell(lower, upper) => Ok(GhostEdges::new(
+                grid,
+                (lower.as_ref(), false),
+                (upper.as_ref(), false),
+            )),
+            Self::Conditions => {
+                let conditions = ctx.boundary_conditions()?;
+                let at = |side| {
+                    let region = BoundaryRegion::Face { axis: 0, side };
+                    let sited = conditions.on(&region).ok_or_else(|| {
+                        refuse(format!(
+                            "the domain has no boundary condition on {region:?}"
+                        ))
+                    })?;
+                    Ok((sited.condition(), !sited.constrained_nodes().is_empty()))
+                };
+                Ok(GhostEdges::new(
+                    grid,
+                    at(FaceSide::Lower)?,
+                    at(FaceSide::Upper)?,
+                ))
+            }
+            Self::Periodic | Self::Truncation => {
+                Err(refuse(format!("{self:?} has no ghost cells")))
+            }
+        }
+    }
+}
+
 impl GhostEdge<'_> {
     /// The value of the ghost cell at `depth`, 1 being the nearest.
     ///
-    /// The boundary is the outer face of the last cell
+    /// The boundary is the outer face of the end cell
     /// ([DD-040](https://github.com/biface/oxiflow/issues/96)): ghost cell k
-    /// mirrors interior cell k, counted from the boundary. Each depth starts
+    /// mirrors cell k, counted from the boundary. If the condition holds the
+    /// end node, the boundary is that node, and ghost cell k mirrors the k-th
+    /// cell after it. Each depth starts
     /// from a real value, never from another ghost cell, so that a Robin
     /// condition stays exact at every depth.
     ///
@@ -73,11 +128,11 @@ impl GhostEdge<'_> {
                 self.condition.boundary_type()
             ),
         };
-        let offset = depth - 1;
+        let offset = depth - 1 + usize::from(self.held);
         let inner = if self.node.node == 0 {
             u.get(offset)
         } else {
-            u.len().checked_sub(depth).and_then(|i| u.get(i))
+            u.len().checked_sub(offset + 1).and_then(|i| u.get(i))
         };
         let inner = *inner.ok_or_else(|| refuse(format!("the field has {} cells", u.len())))?;
         if let Some(ghost) = self.condition.ghost_value(depth, inner, &self.node, ctx) {
@@ -87,7 +142,7 @@ impl GhostEdge<'_> {
             .condition
             .data(self.x, ctx)?
             .ok_or_else(|| refuse("it exposes no data".to_string()))?;
-        let distance = (2 * depth - 1) as f64 * self.node.distance;
+        let distance = (depth + offset) as f64 * self.node.distance;
         data.mirror(inner, distance)
             .ok_or_else(|| refuse(format!("{data:?} has no mirror at distance {distance}")))
     }
@@ -106,7 +161,7 @@ mod tests {
     use crate::operators::fv::{FVCenteredFlux, FVUpwindFlux};
     use crate::operators::limiters::{LimitedFlux, Limiter};
     use crate::operators::weno::{WENO3, WENO5};
-    use crate::operators::{FluxBoundary, FluxDivergenceOperator};
+    use crate::operators::FluxDivergenceOperator;
     use nalgebra::DVector;
 
     /// A condition known by its data only.
@@ -210,7 +265,7 @@ mod tests {
             beta: -0.25,
             gamma: 1.0,
         });
-        let edges = GhostEdges::new(&grid, &cancelling, &cancelling);
+        let edges = GhostEdges::new(&grid, (&cancelling, false), (&cancelling, false));
         let ctx = ComputeContext::new(0.0, 0.1);
         let ghost = |depth| edges.lower.value(&[1.0; 5], depth, "test", &ctx);
         assert!(matches!(

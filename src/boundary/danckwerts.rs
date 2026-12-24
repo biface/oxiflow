@@ -85,7 +85,7 @@ use crate::mesh::{BoundaryRegion, FaceSide};
 use crate::model::traits::RequiresContext;
 
 /// Default region of the inlet: the lower face of axis 0.
-fn lower_face() -> BoundaryRegion {
+pub(crate) fn lower_face() -> BoundaryRegion {
     BoundaryRegion::Face {
         axis: 0,
         side: FaceSide::Lower,

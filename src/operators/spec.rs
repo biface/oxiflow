@@ -12,9 +12,9 @@
 //! in a [`DiscretizedModel`](crate::model::DiscretizedModel).
 //!
 //! [`FluxBoundarySpec`] covers the stencil closures that hold no data.
-//! [`FluxBoundary::GhostCell`] is left out: it holds the boundary conditions
-//! of the domain by position, a form that DD-051
-//! ([#152](https://github.com/biface/oxiflow/issues/152)) is to revisit.
+//! [`FluxBoundary::GhostCell`] is left out: it holds the conditions
+//! themselves. [`FluxBoundarySpec::Conditions`] reads those of the domain
+//! instead, which the configuration describes once.
 
 use super::limiters::Limiter;
 use super::FluxBoundary;
@@ -29,6 +29,9 @@ pub enum FluxBoundarySpec {
     Periodic,
     /// [`FluxBoundary::Truncation`].
     Truncation,
+    /// [`FluxBoundary::Conditions`]: ghost cells from the boundary conditions
+    /// of the domain.
+    Conditions,
 }
 
 impl FluxBoundarySpec {
@@ -37,6 +40,7 @@ impl FluxBoundarySpec {
         match self {
             Self::Periodic => FluxBoundary::Periodic,
             Self::Truncation => FluxBoundary::Truncation,
+            Self::Conditions => FluxBoundary::Conditions,
         }
     }
 }
@@ -189,6 +193,10 @@ mod tests {
         assert!(matches!(
             FluxBoundarySpec::Truncation.into_flux_boundary(),
             FluxBoundary::Truncation
+        ));
+        assert!(matches!(
+            FluxBoundarySpec::Conditions.into_flux_boundary(),
+            FluxBoundary::Conditions
         ));
     }
 }

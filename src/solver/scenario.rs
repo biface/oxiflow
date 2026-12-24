@@ -104,7 +104,7 @@ pub struct Domain {
     /// nodes ([DA-074](https://github.com/biface/oxiflow/issues/233), item 8).
     pub mesh: Arc<dyn Mesh>,
     /// Boundary conditions applied after context calculation, before physics.
-    pub boundary_conditions: Vec<Box<dyn BoundaryCondition>>,
+    pub boundary_conditions: Vec<Arc<dyn BoundaryCondition>>,
     /// Supports bound to the fields of the model, by name; the nodes of the
     /// mesh for the others.
     bound_supports: BoundSupports,
@@ -246,7 +246,7 @@ impl Domain {
     /// # Ok::<(), OxiflowError>(())
     /// ```
     pub fn with_boundary_conditions(mut self, bcs: Vec<Box<dyn BoundaryCondition>>) -> Self {
-        self.boundary_conditions = bcs;
+        self.boundary_conditions = bcs.into_iter().map(Arc::from).collect();
         self
     }
 }
@@ -387,7 +387,7 @@ impl TryFrom<DomainSpec> for Domain {
         let boundary_conditions = spec
             .boundary_conditions
             .into_iter()
-            .map(BoundaryConditionSpec::into_condition)
+            .map(|condition| condition.into_condition().map(Arc::from))
             .collect::<Result<Vec<_>, _>>()?;
         let domain = Domain {
             id: spec.id,

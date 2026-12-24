@@ -13,7 +13,7 @@
 //! ([DD-062](https://github.com/biface/oxiflow/issues/164)) has to be
 //! prepared again when its nodes move.
 
-use crate::boundary::{BoundaryCondition, BoundarySite};
+use crate::boundary::DomainConditions;
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
@@ -73,18 +73,10 @@ use std::sync::Arc;
 pub struct PreparedDomain<'a> {
     domain: &'a Domain,
     chain: &'a [&'a dyn ContextCalculator],
-    conditions: Vec<PreparedCondition<'a>>,
+    /// Shared with every context built during the run.
+    conditions: Arc<DomainConditions>,
     /// For each calculator of `chain`, whether it runs before the conditions.
     before_conditions: Vec<bool>,
-}
-
-/// A boundary condition of the domain, with where it acts.
-struct PreparedCondition<'a> {
-    condition: &'a dyn BoundaryCondition,
-    site: BoundarySite,
-    /// The nodes the condition declares, see
-    /// [`BoundaryCondition::constrained_nodes`].
-    constrained: Vec<usize>,
 }
 
 impl<'a> PreparedDomain<'a> {
@@ -101,24 +93,11 @@ impl<'a> PreparedDomain<'a> {
         domain: &'a Domain,
         chain: &'a [&'a dyn ContextCalculator],
     ) -> Result<Self, OxiflowError> {
-        let conditions = domain
-            .boundary_conditions
-            .iter()
-            .map(|condition| {
-                let condition = condition.as_ref();
-                let site = BoundarySite::of(condition, Arc::clone(&domain.mesh))?;
-                let constrained = condition.constrained_nodes(&site);
-                Ok(PreparedCondition {
-                    condition,
-                    site,
-                    constrained,
-                })
-            })
-            .collect::<Result<_, OxiflowError>>()?;
+        let conditions = DomainConditions::new(&domain.boundary_conditions, &domain.mesh)?;
         Ok(Self {
             domain,
             chain,
-            conditions,
+            conditions: Arc::new(conditions),
             before_conditions: required_calculators(boundary_requirements(domain), chain),
         })
     }
@@ -134,7 +113,7 @@ impl<'a> PreparedDomain<'a> {
     }
 
     /// Builds the context at time `t`, step `dt`, holding the supports of
-    /// the fields and the values of `requirements` computed on `state`: only
+    /// the fields, the boundary conditions and the values of `requirements` computed on `state`: only
     /// the calculators that provide them, with their dependencies, run, in
     /// the order of the chain.
     ///
@@ -212,8 +191,10 @@ impl<'a> PreparedDomain<'a> {
         Ok((derivative, ctx))
     }
 
-    fn empty_context(&self, t: f64, dt: f64) -> ComputeContext {
-        ComputeContext::new(t, dt).with_supports(self.domain.supports())
+    pub(crate) fn empty_context(&self, t: f64, dt: f64) -> ComputeContext {
+        ComputeContext::new(t, dt)
+            .with_supports(self.domain.supports())
+            .with_boundary_conditions(Arc::clone(&self.conditions))
     }
 
     /// Runs the calculators whose mark is `wanted`, in the order of the chain.
@@ -233,7 +214,8 @@ impl<'a> PreparedDomain<'a> {
 
     /// Applies every condition to `state`, in declaration order, with `ctx`
     /// holding the variables they require. `state` must be a `ScalarField`:
-    /// see the *State variants* section of [`BoundaryCondition`].
+    /// see the *State variants* section of
+    /// [`BoundaryCondition`](crate::boundary::BoundaryCondition).
     fn apply_boundary_conditions(
         &self,
         state: &mut ContextValue,
@@ -242,7 +224,7 @@ impl<'a> PreparedDomain<'a> {
         let values = state.as_scalar_field_mut()?.as_mut_slice();
         self.conditions
             .iter()
-            .try_for_each(|c| c.condition.apply(values, ctx, &c.site))
+            .try_for_each(|c| c.condition().apply(values, ctx, c.site()))
     }
 
     /// Sets `derivative` to zero at the nodes the conditions declare, so
@@ -254,17 +236,21 @@ impl<'a> PreparedDomain<'a> {
     /// derivative; `OxiflowError::TypeMismatch` if a condition declares
     /// nodes and the derivative is not a `ScalarField`.
     fn hold_constrained_nodes(&self, derivative: &mut ContextValue) -> Result<(), OxiflowError> {
-        for c in self.conditions.iter().filter(|c| !c.constrained.is_empty()) {
+        for c in self
+            .conditions
+            .iter()
+            .filter(|c| !c.constrained_nodes().is_empty())
+        {
             let field = derivative.as_scalar_field_mut()?;
             let len = field.len();
-            for &i in &c.constrained {
+            for &i in c.constrained_nodes() {
                 if i >= len {
                     return Err(OxiflowError::PreconditionFailed {
                         context: "BoundaryCondition::constrained_nodes",
                         message: format!(
                             "node {i} is declared by a {:?} boundary condition, but the state \
                              has {len} nodes",
-                            c.condition.boundary_type()
+                            c.condition().boundary_type()
                         ),
                     });
                 }

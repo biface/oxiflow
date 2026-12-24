@@ -61,7 +61,7 @@ use std::collections::HashMap;
 use crate::context::error::OxiflowError;
 use crate::context::quantity::PhysicalQuantity;
 use crate::context::state::MultiDomainState;
-use crate::context::{ComputeContext, ContextCalculator, ContextValue};
+use crate::context::{ContextCalculator, ContextValue};
 use crate::coupling::{CouplingContext, CouplingOperator};
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::{StepControl, TimeConfiguration};
@@ -592,7 +592,7 @@ impl MultiDomainOrchestrator {
                 })?;
             if requirements.is_empty() {
                 // Nothing is computed on the state: do not assemble it.
-                return Ok(ComputeContext::new(t, dt).with_supports(ready.domain().supports()));
+                return Ok(ready.empty_context(t, dt));
             }
             let state = keys[domain_id].state(multi_state, domain_id)?;
             ready.context_for(requirements.clone(), &state, t, dt)

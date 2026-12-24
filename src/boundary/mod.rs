@@ -96,6 +96,9 @@ pub use dirichlet::Dirichlet;
 pub mod injection;
 pub use injection::{dirac_initial_state, InjectionInlet, TemporalInjection};
 
+mod conditions;
+pub use conditions::{DomainConditions, SitedCondition};
+
 mod data;
 pub use data::BoundaryData;
 

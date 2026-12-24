@@ -105,7 +105,6 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
-use crate::operators::GhostEdges;
 use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, wrap,
     FluxBoundary, FluxDivergenceOperator,
@@ -275,7 +274,8 @@ impl FluxDivergenceOperator for LimitedFlux {
                     )?
                 }
             }
-            FluxBoundary::GhostCell(left_bc, right_bc) => {
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => {
+                let edges = self.boundary.edges(mesh, ctx)?;
                 let margins = if self.velocity >= 0.0 { (2, 1) } else { (1, 2) };
                 #[cfg(feature = "parallel")]
                 let threshold = crate::operators::fd::default_parallel_threshold();
@@ -285,7 +285,7 @@ impl FluxDivergenceOperator for LimitedFlux {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("LimitedFlux", ctx),
                         threshold,
                         |u, n, i| self.face_flux(dx, u, n, i),
@@ -297,7 +297,7 @@ impl FluxDivergenceOperator for LimitedFlux {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("LimitedFlux", ctx),
                         |u, n, i| self.face_flux(dx, u, n, i),
                     )?

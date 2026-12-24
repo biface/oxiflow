@@ -77,7 +77,6 @@ use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
 use crate::operators::limiters::{LimitedFlux, Limiter};
 use crate::operators::weno::WENO3;
-use crate::operators::GhostEdges;
 use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, FluxBoundary,
     FluxDivergenceOperator,
@@ -204,7 +203,8 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                     )?
                 }
             }
-            FluxBoundary::GhostCell(left_bc, right_bc) => {
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => {
+                let edges = self.boundary.edges(mesh, ctx)?;
                 let margins = if self.velocity >= 0.0 { (2, 1) } else { (1, 2) };
                 #[cfg(feature = "parallel")]
                 let threshold = crate::operators::fd::default_parallel_threshold();
@@ -214,7 +214,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                         u,
                         dx,
                         margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("AdaptiveFlux", ctx),
                         threshold,
                         face,
@@ -222,14 +222,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                 }
                 #[cfg(not(feature = "parallel"))]
                 {
-                    ghost_cell_wide_divergence(
-                        u,
-                        dx,
-                        margins,
-                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
-                        ("AdaptiveFlux", ctx),
-                        face,
-                    )?
+                    ghost_cell_wide_divergence(u, dx, margins, &edges, ("AdaptiveFlux", ctx), face)?
                 }
             }
         };

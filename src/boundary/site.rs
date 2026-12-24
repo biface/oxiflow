@@ -81,6 +81,11 @@ impl BoundarySite {
         self.mesh.as_ref()
     }
 
+    /// The region, if the condition designates one.
+    pub fn region(&self) -> Option<&BoundaryRegion> {
+        self.region.as_ref()
+    }
+
     /// The nodes of the region; none for a condition that designates no
     /// region.
     pub fn nodes(&self) -> &[usize] {

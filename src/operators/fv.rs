@@ -362,20 +362,20 @@ impl FluxDivergenceOperator for FVCenteredFlux {
             #[cfg(not(feature = "parallel"))]
             FluxBoundary::Truncation => truncated_divergence(u, dx, face_flux)?,
             #[cfg(feature = "parallel")]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVCenteredFlux",
                 ctx,
                 threshold,
                 face_flux,
             )?,
             #[cfg(not(feature = "parallel"))]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVCenteredFlux",
                 ctx,
                 face_flux,
@@ -463,20 +463,20 @@ impl FluxDivergenceOperator for FVUpwindFlux {
             #[cfg(not(feature = "parallel"))]
             FluxBoundary::Truncation => truncated_divergence(u, dx, face_flux)?,
             #[cfg(feature = "parallel")]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVUpwindFlux",
                 ctx,
                 threshold,
                 face_flux,
             )?,
             #[cfg(not(feature = "parallel"))]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVUpwindFlux",
                 ctx,
                 face_flux,
@@ -822,7 +822,7 @@ mod tests {
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
         let grid = mesh(u.len());
-        let edges = GhostEdges::new(&grid, &left_bc, &right_bc);
+        let edges = GhostEdges::new(&grid, (&left_bc, false), (&right_bc, false));
         let seq = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, SEQ, face_flux).unwrap();
         let par = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, PAR, face_flux).unwrap();
         assert_eq!(seq, par);

@@ -28,12 +28,19 @@
 //! The engine places the supports of the domain's fields in the context:
 //! [`supports`](ComputeContext::supports) gives them, with the mesh of the
 //! domain, to whoever receives the context.
+//!
+//! ## Boundary conditions ([DA-075](https://github.com/biface/oxiflow/issues/234))
+//!
+//! [`boundary_conditions`](ComputeContext::boundary_conditions) gives the
+//! conditions of the domain with the nodes they act on, for an operator that
+//! needs to know what holds at the boundary.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use nalgebra::{DMatrix, DVector};
 
+use crate::boundary::DomainConditions;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
@@ -70,6 +77,8 @@ pub struct ComputeContext {
     variables: HashMap<ContextVariable, Arc<ContextValue>>,
     /// Supports of the fields of the domain, set by the engine.
     supports: Option<FieldSupports>,
+    /// Boundary conditions of the domain, set by the engine.
+    conditions: Option<Arc<DomainConditions>>,
 }
 
 impl ComputeContext {
@@ -82,6 +91,7 @@ impl ComputeContext {
             time_step,
             variables: HashMap::new(),
             supports: None,
+            conditions: None,
         }
     }
 
@@ -91,6 +101,13 @@ impl ComputeContext {
     /// builds its own calls this method if what it tests reads the supports.
     pub fn with_supports(mut self, supports: FieldSupports) -> Self {
         self.supports = Some(supports);
+        self
+    }
+
+    /// Sets the boundary conditions of the domain, as
+    /// [`with_supports`](Self::with_supports) sets the supports.
+    pub fn with_boundary_conditions(mut self, conditions: Arc<DomainConditions>) -> Self {
+        self.conditions = Some(conditions);
         self
     }
 
@@ -156,6 +173,26 @@ impl ComputeContext {
             .ok_or_else(|| OxiflowError::PreconditionFailed {
                 context: "ComputeContext::supports",
                 message: "this context was built without the supports of a domain".to_string(),
+            })
+    }
+
+    // ── Boundary conditions ───────────────────────────────────────────────────
+
+    /// The boundary conditions of the domain, with where they act
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if the context was built outside
+    /// the engine without
+    /// [`with_boundary_conditions`](Self::with_boundary_conditions).
+    pub fn boundary_conditions(&self) -> Result<&DomainConditions, OxiflowError> {
+        self.conditions
+            .as_deref()
+            .ok_or_else(|| OxiflowError::PreconditionFailed {
+                context: "ComputeContext::boundary_conditions",
+                message: "this context was built without the boundary conditions of a domain"
+                    .to_string(),
             })
     }
 

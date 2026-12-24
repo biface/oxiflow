@@ -54,6 +54,14 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   schemes mirror the interior values through the boundary, exactly for a
   linear profile. `Dirichlet`, `DanckwertsInlet` and `DanckwertsOutlet`, which
   were refused there, can now close a scheme.
+- `FluxBoundary::Conditions` closes a flux scheme with the boundary
+  conditions of its domain, declared once
+  ([#239](https://github.com/biface/oxiflow/issues/239)). A condition that
+  holds the end node places the boundary on that node. The scheme reads them
+  through `ComputeContext::boundary_conditions`, open to any operator or
+  calculator; `FluxBoundarySpec::Conditions` describes this closure in a
+  configuration.
+- `InjectionInlet::on` moves the inlet to another region of the boundary.
 - `PhysicalModel::fields` returns the definitions of the fields of a model
   ([DA-074](https://github.com/biface/oxiflow/issues/233),
   [#235](https://github.com/biface/oxiflow/issues/235)): name,
@@ -127,6 +135,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `dx` ([#188](https://github.com/biface/oxiflow/issues/188)). It is now an
   override, for a condition whose ghost value does not follow from its data,
   as `InjectionInlet`.
+- **Breaking:** `Domain::boundary_conditions` holds `Arc<dyn BoundaryCondition>`
+  instead of `Box<dyn BoundaryCondition>`, so that the context can share them
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+  `Domain::with_boundary_conditions` still takes boxes; only code that
+  assigns the field changes.
 - **Breaking:** `SteppableSolver::step` receives a `PreparedDomain` in place
   of the domain and the calculator chain
   ([#239](https://github.com/biface/oxiflow/issues/239)). It is built once
