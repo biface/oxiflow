@@ -596,9 +596,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }
@@ -1001,9 +1001,9 @@ mod tests {
             }
             fn apply(
                 &self,
-                _state: &mut DVector<f64>,
+                _values: &mut [f64],
                 _ctx: &ComputeContext,
-                _mesh: &dyn Mesh,
+                _site: &crate::boundary::BoundarySite,
             ) -> Result<(), OxiflowError> {
                 Ok(())
             }

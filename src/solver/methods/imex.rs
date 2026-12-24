@@ -43,13 +43,11 @@ use std::collections::HashMap;
 
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::ContextCalculator;
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::StepControl;
 use crate::solver::initialisation::initial_state;
-use crate::solver::methods::{
-    check_finite, divergence_snapshot, enforce_boundary_conditions, SteppableSolver,
-};
+use crate::solver::methods::{check_finite, divergence_snapshot, SteppableSolver};
+use crate::solver::prepared::PreparedDomain;
 use crate::solver::scenario::{Domain, Scenario};
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
 
@@ -207,7 +205,7 @@ impl OperatorSplittingSolver {
     /// Advances `state` by one outer step `dt`, according to `self.scheme`.
     fn apply_step(
         &self,
-        chain: &[&dyn ContextCalculator],
+        operators: &[PreparedDomain<'_>],
         state: &mut ContextValue,
         t: f64,
         dt: f64,
@@ -218,7 +216,7 @@ impl OperatorSplittingSolver {
             SplittingScheme::LieTrotter => unreachable!(
                 "SplittingScheme::LieTrotter is rejected by OperatorSplittingSolver::new"
             ),
-            SplittingScheme::Strang => self.apply_strang(chain, state, t, dt),
+            SplittingScheme::Strang => self.apply_strang(operators, state, t, dt),
         }
     }
 
@@ -230,7 +228,7 @@ impl OperatorSplittingSolver {
     /// half-step — exactly the scheme from [#45](https://github.com/biface/oxiflow/issues/45).
     fn apply_strang(
         &self,
-        chain: &[&dyn ContextCalculator],
+        operators: &[PreparedDomain<'_>],
         state: &mut ContextValue,
         t: f64,
         dt: f64,
@@ -242,10 +240,8 @@ impl OperatorSplittingSolver {
         let mut t_local = t;
 
         // Forward pass: half-step on operators[0..n-1].
-        for op in &self.operators[..n - 1] {
-            current = op
-                .solver
-                .step(&op.domain, chain, &mut current, &[], t_local, half)?;
+        for (op, prepared) in self.operators.iter().zip(operators).take(n - 1) {
+            current = op.solver.step(prepared, &mut current, &[], t_local, half)?;
             t_local += half;
         }
 
@@ -253,14 +249,12 @@ impl OperatorSplittingSolver {
         let last = &self.operators[n - 1];
         current = last
             .solver
-            .step(&last.domain, chain, &mut current, &[], t_local, dt)?;
+            .step(&operators[n - 1], &mut current, &[], t_local, dt)?;
         t_local += dt;
 
         // Return pass: half-step on operators[0..n-1], reverse order.
-        for op in self.operators[..n - 1].iter().rev() {
-            current = op
-                .solver
-                .step(&op.domain, chain, &mut current, &[], t_local, half)?;
+        for (op, prepared) in self.operators.iter().zip(operators).take(n - 1).rev() {
+            current = op.solver.step(prepared, &mut current, &[], t_local, half)?;
             t_local += half;
         }
 
@@ -317,7 +311,13 @@ impl Solver for OperatorSplittingSolver {
 
         self.complete_initial_state(domain, &mut u, t_start)?;
         self.check_fields(domain)?;
-        enforce_boundary_conditions(domain, &chain, &mut u, t_start, dt)?;
+        let prepared = PreparedDomain::new(domain, &chain)?;
+        let operators = self
+            .operators
+            .iter()
+            .map(|op| PreparedDomain::new(&op.domain, &chain))
+            .collect::<Result<Vec<_>, _>>()?;
+        prepared.enforce_boundary_conditions(&mut u, t_start, dt)?;
 
         let n_steps = ((t_end - t_start) / dt).round() as usize;
         let save_every = config.time.save_every.unwrap_or(1);
@@ -332,10 +332,10 @@ impl Solver for OperatorSplittingSolver {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
-            u = self.apply_step(&chain, &mut u, t, dt)?;
+            u = self.apply_step(&operators, &mut u, t, dt)?;
             // Saved states satisfy the outer domain's boundary conditions
             // (DD-070); the sub-steps only re-apply them per evaluation.
-            enforce_boundary_conditions(domain, &chain, &mut u, t_next, dt)?;
+            prepared.enforce_boundary_conditions(&mut u, t_next, dt)?;
 
             if let Err(e) = check_finite(&u, t_next) {
                 self.on_divergence(&divergence_snapshot(

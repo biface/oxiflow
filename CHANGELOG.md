@@ -103,6 +103,21 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Scenario::single` and `Scenario::single_from` still take a
   `Box<dyn Mesh>`; code that assigns the field must wrap the mesh in an
   `Arc`, code that reads it is unchanged.
+- **Breaking:** `BoundaryCondition::apply` receives the values of the field
+  as a slice, `&mut [f64]`, and a `BoundarySite`, the nodes of its region, in
+  place of a `DVector` and of the mesh; `constrained_nodes` receives the same
+  site ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). An implementor
+  returns its region from the new method `region`, reads the nodes with
+  `site.nodes()` or `site.neighbours()`, and still finds the mesh with
+  `site.mesh()`. A condition on a region the mesh does not have is refused
+  before the first step.
+- **Breaking:** `SteppableSolver::step` receives a `PreparedDomain` in place
+  of the domain and the calculator chain
+  ([#239](https://github.com/biface/oxiflow/issues/239)). It is built once
+  for a run, with `PreparedDomain::new(&domain, &chain)`, and holds what the
+  solver worked out about the domain: the nodes of its boundary conditions
+  and the calculators that run before them.
 
 ---
 

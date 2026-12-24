@@ -92,16 +92,15 @@ use std::collections::HashMap;
 
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::ContextCalculator;
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::StepControl;
 use crate::solver::initialisation::initial_state;
 use crate::solver::methods::step_control::StepSizeController;
 use crate::solver::methods::{
-    check_finite, divergence_snapshot, enforce_boundary_conditions, evaluate_derivative,
-    evaluate_derivative_and_step_limit,
+    check_finite, divergence_snapshot, evaluate_derivative, evaluate_derivative_and_step_limit,
 };
-use crate::solver::scenario::{Domain, Scenario};
+use crate::solver::prepared::PreparedDomain;
+use crate::solver::scenario::Scenario;
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
 
 // ── Dormand-Prince Butcher tableau ──────────────────────────────────────────────
@@ -211,7 +210,8 @@ impl Solver for DoPri45Solver {
         let chain = build_calculator_chain(&requirements, &config.calculators)?;
 
         self.complete_initial_state(domain, &mut u, t_start)?;
-        enforce_boundary_conditions(domain, &chain, &mut u, t_start, dt_init)?;
+        let prepared = PreparedDomain::new(domain, &chain)?;
+        prepared.enforce_boundary_conditions(&mut u, t_start, dt_init)?;
         let mut t = t_start;
         let mut dt = dt_init;
 
@@ -247,24 +247,19 @@ impl Solver for DoPri45Solver {
             // The limit holds for every attempt of this step: u and t do
             // not change, and a rejection only shortens the step further.
             let mut attempt_state = u.clone();
-            let (mut k1, limit) = evaluate_derivative_and_step_limit(
-                domain,
-                &chain,
-                &mut attempt_state,
-                t,
-                local_dt,
-            )?;
+            let (mut k1, limit) =
+                evaluate_derivative_and_step_limit(&prepared, &mut attempt_state, t, local_dt)?;
             if let Some(dt_cfl) = limit {
                 if local_dt > dt_cfl {
                     local_dt = dt_cfl;
                     cfl_limited_steps += 1;
                     attempt_state = u.clone();
-                    k1 = evaluate_derivative(domain, &chain, &mut attempt_state, t, local_dt)?;
+                    k1 = evaluate_derivative(&prepared, &mut attempt_state, t, local_dt)?;
                 }
             }
 
             loop {
-                let (y5, error) = dopri45_stages(domain, &chain, &attempt_state, &k1, t, local_dt)?;
+                let (y5, error) = dopri45_stages(&prepared, &attempt_state, &k1, t, local_dt)?;
 
                 let error_norm = controller.state_error_norm(&error, &y5)?;
 
@@ -272,7 +267,7 @@ impl Solver for DoPri45Solver {
                     u = y5;
                     t += local_dt;
                     // Saved states satisfy the boundary conditions (DD-070).
-                    enforce_boundary_conditions(domain, &chain, &mut u, t, local_dt)?;
+                    prepared.enforce_boundary_conditions(&mut u, t, local_dt)?;
                     accepted_steps += 1;
                     accepted_since_save += 1;
 
@@ -325,7 +320,7 @@ impl Solver for DoPri45Solver {
 
                 local_dt = suggested;
                 attempt_state = u.clone();
-                k1 = evaluate_derivative(domain, &chain, &mut attempt_state, t, local_dt)?;
+                k1 = evaluate_derivative(&prepared, &mut attempt_state, t, local_dt)?;
             }
         }
 
@@ -359,8 +354,7 @@ impl Solver for DoPri45Solver {
 /// below: for a `ScalarField`, results are bit-identical to the former
 /// `DVector` expressions.
 fn dopri45_stages(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &ContextValue,
     k1: &ContextValue,
     t: f64,
@@ -370,15 +364,15 @@ fn dopri45_stages(
 
     // Stage 2.
     let mut s2 = u.linear_combination(&[(dt * A21, k1)])?;
-    let k2 = evaluate_derivative(domain, chain, &mut s2, t + C2 * dt, dt)?;
+    let k2 = evaluate_derivative(prepared, &mut s2, t + C2 * dt, dt)?;
 
     // Stage 3.
     let mut s3 = u.linear_combination(&[(dt * A31, k1), (dt * A32, &k2)])?;
-    let k3 = evaluate_derivative(domain, chain, &mut s3, t + C3 * dt, dt)?;
+    let k3 = evaluate_derivative(prepared, &mut s3, t + C3 * dt, dt)?;
 
     // Stage 4.
     let mut s4 = u.linear_combination(&[(dt * A41, k1), (dt * A42, &k2), (dt * A43, &k3)])?;
-    let k4 = evaluate_derivative(domain, chain, &mut s4, t + C4 * dt, dt)?;
+    let k4 = evaluate_derivative(prepared, &mut s4, t + C4 * dt, dt)?;
 
     // Stage 5.
     let mut s5 = u.linear_combination(&[
@@ -387,7 +381,7 @@ fn dopri45_stages(
         (dt * A53, &k3),
         (dt * A54, &k4),
     ])?;
-    let k5 = evaluate_derivative(domain, chain, &mut s5, t + C5 * dt, dt)?;
+    let k5 = evaluate_derivative(prepared, &mut s5, t + C5 * dt, dt)?;
 
     // Stage 6.
     let mut s6 = u.linear_combination(&[
@@ -397,7 +391,7 @@ fn dopri45_stages(
         (dt * A64, &k4),
         (dt * A65, &k5),
     ])?;
-    let k6 = evaluate_derivative(domain, chain, &mut s6, t + C6 * dt, dt)?;
+    let k6 = evaluate_derivative(prepared, &mut s6, t + C6 * dt, dt)?;
 
     // Stage 7 -- A72 is 0.0, the k2 term is omitted entirely. The state
     // this stage is evaluated at, `y7`, *is* the 5th-order solution
@@ -410,7 +404,7 @@ fn dopri45_stages(
         (dt * A76, &k6),
     ])?;
     let mut s7 = y7.clone();
-    let k7 = evaluate_derivative(domain, chain, &mut s7, t + C7 * dt, dt)?;
+    let k7 = evaluate_derivative(prepared, &mut s7, t + C7 * dt, dt)?;
 
     // Error estimate: dt * sum((b_i - b*_i) * k_i).
     let error = ContextValue::weighted_sum(&[

@@ -610,20 +610,6 @@ impl Scenario {
         &self.domains
     }
 
-    /// The domain `id`.
-    ///
-    /// # Errors
-    ///
-    /// `OxiflowError::InvalidDomain` if the scenario does not hold it.
-    pub(crate) fn domain(&self, id: &DomainId) -> Result<&Domain, OxiflowError> {
-        self.domains
-            .iter()
-            .find(|domain| &domain.id == id)
-            .ok_or_else(|| {
-                OxiflowError::InvalidDomain(format!("the scenario does not hold domain '{id}'"))
-            })
-    }
-
     /// Returns the single domain — convenience for J1 single-domain scenarios.
     ///
     /// # Errors
@@ -1105,9 +1091,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &Ctx,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }

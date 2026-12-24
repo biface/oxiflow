@@ -47,10 +47,10 @@
 
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::ContextCalculator;
 use crate::solver::methods::stability_limits::require_within_advective_limit;
 use crate::solver::methods::{evaluate_derivative_and_step_limit, SteppableSolver};
-use crate::solver::scenario::{Domain, Scenario};
+use crate::solver::prepared::PreparedDomain;
+use crate::solver::scenario::Scenario;
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
 
 /// Forward Euler solver — explicit, 1st order.
@@ -112,8 +112,7 @@ impl Solver for ForwardEulerSolver {
 impl SteppableSolver for ForwardEulerSolver {
     fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         _history: &[ContextValue],
         t: f64,
@@ -127,7 +126,7 @@ impl SteppableSolver for ForwardEulerSolver {
         // `solver::methods::evaluate_derivative`. `state` is corrected
         // in-place by boundary conditions before the derivative is taken.
         // The advective step limit comes from the same context (DA-073).
-        let (du_dt, limit) = evaluate_derivative_and_step_limit(domain, chain, state, t, dt)?;
+        let (du_dt, limit) = evaluate_derivative_and_step_limit(prepared, state, t, dt)?;
         require_within_advective_limit("ForwardEulerSolver::step", dt, limit)?;
 
         // Euler step: u_next = u + dt * du_dt
@@ -368,7 +367,13 @@ mod tests {
                 .unwrap();
         let mut u = domain.model.initial_state(domain.mesh.as_ref());
         let next = ForwardEulerSolver
-            .step(domain, &chain, &mut u, &[], 0.0, 0.1)
+            .step(
+                &PreparedDomain::new(domain, &chain).unwrap(),
+                &mut u,
+                &[],
+                0.0,
+                0.1,
+            )
             .unwrap();
         let final_via_step = next.as_scalar_field().unwrap();
 

@@ -1,0 +1,458 @@
+//! # Module `solver::prepared`
+//!
+//! What a solver works out once about a domain, before its first step.
+//!
+//! A [`Domain`] says what is solved: a geometry, a model, conditions that
+//! each designate a region of the boundary. An integrator needs something
+//! else: which nodes those regions are, and which calculators run before
+//! the conditions. [`PreparedDomain`] holds these answers for the duration
+//! of a run, on the side of the solver: neither the domain nor the model
+//! stores them (INV-8), and no evaluation works them out again (INV-9).
+//!
+//! The answers are those of a mesh that does not move. A moving mesh
+//! ([DD-062](https://github.com/biface/oxiflow/issues/164)) has to be
+//! prepared again when its nodes move.
+
+use crate::boundary::{BoundaryCondition, BoundarySite};
+use crate::context::compute::ComputeContext;
+use crate::context::error::OxiflowError;
+use crate::context::value::ContextValue;
+use crate::context::variable::ContextVariable;
+use crate::context::ContextCalculator;
+use crate::solver::scenario::Domain;
+use std::sync::Arc;
+
+/// A domain ready to be integrated: the domain itself, the calculators of
+/// the run and its boundary conditions, each with the nodes it acts on.
+///
+/// The solvers of this crate build it at the start of a run. A caller that
+/// drives [`SteppableSolver::step`](crate::solver::methods::SteppableSolver::step)
+/// itself builds it once, and passes it to every step.
+///
+/// # Examples
+///
+/// ```rust
+/// use oxiflow::mesh::UniformGrid1D;
+/// use oxiflow::solver::chain::build_calculator_chain;
+/// use oxiflow::solver::methods::{ForwardEulerSolver, SteppableSolver};
+/// use oxiflow::solver::{Domain, PreparedDomain};
+/// # use nalgebra::DVector;
+/// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError};
+/// # use oxiflow::mesh::Mesh;
+/// # use oxiflow::model::{PhysicalModel, RequiresContext};
+/// # struct Decay;
+/// # impl RequiresContext for Decay {
+/// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+/// # }
+/// # impl PhysicalModel for Decay {
+/// #     fn compute_physics(
+/// #         &self,
+/// #         state: &ContextValue,
+/// #         _ctx: &ComputeContext,
+/// #     ) -> Result<ContextValue, OxiflowError> {
+/// #         Ok(ContextValue::ScalarField(-state.as_scalar_field()?.clone()))
+/// #     }
+/// #     fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
+/// #         ContextValue::ScalarField(DVector::from_element(mesh.n_dof(), 1.0))
+/// #     }
+/// #     fn name(&self) -> &str { "decay" }
+/// # }
+/// let grid = UniformGrid1D::new(3, 0.0, 1.0)?;
+/// let domain = Domain::new("bar", Box::new(Decay), Box::new(grid));
+/// let mut state = domain.model.initial_state(domain.mesh.as_ref());
+///
+/// let chain = build_calculator_chain(&domain.model.required_variables(), &[])?;
+/// let prepared = PreparedDomain::new(&domain, &chain)?;
+/// for n in 0..2 {
+///     let t = 0.1 * n as f64;
+///     state = ForwardEulerSolver.step(&prepared, &mut state, &[], t, 0.1)?;
+/// }
+/// assert!((state.as_scalar_field()?[0] - 0.81).abs() < 1e-15);
+/// # Ok::<(), OxiflowError>(())
+/// ```
+pub struct PreparedDomain<'a> {
+    domain: &'a Domain,
+    chain: &'a [&'a dyn ContextCalculator],
+    conditions: Vec<PreparedCondition<'a>>,
+    /// For each calculator of `chain`, whether it runs before the conditions.
+    before_conditions: Vec<bool>,
+}
+
+/// A boundary condition of the domain, with where it acts.
+struct PreparedCondition<'a> {
+    condition: &'a dyn BoundaryCondition,
+    site: BoundarySite,
+    /// The nodes the condition declares, see
+    /// [`BoundaryCondition::constrained_nodes`].
+    constrained: Vec<usize>,
+}
+
+impl<'a> PreparedDomain<'a> {
+    /// Prepares `domain` for a run with the calculators of `chain`, in
+    /// execution order as
+    /// [`build_calculator_chain`](crate::solver::chain::build_calculator_chain)
+    /// returns them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes),
+    /// for a condition on a region the mesh does not have.
+    pub fn new(
+        domain: &'a Domain,
+        chain: &'a [&'a dyn ContextCalculator],
+    ) -> Result<Self, OxiflowError> {
+        let conditions = domain
+            .boundary_conditions
+            .iter()
+            .map(|condition| {
+                let condition = condition.as_ref();
+                let site = BoundarySite::of(condition, Arc::clone(&domain.mesh))?;
+                let constrained = condition.constrained_nodes(&site);
+                Ok(PreparedCondition {
+                    condition,
+                    site,
+                    constrained,
+                })
+            })
+            .collect::<Result<_, OxiflowError>>()?;
+        Ok(Self {
+            domain,
+            chain,
+            conditions,
+            before_conditions: required_calculators(boundary_requirements(domain), chain),
+        })
+    }
+
+    /// The domain that was prepared.
+    pub fn domain(&self) -> &'a Domain {
+        self.domain
+    }
+
+    /// The calculators of the run, in execution order.
+    pub fn chain(&self) -> &'a [&'a dyn ContextCalculator] {
+        self.chain
+    }
+
+    /// Builds the context at time `t`, step `dt`, holding the supports of
+    /// the fields and the values of `requirements` computed on `state`: only
+    /// the calculators that provide them, with their dependencies, run, in
+    /// the order of the chain.
+    ///
+    /// Used for each side of a coupling
+    /// ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
+    /// [#231](https://github.com/biface/oxiflow/issues/231)). No calculator
+    /// runs when `requirements` holds only built-in variables, or nothing.
+    pub(crate) fn context_for(
+        &self,
+        requirements: Vec<ContextVariable>,
+        state: &ContextValue,
+        t: f64,
+        dt: f64,
+    ) -> Result<ComputeContext, OxiflowError> {
+        let mut ctx = self.empty_context(t, dt);
+        let marked = required_calculators(requirements, self.chain);
+        self.run_marked(&marked, true, state, &mut ctx)?;
+        Ok(ctx)
+    }
+
+    /// Runs the calculators the boundary conditions require, then applies
+    /// the conditions to `state`, at time `t`.
+    ///
+    /// The solver drivers call it on the initial state and at the end of
+    /// each step ([DD-070](https://github.com/biface/oxiflow/issues/200)),
+    /// so that every saved state satisfies the conditions, including a value
+    /// that depends on time or on neighbouring nodes. No-op without
+    /// conditions.
+    pub(crate) fn enforce_boundary_conditions(
+        &self,
+        state: &mut ContextValue,
+        t: f64,
+        dt: f64,
+    ) -> Result<(), OxiflowError> {
+        if self.conditions.is_empty() {
+            return Ok(());
+        }
+        let mut ctx = self.empty_context(t, dt);
+        self.run_marked(&self.before_conditions, true, state, &mut ctx)?;
+        self.apply_boundary_conditions(state, &ctx)
+    }
+
+    /// Evaluates `du/dt` at time `t`, following the contractual order
+    /// ([DD-070](https://github.com/biface/oxiflow/issues/200)):
+    ///
+    /// 1. the calculators providing the variables the boundary conditions
+    ///    require (with their dependencies);
+    /// 2. the boundary conditions, applied to `state`;
+    /// 3. the other calculators, which therefore see the constrained state;
+    /// 4. `compute_physics`;
+    /// 5. the derivative set to zero at the nodes the conditions declare.
+    ///
+    /// Without boundary conditions, this is the calculator chain followed by
+    /// `compute_physics`.
+    ///
+    /// `state` is changed in place by the conditions. Callers pass either
+    /// the persisted solution state (single-stage methods) or a transient
+    /// intermediate stage state (multi-stage methods); in both cases the
+    /// corrected state is also what `compute_physics` reads. The context the
+    /// derivative was computed in is returned along with it.
+    pub(crate) fn evaluate(
+        &self,
+        state: &mut ContextValue,
+        t: f64,
+        dt: f64,
+    ) -> Result<(ContextValue, ComputeContext), OxiflowError> {
+        let mut ctx = self.empty_context(t, dt);
+        if !self.conditions.is_empty() {
+            self.run_marked(&self.before_conditions, true, state, &mut ctx)?;
+            self.apply_boundary_conditions(state, &ctx)?;
+        }
+        self.run_marked(&self.before_conditions, false, state, &mut ctx)?;
+        let mut derivative = self.domain.model.compute_physics(state, &ctx)?;
+        self.hold_constrained_nodes(&mut derivative)?;
+        Ok((derivative, ctx))
+    }
+
+    fn empty_context(&self, t: f64, dt: f64) -> ComputeContext {
+        ComputeContext::new(t, dt).with_supports(self.domain.supports())
+    }
+
+    /// Runs the calculators whose mark is `wanted`, in the order of the chain.
+    fn run_marked(
+        &self,
+        marked: &[bool],
+        wanted: bool,
+        state: &ContextValue,
+        ctx: &mut ComputeContext,
+    ) -> Result<(), OxiflowError> {
+        self.chain
+            .iter()
+            .zip(marked)
+            .filter(|(_, &mark)| mark == wanted)
+            .try_for_each(|(calculator, _)| run_calculator(*calculator, state, ctx))
+    }
+
+    /// Applies every condition to `state`, in declaration order, with `ctx`
+    /// holding the variables they require. `state` must be a `ScalarField`:
+    /// see the *State variants* section of [`BoundaryCondition`].
+    fn apply_boundary_conditions(
+        &self,
+        state: &mut ContextValue,
+        ctx: &ComputeContext,
+    ) -> Result<(), OxiflowError> {
+        let values = state.as_scalar_field_mut()?.as_mut_slice();
+        self.conditions
+            .iter()
+            .try_for_each(|c| c.condition.apply(values, ctx, &c.site))
+    }
+
+    /// Sets `derivative` to zero at the nodes the conditions declare, so
+    /// that no integrator or Newton iteration moves them.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if a declared node is outside the
+    /// derivative; `OxiflowError::TypeMismatch` if a condition declares
+    /// nodes and the derivative is not a `ScalarField`.
+    fn hold_constrained_nodes(&self, derivative: &mut ContextValue) -> Result<(), OxiflowError> {
+        for c in self.conditions.iter().filter(|c| !c.constrained.is_empty()) {
+            let field = derivative.as_scalar_field_mut()?;
+            let len = field.len();
+            for &i in &c.constrained {
+                if i >= len {
+                    return Err(OxiflowError::PreconditionFailed {
+                        context: "BoundaryCondition::constrained_nodes",
+                        message: format!(
+                            "node {i} is declared by a {:?} boundary condition, but the state \
+                             has {len} nodes",
+                            c.condition.boundary_type()
+                        ),
+                    });
+                }
+                field[i] = 0.0;
+            }
+        }
+        Ok(())
+    }
+
+    /// For each calculator of the chain, whether it runs before the
+    /// conditions.
+    #[cfg(test)]
+    pub(crate) fn before_conditions(&self) -> &[bool] {
+        &self.before_conditions
+    }
+}
+
+/// Runs one calculator on `state` and stores its value in `ctx`, through
+/// [`ContextCalculator::compute_shared`]: a calculator that keeps its value
+/// hands over the same allocation at every evaluation, without a copy
+/// ([DT-068](https://github.com/biface/oxiflow/issues/195)).
+fn run_calculator(
+    calc: &dyn ContextCalculator,
+    state: &ContextValue,
+    ctx: &mut ComputeContext,
+) -> Result<(), OxiflowError> {
+    let value = calc
+        .compute_shared(state, ctx)
+        .map_err(|e| OxiflowError::ComputationFailed {
+            variable: calc.provides(),
+            source: Box::new(e),
+        })?;
+    ctx.insert_shared(calc.provides(), value);
+    Ok(())
+}
+
+/// Marks the calculators of `chain` that provide a variable of `needed`,
+/// and, through `depends_on()`, the calculators these depend on.
+///
+/// `chain` is in execution order, so a calculator's dependencies come
+/// before it; scanning it backwards collects them transitively in one pass.
+/// Built-in variables (`Time`, `TimeStep`) have no calculator and mark
+/// nothing.
+fn required_calculators(
+    mut needed: Vec<ContextVariable>,
+    chain: &[&dyn ContextCalculator],
+) -> Vec<bool> {
+    let mut marked = vec![false; chain.len()];
+    for (i, calc) in chain.iter().enumerate().rev() {
+        if needed.contains(&calc.provides()) {
+            marked[i] = true;
+            needed.extend(calc.depends_on());
+        }
+    }
+    marked
+}
+
+/// The variables the boundary conditions of `domain` require.
+fn boundary_requirements(domain: &Domain) -> Vec<ContextVariable> {
+    domain
+        .boundary_conditions
+        .iter()
+        .flat_map(|bc| bc.required_variables())
+        .collect()
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::boundary::Dirichlet;
+    use crate::mesh::{BoundaryRegion, Discretization, FaceSide, Mesh, UniformGrid1D};
+    use crate::model::traits::{PhysicalModel, RequiresContext};
+    use crate::solver::methods::{BDF2Solver, DoPri45Solver, RK4Solver};
+    use crate::solver::{
+        IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl, TimeConfiguration,
+    };
+    use nalgebra::DVector;
+
+    const LOWER: BoundaryRegion = BoundaryRegion::Face {
+        axis: 0,
+        side: FaceSide::Lower,
+    };
+
+    /// Relaxes towards zero, from one, and counts its evaluations.
+    struct Relaxation(Arc<AtomicUsize>);
+
+    impl RequiresContext for Relaxation {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![]
+        }
+    }
+
+    impl PhysicalModel for Relaxation {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            _ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(ContextValue::ScalarField(-1.0 * state.as_scalar_field()?))
+        }
+        fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
+            ContextValue::ScalarField(DVector::from_element(mesh.n_dof(), 1.0))
+        }
+        fn name(&self) -> &str {
+            "relaxation"
+        }
+    }
+
+    /// A grid that counts how often its regions are resolved.
+    struct CountingGrid(UniformGrid1D, Arc<AtomicUsize>);
+
+    impl Discretization for CountingGrid {
+        fn n_dof(&self) -> usize {
+            self.0.n_dof()
+        }
+        fn spatial_dimension(&self) -> usize {
+            1
+        }
+    }
+
+    impl Mesh for CountingGrid {
+        fn coordinates(&self, i: usize) -> &[f64] {
+            self.0.coordinates(i)
+        }
+        fn characteristic_length(&self) -> f64 {
+            self.0.characteristic_length()
+        }
+        fn boundary_nodes(&self, region: &BoundaryRegion) -> Result<Vec<usize>, OxiflowError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.boundary_nodes(region)
+        }
+    }
+
+    #[test]
+    fn a_region_is_resolved_once_per_run() {
+        let fixed = StepControl::Fixed { dt: 0.1 };
+        let adaptive = StepControl::Adaptive {
+            dt_init: 0.1,
+            dt_min: 1e-6,
+            dt_max: 0.2,
+            rtol: 1e-6,
+            atol: 1e-9,
+        };
+        let cases: [(&dyn Solver, IntegratorKind, StepControl); 3] = [
+            (&RK4Solver, IntegratorKind::RK4, fixed.clone()),
+            (&BDF2Solver::new(), IntegratorKind::BDF2, fixed),
+            (&DoPri45Solver, IntegratorKind::DoPri45, adaptive),
+        ];
+        for (solver, kind, control) in cases {
+            let (evaluations, resolutions) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+            let grid = CountingGrid(
+                UniformGrid1D::new(5, 0.0, 1.0).unwrap(),
+                Arc::clone(&resolutions),
+            );
+            let model = Relaxation(Arc::clone(&evaluations));
+            let domain = Domain::new("bar", Box::new(model), Box::new(grid))
+                .with_boundary_conditions(vec![Box::new(Dirichlet::constant(LOWER, 3.0))]);
+            let config = SolverConfiguration::new(TimeConfiguration::new(1.0, control), kind);
+            let scenario = Scenario::multi(vec![domain]).unwrap();
+            let result = solver.solve(&scenario, &config).unwrap();
+            assert_eq!(
+                result.states.last().unwrap().as_scalar_field().unwrap()[0],
+                3.0
+            );
+            assert!(evaluations.load(Ordering::Relaxed) > 10);
+            assert_eq!(resolutions.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn a_region_the_mesh_does_not_have_is_refused_before_any_evaluation() {
+        let evaluations = Arc::<AtomicUsize>::default();
+        let absent = BoundaryRegion::Group(4);
+        let domain = Domain::new(
+            "bar",
+            Box::new(Relaxation(Arc::clone(&evaluations))),
+            Box::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap()),
+        )
+        .with_boundary_conditions(vec![Box::new(Dirichlet::constant(absent, 0.0))]);
+        assert!(matches!(
+            PreparedDomain::new(&domain, &[]),
+            Err(OxiflowError::PreconditionFailed { .. })
+        ));
+        assert_eq!(evaluations.load(Ordering::Relaxed), 0);
+    }
+}

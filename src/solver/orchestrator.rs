@@ -66,11 +66,10 @@ use crate::coupling::{CouplingContext, CouplingOperator};
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::{StepControl, TimeConfiguration};
 use crate::solver::initialisation::initial_state;
-use crate::solver::methods::{
-    check_finite, context_for, enforce_boundary_conditions, SteppableSolver,
-};
+use crate::solver::methods::{check_finite, SteppableSolver};
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
+use crate::solver::prepared::PreparedDomain;
 use crate::solver::scenario::{Domain, DomainId, Scenario};
 
 /// Default Phase-1 dispatch threshold: `5_000` nodes of aggregate mesh
@@ -420,11 +419,14 @@ impl MultiDomainOrchestrator {
 
         // ── Initial state — one entry per domain ────────────────────────────
         let mut multi_state = MultiDomainState::new();
+        let mut prepared: Vec<PreparedDomain<'_>> = Vec::with_capacity(scenario.n_domains());
         for domain in scenario.domains() {
             let mut initial = initial_state(domain, t_start)?;
             self.solvers[&domain.id].complete_initial_state(domain, &mut initial, t_start)?;
-            enforce_boundary_conditions(domain, &chain, &mut initial, t_start, dt)?;
+            let ready = PreparedDomain::new(domain, &chain)?;
+            ready.enforce_boundary_conditions(&mut initial, t_start, dt)?;
             keys[&domain.id].store(&mut multi_state, &domain.id, initial)?;
+            prepared.push(ready);
         }
 
         // Per-domain history buffers, sized to each domain's own solver
@@ -468,11 +470,10 @@ impl MultiDomainOrchestrator {
             // results to `multi_state`/`histories` sequentially -- cheap,
             // O(domain count), not the numerical work itself.
             let results: Vec<DomainStepResult> = self.compute_domain_steps(
-                scenario,
+                &prepared,
                 &keys,
                 &multi_state,
                 &histories,
-                &chain,
                 t,
                 dt,
                 t_next,
@@ -498,11 +499,10 @@ impl MultiDomainOrchestrator {
             //    previous one, and so do the values of its context.
             for coupling in scenario.couplings() {
                 let ctx = Self::coupling_context(
-                    scenario,
+                    &prepared,
                     &keys,
                     coupling.as_ref(),
                     &multi_state,
-                    &chain,
                     t_next,
                     dt,
                 )?;
@@ -572,24 +572,30 @@ impl MultiDomainOrchestrator {
     /// domain's current state in `multi_state` ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
     /// [#231](https://github.com/biface/oxiflow/issues/231)).
     fn coupling_context(
-        scenario: &Scenario,
+        prepared: &[PreparedDomain<'_>],
         keys: &HashMap<DomainId, StateKeys>,
         coupling: &dyn CouplingOperator,
         multi_state: &MultiDomainState,
-        chain: &[&dyn ContextCalculator],
         t: f64,
         dt: f64,
     ) -> Result<CouplingContext, OxiflowError> {
         let requirements = coupling.required_variables();
         let interface = coupling.interface();
         let side = |domain_id: &DomainId| {
-            let domain = scenario.domain(domain_id)?;
+            let ready = prepared
+                .iter()
+                .find(|ready| ready.domain().id == *domain_id)
+                .ok_or_else(|| {
+                    OxiflowError::InvalidDomain(format!(
+                        "the scenario does not hold domain '{domain_id}'"
+                    ))
+                })?;
             if requirements.is_empty() {
                 // Nothing is computed on the state: do not assemble it.
-                return Ok(ComputeContext::new(t, dt).with_supports(domain.supports()));
+                return Ok(ComputeContext::new(t, dt).with_supports(ready.domain().supports()));
             }
             let state = keys[domain_id].state(multi_state, domain_id)?;
-            context_for(domain, requirements.clone(), chain, &state, t, dt)
+            ready.context_for(requirements.clone(), &state, t, dt)
         };
         Ok(CouplingContext::from_sides(
             side(interface.source())?,
@@ -622,16 +628,16 @@ impl MultiDomainOrchestrator {
     #[allow(clippy::too_many_arguments)]
     fn compute_domain_steps(
         &self,
-        scenario: &Scenario,
+        prepared: &[PreparedDomain<'_>],
         keys: &HashMap<DomainId, StateKeys>,
         multi_state: &MultiDomainState,
         histories: &HashMap<DomainId, Vec<ContextValue>>,
-        chain: &[&dyn ContextCalculator],
         t: f64,
         dt: f64,
         t_next: f64,
     ) -> Result<Vec<DomainStepResult>, OxiflowError> {
-        let compute_one = |domain: &Domain| -> Result<DomainStepResult, OxiflowError> {
+        let compute_one = |ready: &PreparedDomain<'_>| -> Result<DomainStepResult, OxiflowError> {
+            let domain = ready.domain();
             let solver = &self.solvers[&domain.id];
 
             let mut state = keys[&domain.id]
@@ -640,11 +646,11 @@ impl MultiDomainOrchestrator {
 
             let mut next_state = {
                 let history = &histories[&domain.id];
-                solver.step(domain, chain, &mut state, history, t, dt)?
+                solver.step(ready, &mut state, history, t, dt)?
             };
             // Each domain's state satisfies its boundary conditions before
             // the coupling exchange (DD-070, #200).
-            enforce_boundary_conditions(domain, chain, &mut next_state, t_next, dt)?;
+            ready.enforce_boundary_conditions(&mut next_state, t_next, dt)?;
 
             // `state` was mutated in-place by BC application inside
             // `step()` above -- carry *that* corrected u^n forward for
@@ -665,18 +671,16 @@ impl MultiDomainOrchestrator {
         {
             use rayon::prelude::*;
 
-            let total_dof: usize = scenario.domains().iter().map(|d| d.mesh.n_dof()).sum();
+            let total_dof: usize = prepared.iter().map(|p| p.domain().mesh.n_dof()).sum();
             if total_dof >= self.parallel_threshold() {
-                return scenario
-                    .domains()
+                return prepared
                     .par_iter()
                     .map(compute_one)
                     .collect::<Result<Vec<_>, _>>();
             }
         }
 
-        scenario
-            .domains()
+        prepared
             .iter()
             .map(compute_one)
             .collect::<Result<Vec<_>, _>>()
@@ -1106,12 +1110,16 @@ mod tests {
             .iter()
             .map(|domain| (domain.id.clone(), orchestrator.state_keys(domain).unwrap()))
             .collect();
+        let prepared: Vec<_> = scenario
+            .domains()
+            .iter()
+            .map(|domain| PreparedDomain::new(domain, &[]).unwrap())
+            .collect();
         let ctx = MultiDomainOrchestrator::coupling_context(
-            &scenario,
+            &prepared,
             &keys,
             coupling.as_ref(),
             &multi_state,
-            &[],
             0.3,
             0.1,
         )
@@ -1121,14 +1129,10 @@ mod tests {
         assert_eq!(ctx.target().time(), 0.3);
 
         // Each side holds the supports of its own domain.
-        for (side, id) in [(ctx.source(), source_id()), (ctx.target(), target_id())] {
+        for (side, domain) in [ctx.source(), ctx.target()].iter().zip(scenario.domains()) {
             let mesh = side.supports().unwrap().mesh();
-            assert!(std::sync::Arc::ptr_eq(
-                mesh,
-                &scenario.domain(&id).unwrap().mesh
-            ));
+            assert!(std::sync::Arc::ptr_eq(mesh, &domain.mesh));
         }
-        assert!(scenario.domain(&DomainId::new("absent")).is_err());
     }
 
     // ── Mixed integrators per domain ─────────────────────────────────────────────

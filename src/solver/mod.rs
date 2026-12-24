@@ -41,6 +41,7 @@ pub mod methods;
 pub mod orchestrator;
 #[cfg(feature = "parallel")]
 pub mod parallel;
+pub mod prepared;
 pub mod scenario;
 pub mod snapshot;
 #[cfg(feature = "sparse")]
@@ -49,6 +50,7 @@ pub mod sparse;
 pub mod spec;
 
 pub use config::{IntegratorKind, SolverConfiguration, StepControl, TimeConfiguration};
+pub use prepared::PreparedDomain;
 pub use scenario::{Domain, DomainId, DomainSpec, Scenario};
 pub use snapshot::SimulationSnapshot;
 #[cfg(feature = "sparse")]

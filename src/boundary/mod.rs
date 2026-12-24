@@ -26,7 +26,7 @@
 //! | [`InjectionInlet`] | `Dirichlet` | `None` |
 //!
 //! Each acts on a boundary region of the mesh
-//! ([`BoundaryRegion`](crate::mesh::BoundaryRegion), [DA-071](https://github.com/biface/oxiflow/issues/203)), resolved by
+//! ([`BoundaryRegion`], [DA-071](https://github.com/biface/oxiflow/issues/203)), resolved by
 //! the mesh, rather than on node indices.
 //!
 //! ## Role
@@ -84,9 +84,8 @@ use std::borrow::Cow;
 
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
-use crate::mesh::Mesh;
+use crate::mesh::BoundaryRegion;
 use crate::model::traits::RequiresContext;
-use nalgebra::DVector;
 
 pub mod danckwerts;
 pub use danckwerts::{DanckwertsInlet, DanckwertsOutlet};
@@ -96,6 +95,9 @@ pub use dirichlet::Dirichlet;
 
 pub mod injection;
 pub use injection::{dirac_initial_state, InjectionInlet, TemporalInjection};
+
+mod site;
+pub use site::BoundarySite;
 
 pub mod spec;
 pub use spec::{BoundaryConditionSpec, TimeFunctionSpec};
@@ -210,7 +212,7 @@ pub enum BoundaryLocation {
 /// Constrains the primary field $u$ at the boundary of a spatial domain.
 ///
 /// A boundary condition receives the current field state and the fully populated
-/// [`ComputeContext`], then modifies `state` in-place to enforce the constraint.
+/// [`ComputeContext`], then modifies the field in-place to enforce the constraint.
 ///
 /// # Contract
 ///
@@ -219,7 +221,7 @@ pub enum BoundaryLocation {
 ///   the other calculators and `PhysicalModel::compute_physics` ([DD-070](https://github.com/biface/oxiflow/issues/200)). The
 ///   solver drivers also call it on the initial state and at the end of each
 ///   step.
-/// - `apply` must not modify `ctx` or `mesh` — only `state`.
+/// - `apply` changes `values` only.
 /// - Variables declared in `required_variables()` are guaranteed to be present
 ///   in `ctx` when `apply` is called. They are computed on the state *before*
 ///   the conditions are applied, so a condition should only require variables
@@ -258,13 +260,11 @@ pub enum BoundaryLocation {
 /// # Examples
 ///
 /// ```rust
-/// use oxiflow::boundary::{BoundaryCondition, BoundaryType};
+/// use oxiflow::boundary::{BoundaryCondition, BoundarySite, BoundaryType};
 /// use oxiflow::context::compute::ComputeContext;
 /// use oxiflow::context::error::OxiflowError;
 /// use oxiflow::context::variable::ContextVariable;
-/// use oxiflow::mesh::{Mesh, UniformGrid1D};
 /// use oxiflow::model::traits::RequiresContext;
-/// use nalgebra::DVector;
 ///
 /// #[derive(Debug)]
 /// struct ZeroFluxBC;
@@ -278,9 +278,9 @@ pub enum BoundaryLocation {
 ///
 ///     fn apply(
 ///         &self,
-///         _state: &mut DVector<f64>,
+///         _values: &mut [f64],
 ///         _ctx: &ComputeContext,
-///         _mesh: &dyn Mesh,
+///         _site: &BoundarySite,
 ///     ) -> Result<(), OxiflowError> { Ok(()) }
 /// }
 ///
@@ -320,30 +320,45 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
         None
     }
 
-    /// Applies the boundary condition to `state`.
+    /// The region of the boundary the condition is about.
+    ///
+    /// The solver works out its nodes on the mesh of the domain once, before
+    /// the first step, and gives them to [`apply`](Self::apply) and to
+    /// [`constrained_nodes`](Self::constrained_nodes); a region the mesh does
+    /// not have stops the run there.
+    ///
+    /// Defaults to `None`: the condition finds by itself where it acts, from
+    /// [`BoundarySite::mesh`].
+    fn region(&self) -> Option<BoundaryRegion> {
+        None
+    }
+
+    /// Applies the boundary condition to the field.
     ///
     /// Called at every derivative evaluation and by the solver drivers (see
-    /// the *Contract* section). Modifies `state` in-place to enforce the
+    /// the *Contract* section). Modifies `values` in-place to enforce the
     /// constraint.
     ///
     /// # Parameters
     ///
-    /// - `state` — current field $u$ as a DOF vector; modified in-place.
+    /// - `values` — current field $u$, one value per unknown; modified
+    ///   in-place.
     /// - `ctx`   — context holding the time, the time step and the variables
     ///   declared in `required_variables()`.
-    /// - `mesh`  — spatial discretisation of the domain.
+    /// - `site`  — the nodes of the [`region`](Self::region) of the
+    ///   condition, and the mesh of the domain.
     ///
     /// # Errors
     ///
     /// Returns [`OxiflowError`] if the constraint cannot be applied.
     fn apply(
         &self,
-        state: &mut DVector<f64>,
+        values: &mut [f64],
         ctx: &ComputeContext,
-        mesh: &dyn Mesh,
+        site: &BoundarySite,
     ) -> Result<(), OxiflowError>;
 
-    /// Indices of the nodes [`apply`](Self::apply) sets, for `mesh` ([DD-070](https://github.com/biface/oxiflow/issues/200),
+    /// Indices of the nodes [`apply`](Self::apply) sets, on `site` ([DD-070](https://github.com/biface/oxiflow/issues/200),
     /// [#200](https://github.com/biface/oxiflow/issues/200)).
     ///
     /// The solver treats these nodes as algebraic: it sets the derivative to
@@ -351,6 +366,8 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
     /// iterations of the implicit methods leave them alone (their rows of the
     /// implicit system become identity rows), and the condition alone fixes
     /// their value, within a step as well as at its end.
+    ///
+    /// The solver asks once, before the first step.
     ///
     /// Defaults to an empty list: a condition that declares nothing keeps the
     /// derivative the model gives its nodes. The solver drivers still restore
@@ -365,8 +382,8 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
     ///
     /// An index outside the state is reported as
     /// `OxiflowError::PreconditionFailed` at the first derivative evaluation.
-    fn constrained_nodes(&self, mesh: &dyn Mesh) -> Vec<usize> {
-        let _ = mesh;
+    fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
+        let _ = site;
         Vec::new()
     }
 
@@ -497,19 +514,19 @@ impl BoundaryCondition for PinnedNodes {
 
     fn apply(
         &self,
-        state: &mut DVector<f64>,
+        values: &mut [f64],
         ctx: &ComputeContext,
-        _mesh: &dyn Mesh,
+        _site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
         let value = (self.value)(ctx.time());
         for &i in &self.nodes {
-            state[i] = value;
+            values[i] = value;
         }
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
-    fn constrained_nodes(&self, _mesh: &dyn Mesh) -> Vec<usize> {
+    fn constrained_nodes(&self, _site: &BoundarySite) -> Vec<usize> {
         self.declared.clone()
     }
 }
@@ -519,9 +536,12 @@ impl BoundaryCondition for PinnedNodes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boundary::site::OnMesh;
     use crate::context::variable::ContextVariable;
     use crate::mesh::structured::UniformGrid1D;
     use crate::mesh::Discretization;
+    use nalgebra::DVector;
+    use std::sync::Arc;
 
     // ── Fixtures ──────────────────────────────────────────────────────────────
 
@@ -540,9 +560,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }
@@ -571,12 +591,12 @@ mod tests {
         }
         fn apply(
             &self,
-            state: &mut DVector<f64>,
+            values: &mut [f64],
             _ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &BoundarySite,
         ) -> Result<(), OxiflowError> {
-            if !state.is_empty() {
-                state[0] = self.value;
+            if !values.is_empty() {
+                values[0] = self.value;
             }
             Ok(())
         }
@@ -597,19 +617,19 @@ mod tests {
         }
         fn apply(
             &self,
-            state: &mut DVector<f64>,
+            values: &mut [f64],
             ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &BoundarySite,
         ) -> Result<(), OxiflowError> {
-            if !state.is_empty() {
-                state[0] = ctx.time();
+            if !values.is_empty() {
+                values[0] = ctx.time();
             }
             Ok(())
         }
     }
 
-    fn make_mesh() -> UniformGrid1D {
-        UniformGrid1D::new(5, 0.0, 1.0).unwrap()
+    fn make_mesh() -> Arc<UniformGrid1D> {
+        Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap())
     }
 
     fn make_state(n: usize) -> DVector<f64> {
@@ -708,7 +728,7 @@ mod tests {
         let mesh = make_mesh();
         let mut state = make_state(mesh.n_dof());
         let ctx = ComputeContext::new(0.0, 0.01);
-        assert!(bc.apply(&mut state, &ctx, &mesh).is_ok());
+        assert!(bc.apply_on(&mut state, &ctx, &mesh).is_ok());
         assert!((state[0] - std::f64::consts::PI).abs() < 1e-12);
     }
 
@@ -787,7 +807,7 @@ mod tests {
         let mesh = make_mesh();
         let mut state = DVector::from_element(mesh.n_dof(), 2.0);
         let ctx = ComputeContext::new(0.0, 0.01);
-        ZeroFluxBC.apply(&mut state, &ctx, &mesh).unwrap();
+        ZeroFluxBC.apply_on(&mut state, &ctx, &mesh).unwrap();
         assert!(state.iter().all(|&v| (v - 2.0).abs() < 1e-12));
     }
 
@@ -797,7 +817,7 @@ mod tests {
         let mut state = make_state(mesh.n_dof());
         let ctx = ComputeContext::new(0.0, 0.01);
         FixedInletBC { value: 42.0 }
-            .apply(&mut state, &ctx, &mesh)
+            .apply_on(&mut state, &ctx, &mesh)
             .unwrap();
         assert!((state[0] - 42.0).abs() < 1e-12);
         assert!(state.iter().skip(1).all(|&v| v == 0.0));
@@ -808,7 +828,7 @@ mod tests {
         let mesh = make_mesh();
         let mut state = make_state(mesh.n_dof());
         let ctx = ComputeContext::new(3.5, 0.01);
-        TimeDependentBC.apply(&mut state, &ctx, &mesh).unwrap();
+        TimeDependentBC.apply_on(&mut state, &ctx, &mesh).unwrap();
         assert!((state[0] - 3.5).abs() < 1e-12);
     }
 

@@ -14,7 +14,7 @@ use nalgebra::DVector;
 use oxiflow::{
     boundary::{
         danckwerts::{DanckwertsInlet, DanckwertsOutlet},
-        BoundaryCondition,
+        BoundaryCondition, BoundarySite,
     },
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
@@ -22,6 +22,7 @@ use oxiflow::{
     },
     mesh::{Discretization, Mesh},
 };
+use std::sync::Arc;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -52,6 +53,17 @@ fn ramp(mesh: &dyn Mesh) -> DVector<f64> {
     DVector::from_iterator(mesh.n_dof(), (0..mesh.n_dof()).map(|i| (i + 1) as f64))
 }
 
+/// Resolves the site of `condition` on `mesh`, then applies it.
+fn apply(
+    condition: &dyn BoundaryCondition,
+    state: &mut DVector<f64>,
+    ctx: &ComputeContext,
+    mesh: &Arc<impl Mesh + 'static>,
+) -> Result<(), OxiflowError> {
+    let site = BoundarySite::of(condition, mesh.clone())?;
+    condition.apply(state.as_mut_slice(), ctx, &site)
+}
+
 fn assert_refused(result: Result<(), OxiflowError>, what: &str) {
     assert!(
         matches!(result, Err(OxiflowError::PreconditionFailed { .. })),
@@ -63,10 +75,10 @@ fn assert_refused(result: Result<(), OxiflowError>, what: &str) {
 
 #[test]
 fn inlet_refuses_2d_mesh() {
-    let mesh = ScatteredMesh2D::new(5);
+    let mesh = Arc::new(ScatteredMesh2D::new(5));
     let mut state = ramp(&mesh);
     let before = state.clone();
-    let result = inlet().apply(&mut state, &full_context(), &mesh);
+    let result = apply(&inlet(), &mut state, &full_context(), &mesh);
     assert_refused(result, "DanckwertsInlet on a 2D mesh");
     assert_eq!(
         state, before,
@@ -76,10 +88,10 @@ fn inlet_refuses_2d_mesh() {
 
 #[test]
 fn outlet_refuses_2d_mesh() {
-    let mesh = ScatteredMesh2D::new(5);
+    let mesh = Arc::new(ScatteredMesh2D::new(5));
     let mut state = ramp(&mesh);
     let before = state.clone();
-    let result = DanckwertsOutlet::new().apply(&mut state, &full_context(), &mesh);
+    let result = apply(&DanckwertsOutlet::new(), &mut state, &full_context(), &mesh);
     assert_refused(result, "DanckwertsOutlet on a 2D mesh");
     assert_eq!(
         state, before,
@@ -93,15 +105,13 @@ fn outlet_refuses_2d_mesh() {
 fn both_conditions_apply_on_ordered_non_uniform_1d_mesh() {
     // The inlet reads the first spacing, x1 - x0, and nothing else of the
     // geometry: an ordered 1D mesh is enough, uniform or not.
-    let mesh = StretchedGrid1D::new(9, 1.2);
+    let mesh = Arc::new(StretchedGrid1D::new(9, 1.2));
     let n = mesh.n_dof();
     let ctx = full_context();
     let mut state = ramp(&mesh);
 
-    inlet().apply(&mut state, &ctx, &mesh).unwrap();
-    DanckwertsOutlet::new()
-        .apply(&mut state, &ctx, &mesh)
-        .unwrap();
+    apply(&inlet(), &mut state, &ctx, &mesh).unwrap();
+    apply(&DanckwertsOutlet::new(), &mut state, &ctx, &mesh).unwrap();
 
     let kappa = DISPERSION / (VELOCITY * (mesh.coordinates(1)[0] - mesh.coordinates(0)[0]));
     let expected_inlet = (FEED + kappa * 2.0) / (1.0 + kappa);

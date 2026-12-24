@@ -11,12 +11,12 @@
 
 use std::sync::Mutex;
 
-use nalgebra::{DMatrix, DVector, Matrix2, Vector2};
+use nalgebra::{DMatrix, Matrix2, Vector2};
 use oxiflow::{
-    boundary::{BoundaryCondition, BoundaryType},
+    boundary::{BoundaryCondition, BoundarySite, BoundaryType},
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
-        variable::ContextVariable, ContextCalculator,
+        variable::ContextVariable,
     },
     mesh::{Mesh, UniformGrid1D},
     model::traits::{PhysicalModel, RequiresContext},
@@ -28,7 +28,7 @@ use oxiflow::{
         },
         scenario::{Domain, Scenario},
         snapshot::SimulationSnapshot,
-        SimulationResult, Solver, SolverConfiguration,
+        PreparedDomain, SimulationResult, Solver, SolverConfiguration,
     },
 };
 
@@ -353,9 +353,9 @@ impl BoundaryCondition for NoOpCondition {
     }
     fn apply(
         &self,
-        _state: &mut DVector<f64>,
+        _values: &mut [f64],
         _ctx: &ComputeContext,
-        _mesh: &dyn Mesh,
+        _site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
         Ok(())
     }
@@ -370,7 +370,13 @@ fn boundary_condition_apply_refuses_a_vector_field_state() {
     let mut state = model.initial_state(&mesh());
     let domain = Domain::new("with_bc", Box::new(model), Box::new(mesh()))
         .with_boundary_conditions(vec![Box::new(NoOpCondition)]);
-    let result = ForwardEulerSolver.step(&domain, &[], &mut state, &[], 0.0, 0.1);
+    let result = ForwardEulerSolver.step(
+        &PreparedDomain::new(&domain, &[]).unwrap(),
+        &mut state,
+        &[],
+        0.0,
+        0.1,
+    );
     assert!(
         matches!(result, Err(OxiflowError::TypeMismatch { .. })),
         "expected TypeMismatch, got {result:?}"
@@ -558,14 +564,13 @@ impl Solver for RecordingEuler {
 impl SteppableSolver for RecordingEuler {
     fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         history: &[ContextValue],
         t: f64,
         dt: f64,
     ) -> Result<ContextValue, OxiflowError> {
-        ForwardEulerSolver.step(domain, chain, state, history, t, dt)
+        ForwardEulerSolver.step(prepared, state, history, t, dt)
     }
 }
 

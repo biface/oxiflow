@@ -50,7 +50,7 @@
 //! outlet — the two ends of a 1D column, flow towards increasing `x`.
 //! [`DanckwertsInlet::on`] and [`DanckwertsOutlet::on`] choose another face,
 //! for a flow towards decreasing `x` for instance. The mesh resolves the
-//! region with [`Mesh::boundary_neighbours`]: every node of the face is set
+//! region with [`Mesh::boundary_neighbours`](crate::mesh::Mesh::boundary_neighbours): every node of the face is set
 //! from its first interior neighbour along the normal. A mesh that does not
 //! define the region refuses it with `PreconditionFailed`; with the default
 //! implementation of `Mesh`, that is any mesh that is not 1D ([#187](https://github.com/biface/oxiflow/issues/187)), and a
@@ -77,13 +77,12 @@
 //! [`ContextCalculator`]: crate::context::calculator::ContextCalculator
 //! [`ContextVariable`]: crate::context::variable::ContextVariable
 
-use crate::boundary::BoundaryCondition;
+use crate::boundary::{BoundaryCondition, BoundarySite};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::{BoundaryRegion, FaceSide, Mesh};
+use crate::mesh::{BoundaryRegion, FaceSide};
 use crate::model::traits::RequiresContext;
-use nalgebra::DVector;
 
 /// Default region of the inlet: the lower face of axis 0.
 fn lower_face() -> BoundaryRegion {
@@ -137,7 +136,7 @@ fn upper_face() -> BoundaryRegion {
 ///
 /// # Supported meshes
 ///
-/// Any mesh defining the region through [`Mesh::boundary_neighbours`]; see
+/// Any mesh defining the region through [`Mesh::boundary_neighbours`](crate::mesh::Mesh::boundary_neighbours); see
 /// the module documentation. With the default implementation of `Mesh`: 1D
 /// meshes with at least two nodes, whose inlet pair is ordered along the
 /// axis.
@@ -225,7 +224,7 @@ impl BoundaryCondition for DanckwertsInlet {
     /// Applies the Danckwerts inlet condition to every node of its region.
     ///
     /// For each boundary node, reads its interior neighbour from `state` and
-    /// their distance from [`Mesh::boundary_neighbours`], and
+    /// their distance from [`Mesh::boundary_neighbours`](crate::mesh::Mesh::boundary_neighbours), and
     /// $u_{\text{feed}}$ from the context variable declared at construction.
     ///
     /// # Errors
@@ -238,17 +237,21 @@ impl BoundaryCondition for DanckwertsInlet {
     ///   not 1D, has fewer than two nodes, or whose boundary pair is not
     ///   ordered along the axis), if `velocity` is zero, or if
     ///   $1 + \kappa = 0$.
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
+    }
+
     fn apply(
         &self,
-        state: &mut DVector<f64>,
+        values: &mut [f64],
         ctx: &ComputeContext,
-        mesh: &dyn Mesh,
+        site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
         let refuse = |message: String| OxiflowError::PreconditionFailed {
             context: "DanckwertsInlet",
             message,
         };
-        let boundary = mesh.boundary_neighbours(&self.region)?;
+        let boundary = site.neighbours()?;
         if self.velocity == 0.0 {
             return Err(refuse("velocity must be non-zero".into()));
         }
@@ -257,7 +260,7 @@ impl BoundaryCondition for DanckwertsInlet {
         // Every kappa is checked before any node is set: a refused condition
         // leaves the state as is.
         let mut kappas = Vec::with_capacity(boundary.len());
-        for b in &boundary {
+        for b in boundary {
             let kappa = self.dispersion / (self.velocity * b.distance);
             if 1.0 + kappa == 0.0 {
                 return Err(refuse(format!(
@@ -268,7 +271,7 @@ impl BoundaryCondition for DanckwertsInlet {
             kappas.push(kappa);
         }
         for (b, kappa) in boundary.iter().zip(kappas) {
-            state[b.node] = (u_feed + kappa * state[b.inner]) / (1.0 + kappa);
+            values[b.node] = (u_feed + kappa * values[b.inner]) / (1.0 + kappa);
         }
         Ok(())
     }
@@ -276,8 +279,8 @@ impl BoundaryCondition for DanckwertsInlet {
     /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
     /// region the mesh does not define gives no node here; `apply` reports
     /// the error.
-    fn constrained_nodes(&self, mesh: &dyn Mesh) -> Vec<usize> {
-        mesh.boundary_nodes(&self.region).unwrap_or_default()
+    fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
+        site.nodes().to_vec()
     }
 }
 
@@ -302,7 +305,7 @@ impl BoundaryCondition for DanckwertsInlet {
 ///
 /// # Supported meshes
 ///
-/// Any mesh defining the region through [`Mesh::boundary_neighbours`]; see
+/// Any mesh defining the region through [`Mesh::boundary_neighbours`](crate::mesh::Mesh::boundary_neighbours); see
 /// the module documentation. With the default implementation of `Mesh`: 1D
 /// meshes with at least two nodes, whose outlet pair is ordered along the
 /// axis.
@@ -375,7 +378,7 @@ impl BoundaryCondition for DanckwertsOutlet {
     /// Applies the Danckwerts outlet condition to every node of its region.
     ///
     /// Sets each boundary node to the value of its first interior neighbour
-    /// ([`Mesh::boundary_neighbours`]) — first-order approximation of a zero
+    /// ([`Mesh::boundary_neighbours`](crate::mesh::Mesh::boundary_neighbours)) — first-order approximation of a zero
     /// gradient across the outlet; on a 1D column, `state[n-1] = state[n-2]`.
     ///
     /// # Errors
@@ -384,14 +387,18 @@ impl BoundaryCondition for DanckwertsOutlet {
     ///   region (with the default implementation of `Mesh`: a mesh that is
     ///   not 1D, has fewer than two nodes, or whose boundary pair is not
     ///   ordered along the axis).
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
+    }
+
     fn apply(
         &self,
-        state: &mut DVector<f64>,
+        values: &mut [f64],
         _ctx: &ComputeContext,
-        mesh: &dyn Mesh,
+        site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
-        for b in mesh.boundary_neighbours(&self.region)? {
-            state[b.node] = state[b.inner];
+        for b in site.neighbours()? {
+            values[b.node] = values[b.inner];
         }
         Ok(())
     }
@@ -399,8 +406,8 @@ impl BoundaryCondition for DanckwertsOutlet {
     /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
     /// region the mesh does not define gives no node here; `apply` reports
     /// the error.
-    fn constrained_nodes(&self, mesh: &dyn Mesh) -> Vec<usize> {
-        mesh.boundary_nodes(&self.region).unwrap_or_default()
+    fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
+        site.nodes().to_vec()
     }
 }
 
@@ -409,10 +416,12 @@ impl BoundaryCondition for DanckwertsOutlet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boundary::site::OnMesh;
     use crate::context::value::ContextValue;
     use crate::mesh::structured::UniformGrid1D;
     use crate::mesh::NodeCloud;
     use nalgebra::DVector;
+    use std::sync::Arc;
 
     // ── Fixtures ──────────────────────────────────────────────────────────────
 
@@ -426,8 +435,8 @@ mod tests {
         DanckwertsInlet::new(d, v, feed_var())
     }
 
-    fn make_mesh(n: usize) -> UniformGrid1D {
-        UniformGrid1D::new(n, 0.0, 1.0).unwrap()
+    fn make_mesh(n: usize) -> Arc<UniformGrid1D> {
+        Arc::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap())
     }
 
     fn make_ctx_with_feed(u_feed: f64) -> ComputeContext {
@@ -484,10 +493,10 @@ mod tests {
     #[test]
     fn inlet_declares_node_zero() {
         let inlet = make_inlet(1e-7, 1e-3);
-        assert_eq!(inlet.constrained_nodes(&make_mesh(5)), vec![0]);
+        assert_eq!(inlet.constrained_on(&make_mesh(5)).unwrap(), vec![0]);
         assert!(inlet
-            .constrained_nodes(&NodeCloud::new::<1>(&[], 0.0))
-            .is_empty());
+            .constrained_on(&Arc::new(NodeCloud::new::<1>(&[], 0.0)))
+            .is_err());
     }
 
     #[test]
@@ -534,7 +543,7 @@ mod tests {
         let mut state = DVector::from_element(5, 0.8);
         state[0] = 0.0;
         inlet
-            .apply(&mut state, &make_ctx_with_feed(0.8), &make_mesh(5))
+            .apply_on(&mut state, &make_ctx_with_feed(0.8), &make_mesh(5))
             .unwrap();
         assert!((state[0] - 0.8).abs() < 1e-15);
     }
@@ -546,7 +555,7 @@ mod tests {
         let inlet = make_inlet(1e-3, 1e-2);
         let mut state = DVector::from_element(5, 2.0);
         inlet
-            .apply(&mut state, &make_ctx_with_feed(0.8), &make_mesh(5))
+            .apply_on(&mut state, &make_ctx_with_feed(0.8), &make_mesh(5))
             .unwrap();
         assert!((state[0] - (0.8 + 0.4 * 2.0) / 1.4).abs() < 1e-15);
         assert!(robin_residual(&inlet, &state, 0.25, 0.8).abs() < 1e-15);
@@ -561,8 +570,8 @@ mod tests {
         let mut b = a.clone();
         b[0] = 1e6;
         let ctx = make_ctx_with_feed(0.8);
-        inlet.apply(&mut a, &ctx, &make_mesh(5)).unwrap();
-        inlet.apply(&mut b, &ctx, &make_mesh(5)).unwrap();
+        inlet.apply_on(&mut a, &ctx, &make_mesh(5)).unwrap();
+        inlet.apply_on(&mut b, &ctx, &make_mesh(5)).unwrap();
         assert_eq!(a[0].to_bits(), b[0].to_bits());
         assert!(robin_residual(&inlet, &a, 0.25, 0.8).abs() < 1e-12);
     }
@@ -572,7 +581,7 @@ mod tests {
         let inlet = make_inlet(1e-7, 1e-3);
         let ctx = make_ctx_with_feed(1.0);
         let mut state = DVector::from_element(5, 2.0);
-        inlet.apply(&mut state, &ctx, &make_mesh(5)).unwrap();
+        inlet.apply_on(&mut state, &ctx, &make_mesh(5)).unwrap();
         for i in 1..5 {
             assert!((state[i] - 2.0).abs() < 1e-12, "node {i} was modified");
         }
@@ -583,7 +592,7 @@ mod tests {
         let inlet = make_inlet(1e-7, 1e-3);
         let ctx = ComputeContext::new(0.0, 0.01);
         let mut state = DVector::zeros(5);
-        let err = inlet.apply(&mut state, &ctx, &make_mesh(5)).unwrap_err();
+        let err = inlet.apply_on(&mut state, &ctx, &make_mesh(5)).unwrap_err();
         assert!(matches!(err, OxiflowError::MissingCalculator(_)));
     }
 
@@ -591,11 +600,11 @@ mod tests {
     fn inlet_apply_refuses_a_single_node_or_a_reversed_mesh() {
         let inlet = make_inlet(1e-7, 1e-3);
         let ctx = make_ctx_with_feed(1.0);
-        let single = NodeCloud::new(&[[0.0]], 0.0);
-        let reversed = NodeCloud::new(&[[1.0], [0.5], [0.0]], 0.5);
+        let single = Arc::new(NodeCloud::new(&[[0.0]], 0.0));
+        let reversed = Arc::new(NodeCloud::new(&[[1.0], [0.5], [0.0]], 0.5));
         for (mesh, n) in [(&single, 1), (&reversed, 3)] {
             let mut state = DVector::from_element(n, 2.0);
-            let err = inlet.apply(&mut state, &ctx, mesh).unwrap_err();
+            let err = inlet.apply_on(&mut state, &ctx, mesh).unwrap_err();
             assert!(
                 matches!(err, OxiflowError::PreconditionFailed { .. }),
                 "{err:?}"
@@ -610,7 +619,7 @@ mod tests {
         let mesh = make_mesh(5);
         let ctx = make_ctx_with_feed(1.0);
         let mut state = DVector::zeros(5);
-        let err = inlet.apply(&mut state, &ctx, &mesh).unwrap_err();
+        let err = inlet.apply_on(&mut state, &ctx, &mesh).unwrap_err();
         assert!(matches!(err, OxiflowError::PreconditionFailed { .. }));
     }
 
@@ -618,10 +627,10 @@ mod tests {
     fn inlet_apply_empty_mesh_returns_error() {
         let inlet = make_inlet(1e-7, 1e-3);
         // UniformGrid1D requires n >= 2: a node cloud without nodes covers this edge case.
-        let mesh = NodeCloud::new::<1>(&[], 0.0);
+        let mesh = Arc::new(NodeCloud::new::<1>(&[], 0.0));
         let ctx = make_ctx_with_feed(1.0);
         let mut state = DVector::zeros(0);
-        let err = inlet.apply(&mut state, &ctx, &mesh).unwrap_err();
+        let err = inlet.apply_on(&mut state, &ctx, &mesh).unwrap_err();
         assert!(matches!(err, OxiflowError::PreconditionFailed { .. }));
     }
 
@@ -633,7 +642,7 @@ mod tests {
         let ctx = ComputeContext::new(0.0, 0.01);
         let mut state = DVector::from_vec(vec![1.0, 2.0, 3.0, 4.0, 9.9]);
         DanckwertsOutlet::new()
-            .apply(&mut state, &ctx, &mesh)
+            .apply_on(&mut state, &ctx, &mesh)
             .unwrap();
         assert!((state[4] - state[3]).abs() < 1e-12);
         assert!((state[4] - 4.0).abs() < 1e-12);
@@ -646,7 +655,7 @@ mod tests {
         let values = vec![1.0, 2.0, 3.0, 4.0, 9.9];
         let mut state = DVector::from_vec(values.clone());
         DanckwertsOutlet::new()
-            .apply(&mut state, &ctx, &mesh)
+            .apply_on(&mut state, &ctx, &mesh)
             .unwrap();
         for i in 0..4 {
             assert!(
@@ -662,7 +671,7 @@ mod tests {
         let ctx = ComputeContext::new(0.0, 0.01);
         let mut state = DVector::from_vec(vec![3.0, 0.0]);
         DanckwertsOutlet::new()
-            .apply(&mut state, &ctx, &mesh)
+            .apply_on(&mut state, &ctx, &mesh)
             .unwrap();
         assert!((state[1] - 3.0).abs() < 1e-12);
     }
@@ -671,10 +680,10 @@ mod tests {
     fn outlet_declares_its_last_node() {
         // DD-070: the node `apply` sets is declared to the solver.
         let outlet = DanckwertsOutlet::new();
-        assert_eq!(outlet.constrained_nodes(&make_mesh(5)), vec![4]);
+        assert_eq!(outlet.constrained_on(&make_mesh(5)).unwrap(), vec![4]);
         assert!(outlet
-            .constrained_nodes(&NodeCloud::new::<1>(&[], 0.0))
-            .is_empty());
+            .constrained_on(&Arc::new(NodeCloud::new::<1>(&[], 0.0)))
+            .is_err());
     }
 
     // ── Boundary regions (DA-071) ────────────────────────────────────────────
@@ -686,15 +695,15 @@ mod tests {
         let mesh = make_mesh(5); // dx = 0.25
         let inlet = make_inlet(1e-3, 1e-2).on(face(FaceSide::Upper)); // kappa = 0.4
         let outlet = DanckwertsOutlet::new().on(face(FaceSide::Lower));
-        assert_eq!(inlet.constrained_nodes(&mesh), vec![4]);
-        assert_eq!(outlet.constrained_nodes(&mesh), vec![0]);
+        assert_eq!(inlet.constrained_on(&mesh).unwrap(), vec![4]);
+        assert_eq!(outlet.constrained_on(&mesh).unwrap(), vec![0]);
 
         let mut state = DVector::from_vec(vec![9.0, 1.0, 2.0, 3.0, 9.0]);
         inlet
-            .apply(&mut state, &make_ctx_with_feed(0.8), &mesh)
+            .apply_on(&mut state, &make_ctx_with_feed(0.8), &mesh)
             .unwrap();
         outlet
-            .apply(&mut state, &make_ctx_with_feed(0.8), &mesh)
+            .apply_on(&mut state, &make_ctx_with_feed(0.8), &mesh)
             .unwrap();
         assert!((state[4] - (0.8 + 0.4 * 3.0) / 1.4).abs() < 1e-15);
         assert_eq!(state[0], 1.0);
@@ -734,11 +743,11 @@ mod tests {
 
     #[test]
     fn outlet_apply_single_node_returns_error() {
-        let mesh = NodeCloud::new(&[[0.0]], 0.0);
+        let mesh = Arc::new(NodeCloud::new(&[[0.0]], 0.0));
         let ctx = ComputeContext::new(0.0, 0.01);
         let mut state = DVector::from_element(1, 1.0);
         let err = DanckwertsOutlet::new()
-            .apply(&mut state, &ctx, &mesh)
+            .apply_on(&mut state, &ctx, &mesh)
             .unwrap_err();
         assert!(matches!(err, OxiflowError::PreconditionFailed { .. }));
     }

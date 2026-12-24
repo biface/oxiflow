@@ -21,11 +21,10 @@
 //! *at the boundary as time advances* — a Dirac has nothing to evaluate
 //! past `t = 0`.
 
-use crate::boundary::{BoundaryCondition, BoundaryType};
+use crate::boundary::{BoundaryCondition, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
 use nalgebra::DVector;
 
@@ -186,9 +185,9 @@ impl BoundaryCondition for InjectionInlet {
 
     fn apply(
         &self,
-        _state: &mut DVector<f64>,
+        _values: &mut [f64],
         _ctx: &ComputeContext,
-        _mesh: &dyn Mesh,
+        _site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
         Ok(())
     }
@@ -230,7 +229,7 @@ impl BoundaryCondition for InjectionInlet {
 /// unstructured meshes exist, so it is left to that cycle ([#151](https://github.com/biface/oxiflow/issues/151)) rather than
 /// broken twice ([#187](https://github.com/biface/oxiflow/issues/187)). The location now has its mechanism: a
 /// [`BoundaryRegion`](crate::mesh::BoundaryRegion) resolved by
-/// [`Mesh::boundary_nodes`] ([DA-071](https://github.com/biface/oxiflow/issues/203)), as
+/// [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes) ([DA-071](https://github.com/biface/oxiflow/issues/203)), as
 /// the Danckwerts conditions do. Only the mass conversion, which needs the
 /// control volume of a node, still holds the signature back until [#151](https://github.com/biface/oxiflow/issues/151).
 pub fn dirac_initial_state(n_dof: usize, amount: f64) -> DVector<f64> {
@@ -246,6 +245,8 @@ pub fn dirac_initial_state(n_dof: usize, amount: f64) -> DVector<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boundary::site::OnMesh;
+    use std::sync::Arc;
 
     // ── Rectangle ────────────────────────────────────────────────────────────
 
@@ -421,7 +422,9 @@ mod tests {
             }
         }
 
-        inlet.apply(&mut state, &ctx, &DummyMesh).unwrap();
+        inlet
+            .apply_on(&mut state, &ctx, &Arc::new(DummyMesh))
+            .unwrap();
         assert_eq!(state, original);
     }
 

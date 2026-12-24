@@ -15,7 +15,7 @@
 //! ## Region
 //!
 //! The condition acts on a [`BoundaryRegion`] the mesh resolves with
-//! [`Mesh::boundary_nodes`] ([DA-071](https://github.com/biface/oxiflow/issues/203)): with the default implementation of
+//! [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes) ([DA-071](https://github.com/biface/oxiflow/issues/203)): with the default implementation of
 //! `Mesh`, either face of a 1D mesh, normal to axis 0. A mesh that does not
 //! define the region refuses it with `PreconditionFailed`. Only the nodes of
 //! the region are needed, not their interior neighbours: unlike the
@@ -47,13 +47,12 @@
 
 use std::sync::Arc;
 
-use crate::boundary::{BoundaryCondition, BoundaryType};
+use crate::boundary::{BoundaryCondition, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::{BoundaryRegion, Mesh};
+use crate::mesh::BoundaryRegion;
 use crate::model::traits::RequiresContext;
-use nalgebra::DVector;
 
 /// Prescribed value of a [`Dirichlet`] condition.
 ///
@@ -96,18 +95,18 @@ impl std::fmt::Debug for PrescribedValue {
 ///
 /// # Supported meshes
 ///
-/// Any mesh defining the region through [`Mesh::boundary_nodes`]. With the
+/// Any mesh defining the region through [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes). With the
 /// default implementation of `Mesh`: 1D meshes with at least one node.
 ///
 /// # Examples
 ///
 /// ```rust
-/// use oxiflow::boundary::{BoundaryCondition, BoundaryType, Dirichlet};
+/// use std::sync::Arc;
+/// use oxiflow::boundary::{BoundaryCondition, BoundarySite, BoundaryType, Dirichlet};
 /// use oxiflow::context::compute::ComputeContext;
 /// use oxiflow::mesh::{BoundaryRegion, FaceSide, UniformGrid1D};
-/// use nalgebra::DVector;
 ///
-/// let mesh = UniformGrid1D::new(5, 0.0, 1.0).unwrap();
+/// let mesh = Arc::new(UniformGrid1D::new(5, 0.0, 1.0)?);
 /// let lower = BoundaryRegion::Face { axis: 0, side: FaceSide::Lower };
 /// let upper = BoundaryRegion::Face { axis: 0, side: FaceSide::Upper };
 ///
@@ -116,12 +115,15 @@ impl std::fmt::Debug for PrescribedValue {
 /// let ramp = Dirichlet::of_t(upper, |t| 1.0 + 0.5 * t);
 /// assert_eq!(hot.boundary_type(), BoundaryType::Dirichlet);
 ///
-/// let mut state = DVector::zeros(5);
+/// // What the solver does with them.
 /// let ctx = ComputeContext::new(2.0, 1e-3);
-/// hot.apply(&mut state, &ctx, &mesh).unwrap();
-/// ramp.apply(&mut state, &ctx, &mesh).unwrap();
-/// assert_eq!(state.as_slice(), &[1.0, 0.0, 0.0, 0.0, 2.0]);
-/// assert_eq!(ramp.constrained_nodes(&mesh), vec![4]);
+/// let mut values = [0.0; 5];
+/// for condition in [&hot, &ramp] {
+///     let site = BoundarySite::of(condition, mesh.clone())?;
+///     condition.apply(&mut values, &ctx, &site)?;
+/// }
+/// assert_eq!(values, [1.0, 0.0, 0.0, 0.0, 2.0]);
+/// # Ok::<(), oxiflow::context::OxiflowError>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct Dirichlet {
@@ -182,13 +184,16 @@ impl BoundaryCondition for Dirichlet {
     ///   not 1D, or has no node).
     /// - [`OxiflowError::ExternalData`] if $g(t)$ is not finite, naming the
     ///   region and the time.
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
+    }
+
     fn apply(
         &self,
-        state: &mut DVector<f64>,
+        values: &mut [f64],
         ctx: &ComputeContext,
-        mesh: &dyn Mesh,
+        site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
-        let nodes = mesh.boundary_nodes(&self.region)?;
         let t = ctx.time();
         let value = self.value.at(t);
         if !value.is_finite() {
@@ -197,8 +202,8 @@ impl BoundaryCondition for Dirichlet {
                 self.region
             )));
         }
-        for i in nodes {
-            state[i] = value;
+        for &i in site.nodes() {
+            values[i] = value;
         }
         Ok(())
     }
@@ -206,8 +211,8 @@ impl BoundaryCondition for Dirichlet {
     /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
     /// region the mesh does not define gives no node here; `apply` reports
     /// the error.
-    fn constrained_nodes(&self, mesh: &dyn Mesh) -> Vec<usize> {
-        mesh.boundary_nodes(&self.region).unwrap_or_default()
+    fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
+        site.nodes().to_vec()
     }
 }
 
@@ -216,8 +221,10 @@ impl BoundaryCondition for Dirichlet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boundary::site::OnMesh;
     use crate::mesh::structured::UniformGrid1D;
     use crate::mesh::{FaceSide, NodeCloud};
+    use nalgebra::DVector;
 
     const LOWER: BoundaryRegion = BoundaryRegion::Face {
         axis: 0,
@@ -228,8 +235,8 @@ mod tests {
         side: FaceSide::Upper,
     };
 
-    fn grid() -> UniformGrid1D {
-        UniformGrid1D::new(5, 0.0, 1.0).unwrap()
+    fn grid() -> Arc<UniformGrid1D> {
+        Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap())
     }
 
     /// `u_i = i + 1`, so every node holds a distinct value.
@@ -248,11 +255,11 @@ mod tests {
         let mesh = grid();
         let mut state = ramp(5);
         Dirichlet::constant(LOWER, -1.0)
-            .apply(&mut state, &at(0.0), &mesh)
+            .apply_on(&mut state, &at(0.0), &mesh)
             .unwrap();
         assert_eq!(state.as_slice(), &[-1.0, 2.0, 3.0, 4.0, 5.0]);
         Dirichlet::constant(UPPER, 7.5)
-            .apply(&mut state, &at(0.0), &mesh)
+            .apply_on(&mut state, &at(0.0), &mesh)
             .unwrap();
         assert_eq!(state.as_slice(), &[-1.0, 2.0, 3.0, 4.0, 7.5]);
     }
@@ -264,7 +271,7 @@ mod tests {
         let bc = Dirichlet::of_t(UPPER, g);
         for t in [0.0, 0.3, 2.0] {
             let mut state = ramp(5);
-            bc.apply(&mut state, &at(t), &mesh).unwrap();
+            bc.apply_on(&mut state, &at(t), &mesh).unwrap();
             assert_eq!(state[4].to_bits(), g(t).to_bits(), "t = {t}");
             assert_eq!(&state.as_slice()[..4], &[1.0, 2.0, 3.0, 4.0]);
         }
@@ -272,11 +279,11 @@ mod tests {
 
     #[test]
     fn a_single_node_mesh_is_held_from_either_face() {
-        let mesh = NodeCloud::new(&[[0.5]], 1.0);
+        let mesh = Arc::new(NodeCloud::new(&[[0.5]], 1.0));
         for region in [LOWER, UPPER] {
             let mut state = DVector::from_element(1, 0.0);
             Dirichlet::constant(region, 3.0)
-                .apply(&mut state, &at(0.0), &mesh)
+                .apply_on(&mut state, &at(0.0), &mesh)
                 .unwrap();
             assert_eq!(state[0], 3.0, "{region:?}");
         }
@@ -293,10 +300,10 @@ mod tests {
 
     #[test]
     fn a_2d_mesh_is_refused_through_the_region() {
-        let mesh = NodeCloud::new(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], 1.0);
+        let mesh = Arc::new(NodeCloud::new(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], 1.0));
         let mut state = ramp(3);
         for region in [LOWER, UPPER] {
-            let result = Dirichlet::constant(region, 0.0).apply(&mut state, &at(0.0), &mesh);
+            let result = Dirichlet::constant(region, 0.0).apply_on(&mut state, &at(0.0), &mesh);
             assert_precondition_failed(result, &format!("{region:?}"));
         }
         assert_eq!(state.as_slice(), &[1.0, 2.0, 3.0]);
@@ -304,9 +311,9 @@ mod tests {
 
     #[test]
     fn an_empty_mesh_is_refused_through_the_region() {
-        let mesh = NodeCloud::new::<1>(&[], 0.0);
+        let mesh = Arc::new(NodeCloud::new::<1>(&[], 0.0));
         let mut state = DVector::zeros(0);
-        let result = Dirichlet::constant(LOWER, 0.0).apply(&mut state, &at(0.0), &mesh);
+        let result = Dirichlet::constant(LOWER, 0.0).apply_on(&mut state, &at(0.0), &mesh);
         assert_precondition_failed(result, "empty mesh");
     }
 
@@ -322,7 +329,7 @@ mod tests {
         ];
         for (what, bc) in cases {
             let mut state = ramp(5);
-            let result = bc.apply(&mut state, &at(2.0), &mesh);
+            let result = bc.apply_on(&mut state, &at(2.0), &mesh);
             let Err(OxiflowError::ExternalData(message)) = result else {
                 panic!("{what}: expected ExternalData, got {result:?}");
             };
@@ -338,25 +345,29 @@ mod tests {
     fn constrained_nodes_are_the_nodes_of_the_region() {
         let mesh = grid();
         assert_eq!(
-            Dirichlet::constant(LOWER, 0.0).constrained_nodes(&mesh),
+            Dirichlet::constant(LOWER, 0.0)
+                .constrained_on(&mesh)
+                .unwrap(),
             vec![0]
         );
         assert_eq!(
-            Dirichlet::constant(UPPER, 0.0).constrained_nodes(&mesh),
+            Dirichlet::constant(UPPER, 0.0)
+                .constrained_on(&mesh)
+                .unwrap(),
             vec![4]
         );
     }
 
     #[test]
     fn a_refused_region_declares_no_node() {
-        let plane = NodeCloud::new(&[[0.0, 0.0], [1.0, 0.0]], 1.0);
-        let empty = NodeCloud::new::<1>(&[], 0.0);
+        let plane = Arc::new(NodeCloud::new(&[[0.0, 0.0], [1.0, 0.0]], 1.0));
+        let empty = Arc::new(NodeCloud::new::<1>(&[], 0.0));
         assert!(Dirichlet::constant(LOWER, 0.0)
-            .constrained_nodes(&plane)
-            .is_empty());
+            .constrained_on(&plane)
+            .is_err());
         assert!(Dirichlet::constant(LOWER, 0.0)
-            .constrained_nodes(&empty)
-            .is_empty());
+            .constrained_on(&empty)
+            .is_err());
     }
 
     // ── Classification and requirements ───────────────────────────────────────
@@ -380,7 +391,7 @@ mod tests {
         let mesh = grid();
         let mut state = ramp(5);
         for bc in &bcs {
-            bc.apply(&mut state, &at(0.25), &mesh).unwrap();
+            bc.apply_on(&mut state, &at(0.25), &mesh).unwrap();
         }
         assert_eq!(state.as_slice(), &[1.0, 2.0, 3.0, 4.0, 0.25]);
     }
@@ -399,8 +410,8 @@ mod tests {
         assert_eq!(copy.region, UPPER);
         let mesh = grid();
         let mut state = ramp(5);
-        copy.apply(&mut state, &at(1.5), &mesh).unwrap();
-        bc.apply(&mut state, &at(1.5), &mesh).unwrap();
+        copy.apply_on(&mut state, &at(1.5), &mesh).unwrap();
+        bc.apply_on(&mut state, &at(1.5), &mesh).unwrap();
         assert_eq!(state[4], 3.0);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
