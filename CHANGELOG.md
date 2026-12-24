@@ -27,6 +27,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [#236](https://github.com/biface/oxiflow/issues/236)). It maps points and
   directions, gives its homogeneous matrix on demand, and
   `NodeCoordinates::transform` applies it to all the nodes of a mesh.
+- `FiniteElementMesh`, in `mesh`: a `Mesh` that lists its elements and their
+  nodes ([DA-049](https://github.com/biface/oxiflow/issues/150),
+  [#236](https://github.com/biface/oxiflow/issues/236)). `Simplex` is the
+  geometry of one element, a segment, a triangle or a tetrahedron: its
+  signed measure, negative for an inverted element, its map to barycentric
+  coordinates, which locates a point, and its homogeneous matrix on demand.
 - `PhysicalModel::fields` returns the definitions of the fields of a model
   ([DA-074](https://github.com/biface/oxiflow/issues/233),
   [#235](https://github.com/biface/oxiflow/issues/235)): name,

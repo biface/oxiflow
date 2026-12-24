@@ -16,9 +16,11 @@
 //! ├── mod.rs              — Mesh trait + public re-exports
 //! ├── affine.rs           — AffineTransformation: translation, rotation, scaling
 //! ├── coordinates.rs      — NodeCoordinates, the node storage of every mesh
+//! ├── simplex.rs          — Simplex: measure and barycentric coordinates of an element
 //! ├── structured/
 //! │   └── mod.rs          — UniformGrid1D (J1); nD generalisation at v0.11.5 (DD-051)
-//! └── unstructured/       — RESERVED v0.11.0 (J11) (UnstructuredMesh2D, TetrahedralMesh3D)
+//! └── unstructured/
+//!     └── mod.rs          — FiniteElementMesh trait; UnstructuredMesh2D, TetrahedralMesh3D to come (J11)
 //! ```
 //!
 //! ## Implementations
@@ -40,19 +42,20 @@
 
 pub mod affine;
 pub mod coordinates;
+pub mod simplex;
 pub mod spec;
 pub mod structured;
-
-// unstructured/ — RESERVED v0.11.0 (J11)
-// pub mod unstructured;
+pub mod unstructured;
 
 // ── Public re-exports ─────────────────────────────────────────────────────────
 
 pub use crate::discretization::Discretization;
 pub use affine::AffineTransformation;
 pub use coordinates::NodeCoordinates;
+pub use simplex::{BarycentricCoordinates, BarycentricMap, Simplex};
 pub use spec::MeshSpec;
 pub use structured::UniformGrid1D;
+pub use unstructured::FiniteElementMesh;
 
 use crate::context::error::OxiflowError;
 
