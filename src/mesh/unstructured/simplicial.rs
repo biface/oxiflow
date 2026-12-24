@@ -28,8 +28,6 @@
 //! normals are computed from the vertices of a facet on demand (INV-9,
 //! [DQ-078](https://github.com/biface/oxiflow/issues/252)).
 
-use std::borrow::Cow;
-
 use nalgebra::SVector;
 
 use crate::context::error::OxiflowError;
@@ -37,7 +35,7 @@ use crate::discretization::Discretization;
 use crate::mesh::coordinates::NodeCoordinates;
 use crate::mesh::simplex::Simplex;
 use crate::mesh::unstructured::FiniteElementMesh;
-use crate::mesh::{BoundaryNode, BoundaryRegion, Mesh};
+use crate::mesh::{is_new_name, BoundaryNode, BoundaryRegion, Mesh};
 
 /// A mesh of triangles in the plane.
 ///
@@ -101,6 +99,8 @@ pub struct SimplicialMesh<const D: usize, const V: usize> {
     facet_regions: Vec<u32>,
     /// Regions with at least one facet, by increasing number.
     regions: Vec<Region>,
+    /// Names given to the regions.
+    region_aliases: Vec<(BoundaryRegion, String)>,
     characteristic_length: f64,
 }
 
@@ -108,8 +108,6 @@ pub struct SimplicialMesh<const D: usize, const V: usize> {
 #[derive(Debug, Clone, PartialEq)]
 struct Region {
     number: u32,
-    /// Names given to the region, the first being the one displayed.
-    names: Vec<String>,
     /// Vertices of its facets, increasing.
     nodes: Vec<usize>,
 }
@@ -194,13 +192,14 @@ impl<const D: usize, const V: usize> SimplicialMesh<D, V> {
 
         let facets = boundary(&elements)?;
         let facet_regions = vec![0; facets.len()];
-        let regions = collect_regions(&facets, &facet_regions, &[]);
+        let regions = collect_regions(&facets, &facet_regions);
         Ok(Self {
             nodes,
             elements,
             facets,
             facet_regions,
             regions,
+            region_aliases: Vec::new(),
             characteristic_length,
         })
     }
@@ -244,7 +243,11 @@ impl<const D: usize, const V: usize> SimplicialMesh<D, V> {
                 _ => self.facet_regions[i] = number,
             }
         }
-        self.regions = collect_regions(&self.facets, &self.facet_regions, &self.regions);
+        self.regions = collect_regions(&self.facets, &self.facet_regions);
+        // A region left without a facet is no longer one.
+        let left = self.boundary_regions()?;
+        self.region_aliases
+            .retain(|(region, _)| left.contains(region));
         Ok(self)
     }
 
@@ -262,50 +265,11 @@ impl<const D: usize, const V: usize> SimplicialMesh<D, V> {
         number: u32,
         name: impl Into<String>,
     ) -> Result<Self, OxiflowError> {
-        let name = name.into();
-        if name.is_empty() {
-            return invalid(format!("empty name for region {number}"));
-        }
-        match self.find_name(&name) {
-            Some(other) if other == number => return Ok(self),
-            Some(other) => {
-                return invalid(format!(
-                    "'{name}' cannot name region {number}: it designates region {other}"
-                ))
-            }
-            None => {}
-        }
-        match self.regions.iter_mut().find(|r| r.number == number) {
-            Some(region) => region.names.push(name),
-            None => {
-                return invalid(format!(
-                    "'{name}' cannot name region {number}: it has no facet"
-                ))
-            }
+        let (region, name) = (BoundaryRegion::Group(number), name.into());
+        if is_new_name(&self, region, &name)? {
+            self.region_aliases.push((region, name));
         }
         Ok(self)
-    }
-
-    /// The regions of the boundary, by increasing number. Together, they
-    /// cover it.
-    pub fn boundary_regions(&self) -> impl Iterator<Item = BoundaryRegion> + '_ {
-        self.regions.iter().map(|r| BoundaryRegion::Group(r.number))
-    }
-
-    /// The region a name designates, given or automatic; `None` if there is
-    /// none.
-    pub fn region(&self, name: &str) -> Option<BoundaryRegion> {
-        self.find_name(name).map(BoundaryRegion::Group)
-    }
-
-    /// The name of a region of this mesh: the first one it was given,
-    /// `group_<number>` if none was.
-    pub fn region_name(&self, region: &BoundaryRegion) -> Option<Cow<'_, str>> {
-        let region = self.find_region(region)?;
-        Some(match region.names.first() {
-            Some(name) => Cow::Borrowed(name),
-            None => Cow::Owned(automatic_name(region.number)),
-        })
     }
 
     /// The facets of the boundary.
@@ -333,17 +297,10 @@ impl<const D: usize, const V: usize> SimplicialMesh<D, V> {
         }
     }
 
-    fn find_name(&self, name: &str) -> Option<u32> {
-        self.regions
-            .iter()
-            .find(|r| r.names.iter().any(|n| n == name) || automatic_name(r.number) == name)
-            .map(|r| r.number)
-    }
-
     fn find_region(&self, region: &BoundaryRegion) -> Option<&Region> {
         match region {
             BoundaryRegion::Group(number) => self.regions.iter().find(|r| r.number == *number),
-            BoundaryRegion::Face { .. } => None,
+            BoundaryRegion::Face { .. } | BoundaryRegion::Rest => None,
         }
     }
 }
@@ -391,6 +348,16 @@ impl<const D: usize, const V: usize> Mesh for SimplicialMesh<D, V> {
             })
     }
 
+    /// By increasing number.
+    fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {
+        let group = |region: &Region| BoundaryRegion::Group(region.number);
+        Ok(self.regions.iter().map(group).collect())
+    }
+
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        &self.region_aliases
+    }
+
     /// Always refused: a node of an unstructured mesh has no neighbour along
     /// the normal.
     fn boundary_neighbours(
@@ -419,10 +386,6 @@ impl<const D: usize, const V: usize> FiniteElementMesh for SimplicialMesh<D, V> 
 
 fn invalid<T>(message: String) -> Result<T, OxiflowError> {
     Err(OxiflowError::InvalidDomain(message))
-}
-
-fn automatic_name(number: u32) -> String {
-    format!("group_{number}")
 }
 
 fn vertex<const D: usize>(nodes: &NodeCoordinates, i: usize) -> SVector<f64, D> {
@@ -539,12 +502,8 @@ fn boundary<const D: usize, const V: usize>(
         .collect())
 }
 
-/// The regions that have a facet, with the names they have in `previous`.
-fn collect_regions<const D: usize>(
-    facets: &[[usize; D]],
-    facet_regions: &[u32],
-    previous: &[Region],
-) -> Vec<Region> {
+/// The regions that have a facet, by increasing number.
+fn collect_regions<const D: usize>(facets: &[[usize; D]], facet_regions: &[u32]) -> Vec<Region> {
     let mut nodes: Vec<(u32, usize)> = facets
         .iter()
         .zip(facet_regions)
@@ -554,14 +513,9 @@ fn collect_regions<const D: usize>(
     nodes.dedup();
     nodes
         .chunk_by(|a, b| a.0 == b.0)
-        .map(|region| {
-            let number = region[0].0;
-            let names = previous.iter().find(|r| r.number == number);
-            Region {
-                number,
-                names: names.map(|r| r.names.clone()).unwrap_or_default(),
-                nodes: region.iter().map(|&(_, node)| node).collect(),
-            }
+        .map(|region| Region {
+            number: region[0].0,
+            nodes: region.iter().map(|&(_, node)| node).collect(),
         })
         .collect()
 }
@@ -898,20 +852,20 @@ mod tests {
     #[test]
     fn a_new_mesh_has_one_region() {
         let mesh = triangles(2, |_, _| true);
-        let regions: Vec<_> = mesh.boundary_regions().collect();
+        let regions: Vec<_> = mesh.boundary_regions().unwrap();
         assert_eq!(regions, [BoundaryRegion::Group(0)]);
         // Every node but the one in the middle.
         assert_eq!(
             mesh.boundary_nodes(&regions[0]).unwrap(),
             [0, 1, 2, 3, 5, 6, 7, 8]
         );
-        assert_eq!(mesh.region_name(&regions[0]).unwrap(), "group_0");
+        assert_eq!(mesh.region_name(&regions[0]), "group_0");
     }
 
     #[test]
     fn a_corner_belongs_to_the_regions_of_its_facets() {
         let mesh = tagged();
-        let regions: Vec<_> = mesh.boundary_regions().collect();
+        let regions: Vec<_> = mesh.boundary_regions().unwrap();
         assert_eq!(regions, [0, 1, 7].map(BoundaryRegion::Group));
         let nodes = |k: usize| mesh.boundary_nodes(&regions[k]).unwrap();
         assert_eq!(nodes(0), [2, 5, 6, 7, 8]);
@@ -966,29 +920,33 @@ mod tests {
             .unwrap();
         let inlet = BoundaryRegion::Group(1);
         for name in ["inlet", "left", "group_1"] {
-            assert_eq!(mesh.region(name), Some(inlet));
+            assert_eq!(mesh.region(name).unwrap(), inlet);
         }
-        assert_eq!(mesh.region_name(&inlet).unwrap(), "inlet");
-        assert_eq!(
-            mesh.region_name(&BoundaryRegion::Group(7)).unwrap(),
-            "group_7"
-        );
+        assert_eq!(mesh.region_name(&inlet), "inlet");
+        assert_eq!(mesh.region_name(&BoundaryRegion::Group(7)), "group_7");
         for name in ["outlet", "group_2", "group_01", ""] {
-            assert_eq!(mesh.region(name), None);
+            assert!(mesh.region(name).is_err(), "{name}");
         }
-        assert_eq!(mesh.region_name(&BoundaryRegion::Group(2)), None);
 
         // The names stay when other facets are moved.
         let mesh = mesh.with_boundary_regions([([0, 1], 2)]).unwrap();
-        assert_eq!(mesh.region("inlet"), Some(inlet));
+        assert_eq!(mesh.region("inlet").unwrap(), inlet);
+        // Not when a region is left without a facet.
+        let moved: Vec<_> = mesh
+            .boundary_facets()
+            .filter(|f| f.region == inlet)
+            .map(|f| (f.nodes, 2))
+            .collect();
+        let mesh = mesh.with_boundary_regions(moved).unwrap();
+        assert!(mesh.region("inlet").is_err());
     }
 
     #[test]
     fn an_ambiguous_or_useless_name_is_refused() {
         for (number, name, reason) in [
-            (7, "inlet", "it designates region 1"),
-            (1, "group_7", "it designates region 7"),
-            (3, "outlet", "it has no facet"),
+            (7, "inlet", "it designates region group_1"),
+            (1, "group_7", "it designates region group_7"),
+            (3, "outlet", "this mesh does not have it"),
             (1, "", "empty name"),
         ] {
             let mesh = tagged().with_region_name(1, "inlet").unwrap();

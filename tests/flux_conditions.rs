@@ -240,7 +240,7 @@ fn a_closed_finite_volume_column_keeps_its_mass() {
     else {
         panic!("conditions that nothing applies must be refused");
     };
-    assert!(message.contains("Lower"), "{message}");
+    assert!(message.contains("x_min"), "{message}");
 }
 
 #[test]

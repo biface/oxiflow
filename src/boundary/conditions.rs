@@ -73,29 +73,41 @@ impl SitedCondition {
 pub struct DomainConditions(Vec<SitedCondition>);
 
 impl DomainConditions {
-    /// Resolves `conditions` on `mesh`.
+    /// Resolves `conditions` on `mesh`. A condition on
+    /// [`BoundaryRegion::Rest`] is placed on each region that no other
+    /// condition designates; on none if they designate them all.
     ///
     /// # Errors
     ///
     /// Those of [`Mesh::boundary_nodes`], for a condition on a region the
-    /// mesh does not have.
+    /// mesh does not have; `OxiflowError::InvalidDomain` for two conditions
+    /// on the rest of the boundary, and those of [`Mesh::boundary_regions`]
+    /// for one.
     pub fn new(
         conditions: &[Arc<dyn BoundaryCondition>],
         mesh: &Arc<dyn Mesh>,
     ) -> Result<Self, OxiflowError> {
-        conditions
-            .iter()
-            .map(|condition| {
+        let rest = rest_of_boundary(conditions, mesh.as_ref())?;
+        let mut sited = Vec::with_capacity(conditions.len());
+        let mut place = |condition: &Arc<dyn BoundaryCondition>, site: BoundarySite| {
+            sited.push(SitedCondition {
+                constrained: condition.constrained_nodes(&site),
+                condition: Arc::clone(condition),
+                site,
+                read: AtomicBool::new(false),
+            });
+        };
+        for condition in conditions {
+            if condition.region() == Some(BoundaryRegion::Rest) {
+                for &region in &rest {
+                    place(condition, BoundarySite::new(Arc::clone(mesh), region)?);
+                }
+            } else {
                 let site = BoundarySite::of(condition.as_ref(), Arc::clone(mesh))?;
-                Ok(SitedCondition {
-                    constrained: condition.constrained_nodes(&site),
-                    condition: Arc::clone(condition),
-                    site,
-                    read: AtomicBool::new(false),
-                })
-            })
-            .collect::<Result<_, _>>()
-            .map(Self)
+                place(condition, site);
+            }
+        }
+        Ok(Self(sited))
     }
 
     /// The conditions, in declaration order.
@@ -143,10 +155,13 @@ impl DomainConditions {
                     context: "Domain::boundary_conditions",
                     message: format!(
                         "no spatial operator of this run applies the condition {data:?} on \
-                         {:?}; use an operator that reads the conditions of the domain \
+                         {}; use an operator that reads the conditions of the domain \
                          (FDLaplacianCalculator, FDGradientCalculator, or a flux scheme with \
                          FluxBoundary::Conditions)",
-                        sited.site.region()
+                        sited
+                            .site
+                            .region()
+                            .map_or_else(String::new, |r| sited.site.mesh().region_name(r))
                     ),
                 });
             }
@@ -157,5 +172,98 @@ impl DomainConditions {
     /// Whether the domain has no boundary condition.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+/// The regions of the boundary of `mesh` that no condition designates, if a
+/// condition is about them.
+fn rest_of_boundary(
+    conditions: &[Arc<dyn BoundaryCondition>],
+    mesh: &dyn Mesh,
+) -> Result<Vec<BoundaryRegion>, OxiflowError> {
+    let designated: Vec<_> = conditions.iter().filter_map(|c| c.region()).collect();
+    match designated
+        .iter()
+        .filter(|&&region| region == BoundaryRegion::Rest)
+        .count()
+    {
+        0 => Ok(Vec::new()),
+        1 => {
+            let mut regions = mesh.boundary_regions()?;
+            regions.retain(|region| !designated.contains(region));
+            Ok(regions)
+        }
+        n => Err(OxiflowError::InvalidDomain(format!(
+            "{n} boundary conditions are placed on the rest of the boundary: only one can be"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::boundary::{Dirichlet, Neumann, Outflow};
+    use crate::mesh::{NodeCoordinates, UniformGrid1D, UnstructuredMesh2D};
+
+    /// A unit square of two triangles, with its left and bottom sides in
+    /// regions of their own.
+    fn square() -> Arc<dyn Mesh> {
+        let nodes = NodeCoordinates::new([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        let mesh = UnstructuredMesh2D::new(nodes, vec![[0, 1, 2], [0, 2, 3]])
+            .and_then(|m| m.with_boundary_regions([([0, 3], 1), ([0, 1], 2)]))
+            .unwrap();
+        Arc::new(mesh)
+    }
+
+    fn held(region: BoundaryRegion, value: f64) -> Arc<dyn BoundaryCondition> {
+        Arc::new(Dirichlet::constant(region, value))
+    }
+
+    fn regions(conditions: &DomainConditions) -> Vec<Option<&BoundaryRegion>> {
+        conditions.iter().map(|c| c.site().region()).collect()
+    }
+
+    #[test]
+    fn the_rest_is_what_the_other_conditions_leave_wherever_they_are_declared() {
+        let mesh = square();
+        let left = BoundaryRegion::Group(1);
+        let conditions = [held(BoundaryRegion::Rest, 0.0), held(left, 1.0)];
+        let conditions = DomainConditions::new(&conditions, &mesh).unwrap();
+        let expected = [0, 2, 1].map(BoundaryRegion::Group);
+        assert_eq!(regions(&conditions), expected.each_ref().map(Some));
+        let nodes: Vec<_> = conditions.iter().map(|c| c.constrained_nodes()).collect();
+        assert_eq!(nodes, [vec![1, 2, 3], vec![0, 1], vec![0, 3]]);
+        // An operator finds it on each region.
+        assert!(conditions.on(&BoundaryRegion::Group(2)).is_some());
+    }
+
+    #[test]
+    fn nothing_is_left_to_the_rest_when_every_region_is_designated() {
+        let grid: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
+        let at = |name| grid.region(name).unwrap();
+        let conditions = [
+            held(at("x_min"), 1.0),
+            Arc::new(Outflow::new(at("x_max"))) as _,
+            Arc::new(Neumann::constant(BoundaryRegion::Rest, 0.0)) as _,
+        ];
+        let conditions = DomainConditions::new(&conditions, &grid).unwrap();
+        assert_eq!(conditions.iter().count(), 2);
+    }
+
+    #[test]
+    fn a_second_condition_on_the_rest_is_refused() {
+        let conditions = [0.0, 1.0].map(|v| held(BoundaryRegion::Rest, v));
+        assert!(matches!(
+            DomainConditions::new(&conditions, &square()),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+    }
+
+    #[test]
+    fn a_site_cannot_be_the_rest() {
+        assert!(matches!(
+            BoundarySite::new(square(), BoundaryRegion::Rest),
+            Err(OxiflowError::PreconditionFailed { .. })
+        ));
     }
 }

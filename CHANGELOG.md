@@ -118,6 +118,16 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   explicit error: a Jacobian bandwidth, which has no meaning across fields,
   and `SimulationResult::write_vtk`, until the field-wise export
   ([#238](https://github.com/biface/oxiflow/issues/238)).
+- The regions of a boundary have names on every mesh
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)): an automatic one,
+  `x_min` and `x_max` on `UniformGrid1D`, `group_<number>` on an unstructured
+  mesh, and those given with `with_region_name`. `Mesh::region` finds a
+  region by its name and refuses an unknown one with the list of the names,
+  `Mesh::boundary_regions` lists the regions, `Mesh::region_name` labels one.
+- `BoundaryRegion::Rest` places a condition on every region that no other
+  condition of the domain designates
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
 
 ### Changed
 
@@ -126,6 +136,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#235](https://github.com/biface/oxiflow/issues/235)). The solvers and the
   orchestrator make the same checks on the state they start from, and build
   it once instead of twice.
+- `Scenario::validate` refuses a boundary condition on a region its mesh does
+  not have, and two conditions on the rest of the boundary
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
 - **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
   `spatial_dimension`
   ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of

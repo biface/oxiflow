@@ -41,6 +41,11 @@
 //! [`Mesh::boundary_neighbours`] pairs each with its first interior
 //! neighbour. Both methods have a default for 1D meshes whose nodes are
 //! ordered along the axis.
+//!
+//! Every region has a name ([DA-075](https://github.com/biface/oxiflow/issues/234)):
+//! an automatic one, such as `x_min` or `group_3`, and those the mesh was
+//! given. [`Mesh::region`] finds a region by its name, and
+//! [`Mesh::boundary_regions`] lists them all.
 
 pub mod affine;
 pub mod coordinates;
@@ -101,8 +106,39 @@ pub enum BoundaryRegion {
     /// Facets of an unstructured mesh, edges in 2D and faces in 3D, that
     /// carry the same number: a Gmsh physical group for instance
     /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
-    /// [`SimplicialMesh::region`] gives it from a name.
+    /// [`Mesh::region`] gives it from a name.
     Group(u32),
+    /// The regions of the boundary that no other condition of the domain
+    /// designates ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// Only a boundary condition can be placed there: which regions these
+    /// are depends on the other conditions, so
+    /// [`DomainConditions`](crate::boundary::DomainConditions) works it out
+    /// and places the condition on each of them. A mesh has no such region.
+    Rest,
+}
+
+/// The automatic name of the region: `x_min`, `x_max`, `y_min`… for the
+/// faces of a grid, `group_<number>` for a group of facets, `rest`.
+impl std::fmt::Display for BoundaryRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Face { axis, side } => {
+                match axis {
+                    0 => write!(f, "x")?,
+                    1 => write!(f, "y")?,
+                    2 => write!(f, "z")?,
+                    _ => write!(f, "axis{axis}")?,
+                }
+                match side {
+                    FaceSide::Lower => write!(f, "_min"),
+                    FaceSide::Upper => write!(f, "_max"),
+                }
+            }
+            Self::Group(number) => write!(f, "group_{number}"),
+            Self::Rest => write!(f, "rest"),
+        }
+    }
 }
 
 /// Which of the two faces normal to an axis ([DA-071](https://github.com/biface/oxiflow/issues/203)).
@@ -312,6 +348,116 @@ pub trait Mesh: Discretization {
         }
         Ok(vec![BoundaryNode::new(node, inner, distance)])
     }
+
+    /// The regions that make up the boundary, each once
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// The default implementation gives the two faces of a 1D mesh, as
+    /// [`boundary_nodes`](Self::boundary_nodes) does. A mesh that defines
+    /// other regions overrides both.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if the mesh does not say what its
+    /// boundary is made of (with the default: a mesh that is not 1D).
+    fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {
+        let dimension = self.spatial_dimension();
+        if dimension != 1 {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "Mesh::boundary_regions",
+                message: format!(
+                    "this mesh does not list the regions of its boundary: the default \
+                     implementation covers 1D meshes only, got spatial_dimension = {dimension}"
+                ),
+            });
+        }
+        Ok([FaceSide::Lower, FaceSide::Upper]
+            .map(|side| BoundaryRegion::Face { axis: 0, side })
+            .to_vec())
+    }
+
+    /// The names given to regions of this mesh, in addition to their
+    /// automatic ones; none by default. A region may have several.
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        &[]
+    }
+
+    /// The region a name designates, given or automatic: `x_min` and `x_max`
+    /// are the ends of a 1D grid, `group_<number>` a group of facets.
+    ///
+    /// ```rust
+    /// use oxiflow::boundary::Dirichlet;
+    /// use oxiflow::mesh::{Mesh, UniformGrid1D};
+    ///
+    /// let column = UniformGrid1D::new(5, 0.0, 1.0)?.with_region_name("x_min", "inlet")?;
+    /// let feed = Dirichlet::constant(column.region("inlet")?, 1.0);
+    /// assert_eq!(column.region("inlet")?, column.region("x_min")?);
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` for an unknown name, with the names
+    /// of this mesh; those of [`boundary_regions`](Self::boundary_regions).
+    fn region(&self, name: &str) -> Result<BoundaryRegion, OxiflowError> {
+        let given = self.region_aliases().iter().find(|(_, n)| n == name);
+        if let Some((region, _)) = given {
+            return Ok(*region);
+        }
+        let regions = self.boundary_regions()?;
+        regions
+            .iter()
+            .find(|region| region.to_string() == name)
+            .copied()
+            .ok_or_else(|| {
+                let names: Vec<_> = regions.iter().map(|r| self.region_name(r)).collect();
+                OxiflowError::PreconditionFailed {
+                    context: "Mesh::region",
+                    message: format!(
+                        "no region of the boundary is named '{name}'; there are: {}",
+                        names.join(", ")
+                    ),
+                }
+            })
+    }
+
+    /// The name of a region, for a message or a label: the first one it was
+    /// given, its automatic name otherwise.
+    fn region_name(&self, region: &BoundaryRegion) -> String {
+        self.region_aliases()
+            .iter()
+            .find(|(named, _)| named == region)
+            .map_or_else(|| region.to_string(), |(_, name)| name.clone())
+    }
+}
+
+/// Checks that `name` can be given to `region` of `mesh`. `false` if it
+/// designates it already.
+///
+/// # Errors
+///
+/// `OxiflowError::InvalidDomain` for an empty name, a region the mesh does
+/// not have, or a name that designates another region.
+pub(crate) fn is_new_name(
+    mesh: &dyn Mesh,
+    region: BoundaryRegion,
+    name: &str,
+) -> Result<bool, OxiflowError> {
+    let invalid = |message: String| Err(OxiflowError::InvalidDomain(message));
+    if name.is_empty() {
+        return invalid(format!("empty name for region {region}"));
+    }
+    if !mesh.boundary_regions()?.contains(&region) {
+        return invalid(format!(
+            "'{name}' cannot name region {region}: this mesh does not have it"
+        ));
+    }
+    match mesh.region(name) {
+        Ok(other) if other != region => invalid(format!(
+            "'{name}' cannot name region {region}: it designates region {other}"
+        )),
+        known => Ok(known.is_err()),
+    }
 }
 
 // ── Shared meshes ─────────────────────────────────────────────────────────────
@@ -355,6 +501,22 @@ impl<M: Mesh + ?Sized> Mesh for std::sync::Arc<M> {
         region: &BoundaryRegion,
     ) -> Result<Vec<BoundaryNode>, OxiflowError> {
         (**self).boundary_neighbours(region)
+    }
+
+    fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {
+        (**self).boundary_regions()
+    }
+
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        (**self).region_aliases()
+    }
+
+    fn region(&self, name: &str) -> Result<BoundaryRegion, OxiflowError> {
+        (**self).region(name)
+    }
+
+    fn region_name(&self, region: &BoundaryRegion) -> String {
+        (**self).region_name(region)
     }
 }
 

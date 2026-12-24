@@ -11,7 +11,7 @@
 //! - Generalisation of `UniformGrid1D` to nD ([DD-051](https://github.com/biface/oxiflow/issues/152)).
 
 use crate::context::error::OxiflowError;
-use crate::mesh::{Discretization, Mesh, NodeCoordinates};
+use crate::mesh::{is_new_name, BoundaryRegion, Discretization, Mesh, NodeCoordinates};
 
 /// 1D uniform grid — first concrete implementation of [`Mesh`] (INV-1, J1).
 ///
@@ -52,6 +52,8 @@ pub struct UniformGrid1D {
     dx: f64,
     /// Pre-computed node coordinates.
     nodes: NodeCoordinates,
+    /// Names given to its ends.
+    region_aliases: Vec<(BoundaryRegion, String)>,
 }
 
 impl UniformGrid1D {
@@ -105,7 +107,33 @@ impl UniformGrid1D {
         let dx = (x_end - x_start) / (n_points - 1) as f64;
         let nodes = NodeCoordinates::new((0..n_points).map(|i| [x_start + i as f64 * dx]));
 
-        Ok(Self { dx, nodes })
+        Ok(Self {
+            dx,
+            nodes,
+            region_aliases: Vec::new(),
+        })
+    }
+
+    /// Gives the name `alias` to the end designated by `name`, its automatic
+    /// name `x_min` or `x_max`, or one it was given.
+    ///
+    /// [`Mesh::region`] then finds it by either.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if `name` designates no region;
+    /// `OxiflowError::InvalidDomain` if `alias` is empty or designates the
+    /// other end.
+    pub fn with_region_name(
+        mut self,
+        name: &str,
+        alias: impl Into<String>,
+    ) -> Result<Self, OxiflowError> {
+        let (region, alias) = (self.region(name)?, alias.into());
+        if is_new_name(&self, region, &alias)? {
+            self.region_aliases.push((region, alias));
+        }
+        Ok(self)
     }
 }
 
@@ -136,6 +164,10 @@ impl Mesh for UniformGrid1D {
     /// Used by integrators for CFL and Péclet estimates.
     fn characteristic_length(&self) -> f64 {
         self.dx
+    }
+
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        &self.region_aliases
     }
 }
 
@@ -304,6 +336,48 @@ mod tests {
         let large = UniformGrid1D::new(5, 0.0, 4.0).unwrap();
         let ratio = large.characteristic_length() / unit.characteristic_length();
         assert!((ratio - 4.0).abs() < 1e-12);
+    }
+
+    // ── Regions ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_ends_are_found_by_automatic_and_given_names() {
+        let grid = UniformGrid1D::new(5, 0.0, 1.0)
+            .and_then(|g| g.with_region_name("x_min", "inlet"))
+            .and_then(|g| g.with_region_name("inlet", "feed"))
+            .and_then(|g| g.with_region_name("x_min", "feed"))
+            .unwrap();
+        let [lower, upper] = grid.boundary_regions().unwrap()[..] else {
+            panic!("a 1D grid has two ends");
+        };
+        for name in ["x_min", "inlet", "feed"] {
+            assert_eq!(grid.region(name).unwrap(), lower, "{name}");
+        }
+        assert_eq!(grid.region("x_max").unwrap(), upper);
+        assert_eq!(grid.region_aliases().len(), 2);
+        assert_eq!(grid.region_name(&lower), "inlet");
+        assert_eq!(grid.region_name(&upper), "x_max");
+        assert_eq!(grid.boundary_nodes(&upper).unwrap(), [4]);
+        // A shared grid keeps its names.
+        let shared: std::sync::Arc<dyn Mesh> = std::sync::Arc::new(grid);
+        assert_eq!(Mesh::region_name(&shared, &lower), "inlet");
+        assert_eq!(Mesh::region(&shared, "feed").unwrap(), lower);
+        assert_eq!(Mesh::region_aliases(&shared).len(), 2);
+    }
+
+    #[test]
+    fn an_unknown_or_ambiguous_name_is_refused() {
+        let grid = || UniformGrid1D::new(5, 0.0, 1.0).unwrap();
+        let message = |error: OxiflowError| error.to_string();
+        let unknown = grid().with_region_name("x_min", "inlet").unwrap();
+        let unknown = message(unknown.region("y_min").unwrap_err());
+        assert!(unknown.contains("'y_min'") && unknown.contains("inlet, x_max"));
+        for (name, alias) in [("x_min", ""), ("x_min", "x_max"), ("y_min", "wall")] {
+            assert!(grid().with_region_name(name, alias).is_err(), "{alias}");
+        }
+        let grid = grid().with_region_name("x_min", "wall").unwrap();
+        let error = message(grid.with_region_name("x_max", "wall").unwrap_err());
+        assert!(error.contains("designates region x_min"), "{error}");
     }
 
     // ── Mesh trait via dyn ────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::boundary::{BoundaryCondition, BoundaryConditionSpec};
+use crate::boundary::{BoundaryCondition, BoundaryConditionSpec, DomainConditions};
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
@@ -677,6 +677,10 @@ impl Scenario {
     ///   other `ContextValue` variants are not sized by the mesh and are left
     ///   unchecked.
     ///
+    /// The boundary conditions of each domain must designate regions its mesh
+    /// has, and only one of them the rest of the boundary
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
     /// Context requirements are not checked here: a requirement that no
     /// calculator provides is reported when the calculator chain is built
     /// ([`build_calculator_chain`](crate::solver::chain::build_calculator_chain)).
@@ -692,13 +696,14 @@ impl Scenario {
     ///
     /// `OxiflowError::InvalidDomain` if the scenario has no domain, if two
     /// domains share an identifier, if an interface names a domain the
-    /// scenario does not hold, if a domain's mesh is empty; and the errors of
-    /// `initial_state`.
+    /// scenario does not hold, if a domain's mesh is empty; the errors of
+    /// [`DomainConditions::new`]; and those of `initial_state`.
     pub fn validate(&self) -> Result<(), OxiflowError> {
         self.check_structure()?;
-        self.domains
-            .iter()
-            .try_for_each(|domain| initial_state(domain, self.t_start).map(drop))
+        self.domains.iter().try_for_each(|domain| {
+            DomainConditions::new(&domain.boundary_conditions, &domain.mesh)?;
+            initial_state(domain, self.t_start).map(drop)
+        })
     }
 
     /// The part of [`validate`](Self::validate) that does not need the

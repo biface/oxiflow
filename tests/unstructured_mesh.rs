@@ -14,7 +14,7 @@ use oxiflow::context::{
     ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity,
 };
 use oxiflow::mesh::{
-    BoundaryRegion, FiniteElementMesh, NodeCoordinates, TetrahedralMesh3D, UnstructuredMesh2D,
+    BoundaryRegion, FiniteElementMesh, Mesh, NodeCoordinates, TetrahedralMesh3D, UnstructuredMesh2D,
 };
 use oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, PointwiseField, RequiresContext};
 use oxiflow::solver::methods::RK4Solver;
@@ -101,10 +101,28 @@ fn conditions_hold_the_vertices_of_their_regions() {
 }
 
 #[test]
+fn a_condition_on_the_rest_holds_the_other_sides() {
+    let mesh = Arc::new(square());
+    let left = Dirichlet::constant(mesh.region("left").unwrap(), 5.0);
+    let rest = Dirichlet::constant(BoundaryRegion::Rest, 0.5);
+    let domain = Domain::new("plate", Box::new(Relaxation), Box::new(mesh))
+        .with_boundary_conditions(vec![Box::new(rest), Box::new(left)]);
+    let state = run(domain).unwrap();
+    let u = state.as_scalar_field().unwrap();
+    assert_eq!((u[0], u[1], u[2], u[3]), (5.0, 0.5, 0.5, 5.0));
+}
+
+#[test]
 fn a_region_the_mesh_does_not_have_stops_the_run() {
     let condition = Dirichlet::constant(BoundaryRegion::Group(9), 1.0);
     let domain = Domain::new("plate", Box::new(Relaxation), Box::new(square()))
         .with_boundary_conditions(vec![Box::new(condition)]);
+    let scenario = Scenario::multi(vec![domain]).unwrap();
+    assert!(scenario.validate().is_err());
+    let domain =
+        Domain::new("plate", Box::new(Relaxation), Box::new(square())).with_boundary_conditions(
+            vec![Box::new(Dirichlet::constant(BoundaryRegion::Group(9), 1.0))],
+        );
     assert!(matches!(
         run(domain),
         Err(OxiflowError::PreconditionFailed { .. })

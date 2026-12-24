@@ -133,7 +133,7 @@ fn an_end_without_a_condition_is_refused_and_named() {
         let Err(OxiflowError::PreconditionFailed { message, .. }) = result else {
             panic!("{name}: accepted");
         };
-        assert!(message.contains("Upper"), "{name}: {message}");
+        assert!(message.contains("x_max"), "{name}: {message}");
     }
 }
 

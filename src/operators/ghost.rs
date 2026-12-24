@@ -117,7 +117,8 @@ impl FluxBoundary {
                     let region = BoundaryRegion::Face { axis: 0, side };
                     let sited = conditions.on(&region).ok_or_else(|| {
                         refuse(format!(
-                            "the domain has no boundary condition on {region:?}"
+                            "the domain has no boundary condition on {}",
+                            grid.region_name(&region)
                         ))
                     })?;
                     Ok((sited.condition(), !sited.constrained_nodes().is_empty()))

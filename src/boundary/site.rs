@@ -43,8 +43,18 @@ impl BoundarySite {
     /// # Errors
     ///
     /// Those of [`Mesh::boundary_nodes`], for a region the mesh does not
-    /// have.
+    /// have; `OxiflowError::PreconditionFailed` for
+    /// [`BoundaryRegion::Rest`], which depends on the other conditions of the
+    /// domain and is worked out by
+    /// [`DomainConditions`](crate::boundary::DomainConditions).
     pub fn new(mesh: Arc<dyn Mesh>, region: BoundaryRegion) -> Result<Self, OxiflowError> {
+        if region == BoundaryRegion::Rest {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "BoundarySite",
+                message: "the rest of the boundary depends on the other conditions of the domain"
+                    .to_string(),
+            });
+        }
         let nodes = mesh.boundary_nodes(&region)?;
         Ok(Self {
             mesh,
