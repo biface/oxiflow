@@ -9,7 +9,7 @@
 //!
 //! | Enum | Axis | Purpose |
 //! |---|---|---|
-//! | [`BoundaryType`] | Mathematical | Nature of the constraint (Dirichlet, Neumann, Robin, Periodic) |
+//! | [`BoundaryType`] | Mathematical | Nature of the constraint (Dirichlet, Neumann, Robin, Periodic, Outflow) |
 //! | [`BoundaryLocation`] | Geometric | Position in the domain (Inlet, Wall, Interface, …) |
 //!
 //! `boundary_type()` is required on the trait. `location()` is optional
@@ -23,6 +23,7 @@
 //! | [`Dirichlet`] | `Dirichlet` | `None` |
 //! | [`Neumann`] | `Neumann` | `None` |
 //! | [`Robin`] | `Robin` | `None` |
+//! | [`Outflow`] | `Outflow` | `None` |
 //! | [`DanckwertsInlet`] | `Robin` | `Some(Inlet)` |
 //! | [`DanckwertsOutlet`] | `Neumann` | `Some(Outlet)` |
 //! | [`InjectionInlet`] | `Dirichlet` | `None` |
@@ -116,6 +117,9 @@ pub use conditions::{DomainConditions, SitedCondition};
 mod data;
 pub use data::BoundaryData;
 
+pub mod outflow;
+pub use outflow::Outflow;
+
 mod value;
 
 mod site;
@@ -166,6 +170,8 @@ pub enum BoundaryType {
     Robin,
     /// Periodic link: $u(x_0) = u(x_L)$ with matching normal flux.
     Periodic,
+    /// Neither value nor flux: the stencil is closed from the inside.
+    Outflow,
 }
 
 // ── BoundaryLocation ──────────────────────────────────────────────────────────

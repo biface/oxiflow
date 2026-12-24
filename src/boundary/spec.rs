@@ -21,6 +21,7 @@ use super::danckwerts::{DanckwertsInlet, DanckwertsOutlet};
 use super::dirichlet::Dirichlet;
 use super::flux::{Neumann, Robin};
 use super::injection::{InjectionInlet, TemporalInjection};
+use super::outflow::Outflow;
 use super::value::PrescribedValue;
 use super::BoundaryCondition;
 use crate::context::calculators::tabulated::{Interpolation, TabulatedSeries};
@@ -97,6 +98,11 @@ pub enum BoundaryConditionSpec {
         /// Right-hand side.
         gamma: TimeFunctionSpec,
     },
+    /// An [`Outflow`] condition on `region`.
+    Outflow {
+        /// Boundary region the condition acts on.
+        region: BoundaryRegion,
+    },
     /// A [`DanckwertsInlet`], given by its own fields; `region` defaults to
     /// the lower face of axis 0.
     DanckwertsInlet(DanckwertsInlet),
@@ -131,6 +137,7 @@ impl BoundaryConditionSpec {
                 beta,
                 gamma,
             } => Box::new(Robin::prescribed(region, alpha, beta, gamma.into_value()?)),
+            Self::Outflow { region } => Box::new(Outflow::new(region)),
             Self::DanckwertsInlet(inlet) => Box::new(inlet),
             Self::DanckwertsOutlet(outlet) => Box::new(outlet),
             Self::InjectionInlet { profile } => Box::new(InjectionInlet::new(profile)),
@@ -211,6 +218,7 @@ mod tests {
                 beta: 2.0,
                 gamma: TimeFunctionSpec::Constant(3.0),
             },
+            BoundaryConditionSpec::Outflow { region: LOWER },
             BoundaryConditionSpec::DanckwertsInlet(DanckwertsInlet::new(
                 1e-3,
                 0.1,

@@ -1,7 +1,9 @@
 //! Values outside the domain, for the schemes that close their stencil with
 //! ghost cells.
 
-use crate::boundary::BoundaryCondition;
+use std::ops::Range;
+
+use crate::boundary::{BoundaryCondition, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::mesh::{BoundaryNode, BoundaryRegion, Discretization, FaceSide, Mesh, UniformGrid1D};
@@ -17,6 +19,9 @@ pub(crate) struct GhostEdge<'a> {
     /// Whether the condition holds the end node, which is then on the
     /// boundary.
     held: bool,
+    /// Whether the condition is an outflow: no computed cell reads a ghost
+    /// value there, see [`GhostEdges::computed_cells`].
+    outflow: bool,
 }
 
 /// The two ends of a 1D grid.
@@ -37,6 +42,7 @@ impl<'a> GhostEdges<'a> {
         let edge = |(condition, held), node, inner| GhostEdge {
             condition,
             held,
+            outflow: condition.boundary_type() == BoundaryType::Outflow,
             x: grid.coordinates(node),
             node: BoundaryNode::new(node, inner, grid.characteristic_length()),
         };
@@ -45,6 +51,41 @@ impl<'a> GhostEdges<'a> {
             upper: edge(upper, last, last - 1),
         }
     }
+
+    /// The cells, out of `n`, whose divergence is computed: all of them,
+    /// except those whose stencil reaches outside at an end where the field
+    /// flows out, `margins` at each end.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` if no cell remains.
+    pub(crate) fn computed_cells(
+        &self,
+        n: usize,
+        margins: (usize, usize),
+        context: &'static str,
+    ) -> Result<Range<usize>, OxiflowError> {
+        let left_out = |edge: &GhostEdge<'_>, margin| if edge.outflow { margin } else { 0 };
+        let (first, after) = (
+            left_out(&self.lower, margins.0),
+            left_out(&self.upper, margins.1),
+        );
+        if n <= first + after {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "{context} with an outflow condition requires at least {} cells, got {n}",
+                first + after + 1
+            )));
+        }
+        Ok(first..n - after)
+    }
+}
+
+/// Gives the cells outside `computed` the divergence of the nearest computed
+/// one, as [`FluxBoundary::Truncation`] does.
+pub(crate) fn close_outflows(divergence: &mut [f64], computed: &Range<usize>) {
+    let (first, last) = (divergence[computed.start], divergence[computed.end - 1]);
+    divergence[..computed.start].fill(first);
+    divergence[computed.end..].fill(last);
 }
 
 impl FluxBoundary {
@@ -128,6 +169,10 @@ impl GhostEdge<'_> {
                 self.condition.boundary_type()
             ),
         };
+        if self.outflow {
+            // Read by none of the `computed_cells`.
+            return Ok(0.0);
+        }
         let offset = depth - 1 + usize::from(self.held);
         let inner = if self.node.node == 0 {
             u.get(offset)
@@ -153,7 +198,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::boundary::{BoundaryData, BoundarySite, BoundaryType};
+    use crate::boundary::{BoundaryData, BoundarySite};
     use crate::context::value::ContextValue;
     use crate::context::variable::ContextVariable;
     use crate::model::traits::RequiresContext;

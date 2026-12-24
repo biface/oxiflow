@@ -69,6 +69,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the end node, at second order and without gain or loss of the
   transported quantity; `FDGradientCalculator` uses the imposed derivative;
   the flux schemes read them through `FluxBoundary::Conditions`.
+- `Outflow` condition, for a region the field only leaves: the spatial
+  operator closes its stencil from the inside, as at an end without any
+  condition ([#239](https://github.com/biface/oxiflow/issues/239)). A flux
+  scheme with `FluxBoundary::Conditions` can so combine an outflow at one end
+  with another condition at the other, which `FluxBoundary::Truncation` did
+  not allow. New variants `BoundaryType::Outflow`, `BoundaryData::Outflow` and
+  `BoundaryConditionSpec::Outflow`.
 - A boundary condition that states data, holds no node and is read by no
   operator of the run is refused at the first evaluation, instead of having
   no effect.

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use nalgebra::DVector;
-use oxiflow::boundary::{BoundaryCondition, Dirichlet, InjectionInlet, TemporalInjection};
+use oxiflow::boundary::{BoundaryCondition, Dirichlet, InjectionInlet, Outflow, TemporalInjection};
 use oxiflow::context::{ContextValue, OxiflowError};
 use oxiflow::mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D};
 use oxiflow::model::{DiscretizedModel, PhysicalModel, PrescribedInitialState};
@@ -134,5 +134,43 @@ fn an_end_without_a_condition_is_refused_and_named() {
             panic!("{name}: accepted");
         };
         assert!(message.contains("Upper"), "{name}: {message}");
+    }
+}
+
+#[test]
+fn outflows_at_both_ends_are_a_truncated_stencil() {
+    let bump = |x: f64| (-40.0 * (x - 0.5) * (x - 0.5)).exp();
+    for v in [0.8, -0.8] {
+        let pairs = models(v, &FluxBoundary::Truncation, bump)
+            .into_iter()
+            .zip(models(v, &FluxBoundary::Conditions, bump));
+        for ((name, truncated), (_, declared)) in pairs {
+            let conditions: Vec<Box<dyn BoundaryCondition>> =
+                vec![Box::new(Outflow::new(LOWER)), Box::new(Outflow::new(UPPER))];
+            assert_eq!(
+                run(truncated, vec![]).unwrap(),
+                run(declared, conditions).unwrap(),
+                "{name}, v = {v}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_outflow_lets_a_linear_profile_out_past_a_held_inlet() {
+    for (v, inlet, outlet) in [(0.8, LOWER, UPPER), (-0.8, UPPER, LOWER)] {
+        let end = if v > 0.0 { 1.0 } else { 3.0 };
+        for (name, model) in models(v, &FluxBoundary::Conditions, |x| 1.0 + 2.0 * x) {
+            let conditions: Vec<Box<dyn BoundaryCondition>> = vec![
+                Box::new(Dirichlet::of_t(inlet, move |t| end - 2.0 * v * t)),
+                Box::new(Outflow::new(outlet)),
+            ];
+            let states = run(model, conditions).unwrap();
+            let last = states.last().unwrap().as_scalar_field().unwrap();
+            for (i, u) in last.iter().enumerate() {
+                let exact = 1.0 + 2.0 * (0.1 * i as f64 - v * 0.2);
+                assert!((u - exact).abs() < 1e-12, "{name}, v = {v}, node {i}: {u}");
+            }
+        }
     }
 }

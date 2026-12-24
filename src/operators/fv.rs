@@ -52,8 +52,7 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
-use crate::operators::GhostEdges;
-use crate::operators::{FluxBoundary, FluxDivergenceOperator};
+use crate::operators::{close_outflows, FluxBoundary, FluxDivergenceOperator, GhostEdges};
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -238,6 +237,7 @@ fn ghost_cell_divergence(
         )));
     }
 
+    let computed = edges.computed_cells(n, (1, 1), context)?;
     let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
     let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
@@ -258,8 +258,13 @@ fn ghost_cell_divergence(
             div[i] = interior_stencil(i);
         }
     }
-    div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
-    div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
+    if computed.contains(&0) {
+        div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
+    }
+    if computed.contains(&(n - 1)) {
+        div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
+    }
+    close_outflows(div.as_mut_slice(), &computed);
     Ok(div)
 }
 
@@ -281,6 +286,7 @@ fn ghost_cell_divergence(
         )));
     }
 
+    let computed = edges.computed_cells(n, (1, 1), context)?;
     let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
     let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
@@ -290,8 +296,13 @@ fn ghost_cell_divergence(
         let flux_left = face_flux(u[i - 1], u[i]);
         div[i] = (flux_right - flux_left) / dx;
     }
-    div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
-    div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
+    if computed.contains(&0) {
+        div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
+    }
+    if computed.contains(&(n - 1)) {
+        div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
+    }
+    close_outflows(div.as_mut_slice(), &computed);
     Ok(div)
 }
 

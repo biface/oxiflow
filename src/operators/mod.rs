@@ -51,7 +51,7 @@ pub mod weno;
 
 pub use spec::{FluxBoundarySpec, FluxSchemeSpec};
 
-pub(crate) use ghost::GhostEdges;
+pub(crate) use ghost::{close_outflows, GhostEdges};
 
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
@@ -258,7 +258,9 @@ pub enum FluxBoundary {
     /// condition that holds the end node, as
     /// [`Dirichlet`](crate::boundary::Dirichlet), places the boundary on that
     /// node, and the ghost cells mirror the interior through it. The boundary
-    /// is the outer face of the end cell otherwise.
+    /// is the outer face of the end cell otherwise. An
+    /// [`Outflow`](crate::boundary::Outflow) condition closes its end as
+    /// `Truncation` does.
     Conditions,
 }
 
@@ -522,6 +524,7 @@ pub(crate) fn ghost_cell_wide_divergence(
     let (context, ctx) = diag;
     let n = u.len();
     let margin_left = margins.0;
+    let computed = edges.computed_cells(n, margins, context)?;
     let extended = ghost_padded_field(u, margins, edges, context, ctx)?;
     let extended = DVector::from_vec(extended);
     let m = extended.len();
@@ -533,15 +536,19 @@ pub(crate) fn ghost_cell_wide_divergence(
         (flux_right - flux_left) / dx
     };
 
-    if n >= parallel_threshold {
-        let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-        return Ok(DVector::from_vec(values));
-    }
-
     let mut div = DVector::zeros(n);
-    for i in 0..n {
-        div[i] = stencil(i);
+    let slots = &mut div.as_mut_slice()[computed.clone()];
+    if n >= parallel_threshold {
+        slots
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(offset, slot)| *slot = stencil(computed.start + offset));
+    } else {
+        for (offset, slot) in slots.iter_mut().enumerate() {
+            *slot = stencil(computed.start + offset);
+        }
     }
+    close_outflows(div.as_mut_slice(), &computed);
     Ok(div)
 }
 
@@ -559,17 +566,19 @@ pub(crate) fn ghost_cell_wide_divergence(
     let (context, ctx) = diag;
     let n = u.len();
     let margin_left = margins.0;
+    let computed = edges.computed_cells(n, margins, context)?;
     let extended = ghost_padded_field(u, margins, edges, context, ctx)?;
     let extended = DVector::from_vec(extended);
     let m = extended.len();
 
     let mut div = DVector::zeros(n);
-    for i in 0..n {
+    for i in computed.clone() {
         let k = i + margin_left;
         let flux_right = face_flux(&extended, m, k);
         let flux_left = face_flux(&extended, m, k - 1);
         div[i] = (flux_right - flux_left) / dx;
     }
+    close_outflows(div.as_mut_slice(), &computed);
     Ok(div)
 }
 

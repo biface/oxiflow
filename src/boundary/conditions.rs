@@ -126,7 +126,8 @@ impl DomainConditions {
     /// operator read what it states.
     ///
     /// A condition that states no data acts by itself, through
-    /// [`BoundaryCondition::apply`].
+    /// [`BoundaryCondition::apply`]; an outflow asks for the closure every
+    /// operator already uses at an end without a condition.
     ///
     /// # Errors
     ///
@@ -136,7 +137,8 @@ impl DomainConditions {
             if !sited.constrained.is_empty() || sited.read.load(Ordering::Relaxed) {
                 continue;
             }
-            if let Some(data) = sited.data(ctx)? {
+            let data = sited.data(ctx)?.filter(|d| *d != BoundaryData::Outflow);
+            if let Some(data) = data {
                 return Err(OxiflowError::PreconditionFailed {
                     context: "Domain::boundary_conditions",
                     message: format!(

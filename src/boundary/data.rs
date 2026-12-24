@@ -35,17 +35,20 @@ pub enum BoundaryData {
         /// Right-hand side.
         gamma: f64,
     },
+    /// Nothing: the discretisation closes its stencil from the inside, see
+    /// [`Outflow`](crate::boundary::Outflow).
+    Outflow,
 }
 
 impl BoundaryData {
     /// The outward derivative $\partial u/\partial n$ where the field is `u`
     /// on the boundary.
     ///
-    /// `None` if the condition does not determine it: a value, or a Robin
-    /// condition without its gradient term.
+    /// `None` if the condition does not determine it: a value, an outflow, or
+    /// a Robin condition without its gradient term.
     pub fn outward_derivative(&self, u: f64) -> Option<f64> {
         match *self {
-            Self::Value(_) => None,
+            Self::Value(_) | Self::Outflow => None,
             Self::Flux(q) => Some(q),
             Self::Robin { alpha, beta, gamma } => (beta != 0.0).then(|| (gamma - alpha * u) / beta),
         }
@@ -55,11 +58,12 @@ impl BoundaryData {
     /// profile satisfies the condition halfway between the two (method of
     /// images). `distance`, positive, separates the two points.
     ///
-    /// `None` if no such profile exists: a Robin condition whose
-    /// coefficients cancel, $\alpha/2 + \beta/d = 0$.
+    /// `None` if the condition gives no such value: an outflow, or a Robin
+    /// condition whose coefficients cancel, $\alpha/2 + \beta/d = 0$.
     pub fn mirror(&self, inner: f64, distance: f64) -> Option<f64> {
         match *self {
             Self::Value(g) => Some(2.0 * g - inner),
+            Self::Outflow => None,
             Self::Flux(q) => Some(inner + distance * q),
             Self::Robin { alpha, beta, gamma } => {
                 let (value, gradient) = (0.5 * alpha, beta / distance);
