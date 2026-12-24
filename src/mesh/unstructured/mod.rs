@@ -7,9 +7,15 @@
 //! have: which nodes form which element. The geometry of one element is in
 //! [`mesh::simplex`](crate::mesh::simplex).
 //!
-//! The concrete meshes, triangles in 2D and tetrahedra in 3D, come next in
-//! v0.11.0 ([DD-050](https://github.com/biface/oxiflow/issues/151),
-//! [#237](https://github.com/biface/oxiflow/issues/237)).
+//! [`UnstructuredMesh2D`] and [`TetrahedralMesh3D`] implement it
+//! ([DD-050](https://github.com/biface/oxiflow/issues/151)); see
+//! [`simplicial`].
+
+pub mod simplicial;
+
+pub use simplicial::{
+    BoundaryFacet, FacetGeometry, SimplicialMesh, TetrahedralMesh3D, UnstructuredMesh2D,
+};
 
 use crate::mesh::Mesh;
 

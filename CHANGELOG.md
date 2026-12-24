@@ -33,6 +33,17 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   geometry of one element, a segment, a triangle or a tetrahedron: its
   signed measure, negative for an inverted element, its map to barycentric
   coordinates, which locates a point, and its homogeneous matrix on demand.
+- `UnstructuredMesh2D` and `TetrahedralMesh3D`: meshes of triangles and of
+  tetrahedra, built from nodes and connectivity
+  ([DD-050](https://github.com/biface/oxiflow/issues/151),
+  [#237](https://github.com/biface/oxiflow/issues/237)). An element that is
+  inverted, flat or overlaps another, an index out of range and a node
+  without an element are refused with an error that names them. The boundary
+  is found from the connectivity; its facets are numbered by region, named
+  or not, and give their outward normal and measure.
+- `BoundaryRegion::Group` designates a region of such a mesh by number
+  ([DA-075](https://github.com/biface/oxiflow/issues/234)); `Dirichlet`
+  applies to it.
 - `PhysicalModel::fields` returns the definitions of the fields of a model
   ([DA-074](https://github.com/biface/oxiflow/issues/233),
   [#235](https://github.com/biface/oxiflow/issues/235)): name,

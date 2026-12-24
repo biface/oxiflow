@@ -20,7 +20,8 @@
 //! ├── structured/
 //! │   └── mod.rs          — UniformGrid1D (J1); nD generalisation at v0.11.5 (DD-051)
 //! └── unstructured/
-//!     └── mod.rs          — FiniteElementMesh trait; UnstructuredMesh2D, TetrahedralMesh3D to come (J11)
+//!     ├── mod.rs          — FiniteElementMesh trait
+//!     └── simplicial.rs   — UnstructuredMesh2D, TetrahedralMesh3D (DD-050)
 //! ```
 //!
 //! ## Implementations
@@ -28,14 +29,15 @@
 //! | Type | Family | Description | Milestone |
 //! |---|---|---|---|
 //! | [`UniformGrid1D`] | structured | 1D uniform grid, FD/FV | J1 — v0.1.0 |
-//! | `UnstructuredMesh2D` | unstructured | 2D triangular mesh, FEM | J11 — v0.11.0 |
-//! | `TetrahedralMesh3D` | unstructured | 3D tetrahedral mesh, FEM | J11 — v0.11.0 |
+//! | [`UnstructuredMesh2D`] | unstructured | 2D triangular mesh, FEM | J11 — v0.11.0 |
+//! | [`TetrahedralMesh3D`] | unstructured | 3D tetrahedral mesh, FEM | J11 — v0.11.0 |
 //!
 //! ## Boundary regions ([DA-071](https://github.com/biface/oxiflow/issues/203))
 //!
 //! The mesh, not the boundary conditions, knows where its boundary is.
-//! [`BoundaryRegion`] names a region (today a [`BoundaryRegion::Face`] of a
-//! structured grid), [`Mesh::boundary_nodes`] lists its nodes and
+//! [`BoundaryRegion`] names a region, a [`BoundaryRegion::Face`] of a
+//! structured grid or a [`BoundaryRegion::Group`] of facets of an
+//! unstructured mesh; [`Mesh::boundary_nodes`] lists its nodes and
 //! [`Mesh::boundary_neighbours`] pairs each with its first interior
 //! neighbour. Both methods have a default for 1D meshes whose nodes are
 //! ordered along the axis.
@@ -55,7 +57,10 @@ pub use coordinates::NodeCoordinates;
 pub use simplex::{BarycentricCoordinates, BarycentricMap, Simplex};
 pub use spec::MeshSpec;
 pub use structured::UniformGrid1D;
-pub use unstructured::FiniteElementMesh;
+pub use unstructured::{
+    BoundaryFacet, FacetGeometry, FiniteElementMesh, SimplicialMesh, TetrahedralMesh3D,
+    UnstructuredMesh2D,
+};
 
 use crate::context::error::OxiflowError;
 
@@ -66,9 +71,6 @@ use crate::context::error::OxiflowError;
 /// Boundary conditions designate the nodes they act on through a region,
 /// which the mesh resolves with [`Mesh::boundary_nodes`] and
 /// [`Mesh::boundary_neighbours`], rather than through node indices (INV-1).
-///
-/// `#[non_exhaustive]`: the boundaries of unstructured meshes, identified by
-/// node tags (Gmsh physical groups, [DD-050](https://github.com/biface/oxiflow/issues/151)), will be a further variant.
 ///
 /// # Examples
 ///
@@ -96,6 +98,11 @@ pub enum BoundaryRegion {
         /// Which of the two faces normal to `axis`.
         side: FaceSide,
     },
+    /// Facets of an unstructured mesh, edges in 2D and faces in 3D, that
+    /// carry the same number: a Gmsh physical group for instance
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    /// [`SimplicialMesh::region`] gives it from a name.
+    Group(u32),
 }
 
 /// Which of the two faces normal to an axis ([DA-071](https://github.com/biface/oxiflow/issues/203)).
@@ -147,14 +154,16 @@ fn default_face(
     context: &'static str,
 ) -> Result<(usize, FaceSide), OxiflowError> {
     let refuse = |message: String| OxiflowError::PreconditionFailed { context, message };
-    let BoundaryRegion::Face { axis, side } = region;
     let dimension = mesh.spatial_dimension();
-    if dimension != 1 || *axis != 0 {
-        return Err(refuse(format!(
-            "{region:?} is not defined by this mesh: the default implementation covers \
-             axis 0 of 1D meshes only, got spatial_dimension = {dimension}"
-        )));
-    }
+    let side = match region {
+        BoundaryRegion::Face { axis: 0, side } if dimension == 1 => side,
+        _ => {
+            return Err(refuse(format!(
+                "{region:?} is not defined by this mesh: the default implementation covers \
+                 axis 0 of 1D meshes only, got spatial_dimension = {dimension}"
+            )))
+        }
+    };
     let n = mesh.n_dof();
     if n < min_nodes {
         return Err(refuse(format!(
@@ -232,8 +241,8 @@ pub trait Mesh: Discretization {
     /// A representative spatial length scale of the mesh.
     ///
     /// Used by integrators and operators for stability estimates (CFL condition,
-    /// Péclet number). For a uniform 1D grid: `dx`. For unstructured meshes:
-    /// the minimum element diameter or average edge length.
+    /// Péclet number). For a uniform 1D grid: `dx`. For an unstructured mesh:
+    /// the smallest height of its elements.
     fn characteristic_length(&self) -> f64;
 
     /// Nodes of the boundary `region` ([DA-071](https://github.com/biface/oxiflow/issues/203)).
@@ -558,7 +567,9 @@ mod tests {
             1.0
         }
         fn boundary_nodes(&self, region: &BoundaryRegion) -> Result<Vec<usize>, OxiflowError> {
-            let BoundaryRegion::Face { axis, side } = region;
+            let BoundaryRegion::Face { axis, side } = region else {
+                panic!("{region:?}");
+            };
             Ok(match (axis, side) {
                 (0, FaceSide::Lower) => vec![0, 2],
                 (0, FaceSide::Upper) => vec![1, 3],
