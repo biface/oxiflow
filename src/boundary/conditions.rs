@@ -1,8 +1,10 @@
 //! The boundary conditions of a domain, each with where it acts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::boundary::{BoundaryCondition, BoundarySite};
+use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite};
+use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::mesh::{BoundaryRegion, Mesh};
 
@@ -11,6 +13,8 @@ pub struct SitedCondition {
     condition: Arc<dyn BoundaryCondition>,
     site: BoundarySite,
     constrained: Vec<usize>,
+    /// Whether an operator took the condition to apply it.
+    read: AtomicBool,
 }
 
 impl SitedCondition {
@@ -22,6 +26,15 @@ impl SitedCondition {
     /// The nodes of its region.
     pub fn site(&self) -> &BoundarySite {
         &self.site
+    }
+
+    /// What the condition states at the first node of its region; `None`
+    /// without data, or without a node.
+    pub(crate) fn data(&self, ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        match self.site.nodes().first() {
+            Some(&node) => self.condition.data(self.site.mesh().coordinates(node), ctx),
+            None => Ok(None),
+        }
     }
 
     /// The nodes whose value it sets, see
@@ -78,6 +91,7 @@ impl DomainConditions {
                     constrained: condition.constrained_nodes(&site),
                     condition: Arc::clone(condition),
                     site,
+                    read: AtomicBool::new(false),
                 })
             })
             .collect::<Result<_, _>>()
@@ -91,11 +105,51 @@ impl DomainConditions {
 
     /// The condition that holds on `region`: the one declared last, since the
     /// conditions are applied in declaration order.
+    ///
+    /// Call it to apply the condition. The solver takes it as read, and
+    /// refuses a run in which nothing reads a condition that holds no node.
     pub fn on(&self, region: &BoundaryRegion) -> Option<&SitedCondition> {
+        let sited = self.find(region)?;
+        sited.read.store(true, Ordering::Relaxed);
+        Some(sited)
+    }
+
+    /// The condition on `region`, without taking it as read.
+    pub(crate) fn find(&self, region: &BoundaryRegion) -> Option<&SitedCondition> {
         self.0
             .iter()
             .rev()
             .find(|c| c.site.region() == Some(region))
+    }
+
+    /// Checks that every condition takes effect: it holds nodes, or an
+    /// operator read what it states.
+    ///
+    /// A condition that states no data acts by itself, through
+    /// [`BoundaryCondition::apply`].
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed`, naming the condition.
+    pub(crate) fn check_applied(&self, ctx: &ComputeContext) -> Result<(), OxiflowError> {
+        for sited in &self.0 {
+            if !sited.constrained.is_empty() || sited.read.load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Some(data) = sited.data(ctx)? {
+                return Err(OxiflowError::PreconditionFailed {
+                    context: "Domain::boundary_conditions",
+                    message: format!(
+                        "no spatial operator of this run applies the condition {data:?} on \
+                         {:?}; use an operator that reads the conditions of the domain \
+                         (FDLaplacianCalculator, FDGradientCalculator, or a flux scheme with \
+                         FluxBoundary::Conditions)",
+                        sited.site.region()
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether the domain has no boundary condition.

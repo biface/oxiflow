@@ -19,11 +19,14 @@
 
 use super::danckwerts::{DanckwertsInlet, DanckwertsOutlet};
 use super::dirichlet::Dirichlet;
+use super::flux::{Neumann, Robin};
 use super::injection::{InjectionInlet, TemporalInjection};
+use super::value::PrescribedValue;
 use super::BoundaryCondition;
 use crate::context::calculators::tabulated::{Interpolation, TabulatedSeries};
 use crate::context::error::OxiflowError;
 use crate::mesh::BoundaryRegion;
+use std::sync::Arc;
 
 /// A value that depends on time.
 ///
@@ -76,6 +79,24 @@ pub enum BoundaryConditionSpec {
         /// Value held on the region.
         value: TimeFunctionSpec,
     },
+    /// A [`Neumann`] condition of outward derivative `flux` on `region`.
+    Neumann {
+        /// Boundary region the condition acts on.
+        region: BoundaryRegion,
+        /// Outward derivative on the region.
+        flux: TimeFunctionSpec,
+    },
+    /// A [`Robin`] condition on `region`.
+    Robin {
+        /// Boundary region the condition acts on.
+        region: BoundaryRegion,
+        /// Coefficient of the value.
+        alpha: f64,
+        /// Coefficient of the outward derivative.
+        beta: f64,
+        /// Right-hand side.
+        gamma: TimeFunctionSpec,
+    },
     /// A [`DanckwertsInlet`], given by its own fields; `region` defaults to
     /// the lower face of axis 0.
     DanckwertsInlet(DanckwertsInlet),
@@ -98,7 +119,18 @@ impl BoundaryConditionSpec {
     /// points or its `t` are not strictly ascending.
     pub(crate) fn into_condition(self) -> Result<Box<dyn BoundaryCondition>, OxiflowError> {
         Ok(match self {
-            Self::Dirichlet { region, value } => Box::new(dirichlet(region, value)?),
+            Self::Dirichlet { region, value } => {
+                Box::new(Dirichlet::prescribed(region, value.into_value()?))
+            }
+            Self::Neumann { region, flux } => {
+                Box::new(Neumann::prescribed(region, flux.into_value()?))
+            }
+            Self::Robin {
+                region,
+                alpha,
+                beta,
+                gamma,
+            } => Box::new(Robin::prescribed(region, alpha, beta, gamma.into_value()?)),
             Self::DanckwertsInlet(inlet) => Box::new(inlet),
             Self::DanckwertsOutlet(outlet) => Box::new(outlet),
             Self::InjectionInlet { profile } => Box::new(InjectionInlet::new(profile)),
@@ -106,21 +138,25 @@ impl BoundaryConditionSpec {
     }
 }
 
-/// A [`Dirichlet`] condition holding `value` on `region`: a constant keeps
-/// the constant form, any other value becomes a function of time.
-fn dirichlet(region: BoundaryRegion, value: TimeFunctionSpec) -> Result<Dirichlet, OxiflowError> {
-    Ok(match value {
-        TimeFunctionSpec::Constant(value) => Dirichlet::constant(region, value),
-        TimeFunctionSpec::Profile(profile) => Dirichlet::of_t(region, move |t| profile.evaluate(t)),
-        TimeFunctionSpec::Tabulated {
-            points,
-            interpolation,
-        } => {
-            let series =
-                TabulatedSeries::new("TimeFunctionSpec::Tabulated", points, interpolation)?;
-            Dirichlet::of_t(region, move |t| series.value_at(t))
-        }
-    })
+impl TimeFunctionSpec {
+    /// The value this spec describes: a constant keeps the constant form,
+    /// any other becomes a function of time.
+    fn into_value(self) -> Result<PrescribedValue, OxiflowError> {
+        Ok(match self {
+            Self::Constant(value) => PrescribedValue::Constant(value),
+            Self::Profile(profile) => {
+                PrescribedValue::OfTime(Arc::new(move |t| profile.evaluate(t)))
+            }
+            Self::Tabulated {
+                points,
+                interpolation,
+            } => {
+                let series =
+                    TabulatedSeries::new("TimeFunctionSpec::Tabulated", points, interpolation)?;
+                PrescribedValue::OfTime(Arc::new(move |t| series.value_at(t)))
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +200,16 @@ mod tests {
                     start: 0.0,
                     concentration: 1.0,
                 }),
+            },
+            BoundaryConditionSpec::Neumann {
+                region: LOWER,
+                flux: TimeFunctionSpec::Constant(0.0),
+            },
+            BoundaryConditionSpec::Robin {
+                region: LOWER,
+                alpha: 1.0,
+                beta: 2.0,
+                gamma: TimeFunctionSpec::Constant(3.0),
             },
             BoundaryConditionSpec::DanckwertsInlet(DanckwertsInlet::new(
                 1e-3,

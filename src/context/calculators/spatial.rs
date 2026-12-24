@@ -39,9 +39,12 @@ use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::{uniform_spacing, Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
-use crate::operators::fd::{CenteredGradient, CenteredLaplacian, Direction, UpwindGradient};
+use crate::operators::fd::{
+    CenteredGradient, CenteredLaplacian, Direction, EndDerivatives, UpwindGradient,
+};
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
+use nalgebra::DVector;
 
 /// Translates `operators::fd`'s `InvalidDomain` ([#47](https://github.com/biface/oxiflow/issues/47)) into this calculator's
 /// `PreconditionFailed`, preserved from before the delegation refactor.
@@ -93,6 +96,22 @@ fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64,
         .map_err(|message| OxiflowError::PreconditionFailed { context, message })
 }
 
+/// Derivatives the boundary conditions of the domain impose at the ends.
+///
+/// The conditions of a domain are about a field with one value per node; the
+/// component of a field with several has none yet
+/// ([#239](https://github.com/biface/oxiflow/issues/239)).
+fn imposed_ends(
+    component: Option<usize>,
+    u: &DVector<f64>,
+    ctx: &ComputeContext,
+) -> Result<EndDerivatives, OxiflowError> {
+    match component {
+        None => EndDerivatives::imposed_on(u, ctx),
+        Some(_) => Ok(EndDerivatives::default()),
+    }
+}
+
 // ── FDGradientCalculator ──────────────────────────────────────────────────────
 
 /// Computes the finite-difference spatial gradient of the primary field.
@@ -118,6 +137,11 @@ fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64,
 /// | `Forward` | `(u[i+1] − u[i]) / dx` | same | `(u[n−1] − u[n−2]) / dx` |
 /// | `Backward` | `(u[i] − u[i−1]) / dx` | `(u[1] − u[0]) / dx` | same |
 /// | `Central` | `(u[i+1] − u[i−1]) / 2dx` | `(u[1] − u[0]) / dx` | `(u[n−1] − u[n−2]) / dx` |
+///
+/// At an end where the domain has a [`Neumann`](crate::boundary::Neumann) or
+/// a [`Robin`](crate::boundary::Robin) condition, the derivative it imposes
+/// gives the value beyond the end, and the interior formula applies; the
+/// central gradient there is the imposed derivative.
 ///
 /// # Examples
 ///
@@ -278,10 +302,11 @@ impl ContextCalculator for FDGradientCalculator {
     fn compute(
         &self,
         state: &ContextValue,
-        _ctx: &ComputeContext,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDGradientCalculator")?;
         let u = state.scalar_component(self.component)?;
+        let ends = imposed_ends(self.component, &u, ctx)?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — `Arc<dyn Mesh>` here cannot produce the concrete
@@ -300,12 +325,12 @@ impl ContextCalculator for FDGradientCalculator {
             let threshold = self.parallel_threshold();
             match self.scheme {
                 FDScheme::Forward => {
-                    UpwindGradient::compute_from_dx(&u, dx, Direction::Forward, threshold)
+                    UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Forward, threshold)
                 }
                 FDScheme::Backward => {
-                    UpwindGradient::compute_from_dx(&u, dx, Direction::Backward, threshold)
+                    UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Backward, threshold)
                 }
-                FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx, threshold),
+                FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx, ends, threshold),
                 // Higher-order stencils (new `FDScheme` variants) go here.
                 #[allow(unreachable_patterns)]
                 _ => {
@@ -318,9 +343,11 @@ impl ContextCalculator for FDGradientCalculator {
         };
         #[cfg(not(feature = "parallel"))]
         let grad = match self.scheme {
-            FDScheme::Forward => UpwindGradient::compute_from_dx(&u, dx, Direction::Forward),
-            FDScheme::Backward => UpwindGradient::compute_from_dx(&u, dx, Direction::Backward),
-            FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx),
+            FDScheme::Forward => UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Forward),
+            FDScheme::Backward => {
+                UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Backward)
+            }
+            FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx, ends),
             #[allow(unreachable_patterns)]
             _ => {
                 return Err(OxiflowError::PreconditionFailed {
@@ -356,6 +383,11 @@ impl ContextCalculator for FDGradientCalculator {
 /// Boundary treatment (1st-order one-sided):
 /// - `i = 0` → `(u[0] − 2u[1] + u[2]) / dx²`
 /// - `i = n−1` → `(u[n−3] − 2u[n−2] + u[n−1]) / dx²`
+///
+/// At an end where the domain has a [`Neumann`](crate::boundary::Neumann) or
+/// a [`Robin`](crate::boundary::Robin) condition, the balance of the half cell
+/// with the outward derivative `g` it imposes, of second order and
+/// conservative: `2(u[1] − u[0]) / dx² + 2g / dx` at `i = 0`.
 ///
 /// # Supported meshes
 ///
@@ -523,10 +555,11 @@ impl ContextCalculator for FDLaplacianCalculator {
     fn compute(
         &self,
         state: &ContextValue,
-        _ctx: &ComputeContext,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDLaplacianCalculator")?;
         let u = state.scalar_component(self.component)?;
+        let ends = imposed_ends(self.component, &u, ctx)?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — see `FDGradientCalculator::compute()` above for why
@@ -534,9 +567,9 @@ impl ContextCalculator for FDLaplacianCalculator {
         // why the call itself (not just its threshold argument) is split by
         // cfg: `compute_from_dx`'s arity differs by feature.
         #[cfg(feature = "parallel")]
-        let lap = CenteredLaplacian::compute_from_dx(&u, dx, self.parallel_threshold());
+        let lap = CenteredLaplacian::compute_from_dx(&u, dx, ends, self.parallel_threshold());
         #[cfg(not(feature = "parallel"))]
-        let lap = CenteredLaplacian::compute_from_dx(&u, dx);
+        let lap = CenteredLaplacian::compute_from_dx(&u, dx, ends);
 
         let lap = lap.map_err(|e| translate_domain_error(e, "FDLaplacianCalculator"))?;
 

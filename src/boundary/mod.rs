@@ -21,6 +21,8 @@
 //! | Type | `BoundaryType` | `BoundaryLocation` |
 //! |---|---|---|
 //! | [`Dirichlet`] | `Dirichlet` | `None` |
+//! | [`Neumann`] | `Neumann` | `None` |
+//! | [`Robin`] | `Robin` | `None` |
 //! | [`DanckwertsInlet`] | `Robin` | `Some(Inlet)` |
 //! | [`DanckwertsOutlet`] | `Neumann` | `Some(Outlet)` |
 //! | [`InjectionInlet`] | `Dirichlet` | `None` |
@@ -37,6 +39,15 @@
 //! applies the conditions, then runs the remaining calculators and calls
 //! `PhysicalModel::compute_physics`: the calculators that read the state (a
 //! gradient, a Laplacian) see the constrained state.
+//!
+//! ## A value or a flux ([DA-075](https://github.com/biface/oxiflow/issues/234))
+//!
+//! [`Dirichlet`] sets a value: the nodes of its region are held. [`Neumann`]
+//! and [`Robin`] set a flux: the nodes stay unknowns, and the spatial operator
+//! brings the flux into their balance. An operator reads what a condition
+//! states ([`BoundaryCondition::data`]) in the context; a condition that
+//! holds no node and that no operator reads is refused at the first
+//! evaluation of the derivative, instead of being left out in silence.
 //!
 //! ## Constrained nodes ([DD-070](https://github.com/biface/oxiflow/issues/200))
 //!
@@ -72,7 +83,7 @@
 //! ## Object safety
 //!
 //! `BoundaryCondition` is object-safe. The solver stores BCs as
-//! `Vec<Box<dyn BoundaryCondition>>` inside [`Domain`].
+//! `Vec<Arc<dyn BoundaryCondition>>` inside [`Domain`].
 //!
 //! [`ComputeContext`]: crate::context::ComputeContext
 //! [`RequiresContext`]: crate::model::RequiresContext
@@ -93,6 +104,9 @@ pub use danckwerts::{DanckwertsInlet, DanckwertsOutlet};
 pub mod dirichlet;
 pub use dirichlet::Dirichlet;
 
+pub mod flux;
+pub use flux::{Neumann, Robin};
+
 pub mod injection;
 pub use injection::{dirac_initial_state, InjectionInlet, TemporalInjection};
 
@@ -101,6 +115,8 @@ pub use conditions::{DomainConditions, SitedCondition};
 
 mod data;
 pub use data::BoundaryData;
+
+mod value;
 
 mod site;
 pub use site::BoundarySite;

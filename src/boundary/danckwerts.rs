@@ -221,6 +221,10 @@ impl BoundaryCondition for DanckwertsInlet {
         Some(crate::boundary::BoundaryLocation::Inlet)
     }
 
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
+    }
+
     /// Applies the Danckwerts inlet condition to every node of its region.
     ///
     /// For each boundary node, reads its interior neighbour from `state` and
@@ -237,10 +241,6 @@ impl BoundaryCondition for DanckwertsInlet {
     ///   not 1D, has fewer than two nodes, or whose boundary pair is not
     ///   ordered along the axis), if `velocity` is zero, or if
     ///   $1 + \kappa = 0$.
-    fn region(&self) -> Option<BoundaryRegion> {
-        Some(self.region)
-    }
-
     fn apply(
         &self,
         values: &mut [f64],
@@ -276,9 +276,6 @@ impl BoundaryCondition for DanckwertsInlet {
         Ok(())
     }
 
-    /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
-    /// region the mesh does not define gives no node here; `apply` reports
-    /// the error.
     /// `v u + D ∂u/∂n = v u_feed`: `v` is the speed of the flow that enters
     /// through the region, so that the outward normal opposes it.
     fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
@@ -290,6 +287,8 @@ impl BoundaryCondition for DanckwertsInlet {
         }))
     }
 
+    /// The nodes of its region, set by [`apply`](Self::apply)
+    /// ([DD-070](https://github.com/biface/oxiflow/issues/200)).
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
         site.nodes().to_vec()
     }
@@ -386,6 +385,10 @@ impl BoundaryCondition for DanckwertsOutlet {
         Some(crate::boundary::BoundaryLocation::Outlet)
     }
 
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
+    }
+
     /// Applies the Danckwerts outlet condition to every node of its region.
     ///
     /// Sets each boundary node to the value of its first interior neighbour
@@ -398,10 +401,6 @@ impl BoundaryCondition for DanckwertsOutlet {
     ///   region (with the default implementation of `Mesh`: a mesh that is
     ///   not 1D, has fewer than two nodes, or whose boundary pair is not
     ///   ordered along the axis).
-    fn region(&self) -> Option<BoundaryRegion> {
-        Some(self.region)
-    }
-
     fn apply(
         &self,
         values: &mut [f64],
@@ -414,9 +413,7 @@ impl BoundaryCondition for DanckwertsOutlet {
         Ok(())
     }
 
-    /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
-    /// region the mesh does not define gives no node here; `apply` reports
-    /// the error.
+    /// No diffusive flux leaves: $\partial u/\partial n = 0$.
     fn data(
         &self,
         _x: &[f64],
@@ -425,6 +422,8 @@ impl BoundaryCondition for DanckwertsOutlet {
         Ok(Some(BoundaryData::Flux(0.0)))
     }
 
+    /// The nodes of its region, set by [`apply`](Self::apply)
+    /// ([DD-070](https://github.com/biface/oxiflow/issues/200)).
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
         site.nodes().to_vec()
     }

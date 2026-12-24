@@ -20,6 +20,7 @@ use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::context::ContextCalculator;
 use crate::solver::scenario::Domain;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// A domain ready to be integrated: the domain itself, the calculators of
@@ -77,6 +78,9 @@ pub struct PreparedDomain<'a> {
     conditions: Arc<DomainConditions>,
     /// For each calculator of `chain`, whether it runs before the conditions.
     before_conditions: Vec<bool>,
+    /// Whether every condition was found to take effect, see
+    /// `DomainConditions::check_applied`.
+    conditions_checked: AtomicBool,
 }
 
 impl<'a> PreparedDomain<'a> {
@@ -99,6 +103,7 @@ impl<'a> PreparedDomain<'a> {
             chain,
             conditions: Arc::new(conditions),
             before_conditions: required_calculators(boundary_requirements(domain), chain),
+            conditions_checked: AtomicBool::new(false),
         })
     }
 
@@ -166,6 +171,8 @@ impl<'a> PreparedDomain<'a> {
     /// 4. `compute_physics`;
     /// 5. the derivative set to zero at the nodes the conditions declare.
     ///
+    /// The first evaluation also checks that every condition takes effect.
+    ///
     /// Without boundary conditions, this is the calculator chain followed by
     /// `compute_physics`.
     ///
@@ -187,6 +194,10 @@ impl<'a> PreparedDomain<'a> {
         }
         self.run_marked(&self.before_conditions, false, state, &mut ctx)?;
         let mut derivative = self.domain.model.compute_physics(state, &ctx)?;
+        if !self.conditions_checked.load(Ordering::Relaxed) {
+            self.conditions.check_applied(&ctx)?;
+            self.conditions_checked.store(true, Ordering::Relaxed);
+        }
         self.hold_constrained_nodes(&mut derivative)?;
         Ok((derivative, ctx))
     }
@@ -321,7 +332,7 @@ fn boundary_requirements(domain: &Domain) -> Vec<ContextVariable> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
     use crate::boundary::Dirichlet;

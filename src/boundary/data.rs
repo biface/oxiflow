@@ -38,6 +38,19 @@ pub enum BoundaryData {
 }
 
 impl BoundaryData {
+    /// The outward derivative $\partial u/\partial n$ where the field is `u`
+    /// on the boundary.
+    ///
+    /// `None` if the condition does not determine it: a value, or a Robin
+    /// condition without its gradient term.
+    pub fn outward_derivative(&self, u: f64) -> Option<f64> {
+        match *self {
+            Self::Value(_) => None,
+            Self::Flux(q) => Some(q),
+            Self::Robin { alpha, beta, gamma } => (beta != 0.0).then(|| (gamma - alpha * u) / beta),
+        }
+    }
+
     /// The value outside the domain, mirror of `inner`, for which a linear
     /// profile satisfies the condition halfway between the two (method of
     /// images). `distance`, positive, separates the two points.

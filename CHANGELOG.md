@@ -61,6 +61,17 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through `ComputeContext::boundary_conditions`, open to any operator or
   calculator; `FluxBoundarySpec::Conditions` describes this closure in a
   configuration.
+- `Neumann` and `Robin` conditions on a region of the boundary, constant or
+  functions of time, with their `BoundaryConditionSpec`
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). They set a flux: the
+  nodes of the region evolve. `FDLaplacianCalculator` balances the half cell
+  of the end node, at second order and without gain or loss of the
+  transported quantity; `FDGradientCalculator` uses the imposed derivative;
+  the flux schemes read them through `FluxBoundary::Conditions`.
+- A boundary condition that states data, holds no node and is read by no
+  operator of the run is refused at the first evaluation, instead of having
+  no effect.
 - `InjectionInlet::on` moves the inlet to another region of the boundary.
 - `PhysicalModel::fields` returns the definitions of the fields of a model
   ([DA-074](https://github.com/biface/oxiflow/issues/233),

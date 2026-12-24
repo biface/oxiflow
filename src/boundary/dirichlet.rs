@@ -47,42 +47,13 @@
 
 use std::sync::Arc;
 
+use crate::boundary::value::PrescribedValue;
 use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
 use crate::mesh::BoundaryRegion;
 use crate::model::traits::RequiresContext;
-
-/// Prescribed value of a [`Dirichlet`] condition.
-///
-/// `Arc` rather than `Box`: a clone of the condition shares the closure
-/// instead of copying it, which a `dyn Fn` could not do.
-#[derive(Clone)]
-enum PrescribedValue {
-    /// The same value at every time.
-    Constant(f64),
-    /// `g(t)`, evaluated at the context's time.
-    OfTime(Arc<dyn Fn(f64) -> f64 + Send + Sync>),
-}
-
-impl PrescribedValue {
-    fn at(&self, t: f64) -> f64 {
-        match self {
-            Self::Constant(value) => *value,
-            Self::OfTime(g) => g(t),
-        }
-    }
-}
-
-impl std::fmt::Debug for PrescribedValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Constant(value) => f.debug_tuple("Constant").field(value).finish(),
-            Self::OfTime(_) => f.write_str("OfTime(<fn>)"),
-        }
-    }
-}
 
 /// Dirichlet condition — every node of a boundary region holds a prescribed
 /// value $g(t)$, constant or a function of time ([#202](https://github.com/biface/oxiflow/issues/202)).
@@ -137,10 +108,7 @@ impl Dirichlet {
     ///
     /// A non-finite `value` is reported by [`apply`](BoundaryCondition::apply).
     pub fn constant(region: BoundaryRegion, value: f64) -> Self {
-        Self {
-            region,
-            value: PrescribedValue::Constant(value),
-        }
+        Self::prescribed(region, PrescribedValue::Constant(value))
     }
 
     /// Creates a condition holding `value(t)` on `region`, `t` being the
@@ -153,14 +121,13 @@ impl Dirichlet {
     where
         F: Fn(f64) -> f64 + Send + Sync + 'static,
     {
-        Self {
-            region,
-            value: PrescribedValue::OfTime(Arc::new(value)),
-        }
+        Self::prescribed(region, PrescribedValue::OfTime(Arc::new(value)))
     }
-}
 
-impl Dirichlet {
+    pub(crate) fn prescribed(region: BoundaryRegion, value: PrescribedValue) -> Self {
+        Self { region, value }
+    }
+
     /// The prescribed value at time `t`, refused if it is not finite.
     fn value_at(&self, t: f64) -> Result<f64, OxiflowError> {
         let value = self.value.at(t);
@@ -186,22 +153,19 @@ impl BoundaryCondition for Dirichlet {
         BoundaryType::Dirichlet
     }
 
-    /// Sets every node of the region to $g(t)$, `t` being `ctx.time()`.
-    ///
-    /// Both checks come before any node is set: a refused condition leaves
-    /// the state as is.
-    ///
-    /// # Errors
-    ///
-    /// - [`OxiflowError::PreconditionFailed`] if the mesh does not define the
-    ///   region (with the default implementation of `Mesh`: a mesh that is
-    ///   not 1D, or has no node).
-    /// - [`OxiflowError::ExternalData`] if $g(t)$ is not finite, naming the
-    ///   region and the time.
     fn region(&self) -> Option<BoundaryRegion> {
         Some(self.region)
     }
 
+    /// Sets every node of the region to $g(t)$, `t` being `ctx.time()`.
+    ///
+    /// The check comes before any node is set: a refused condition leaves
+    /// the state as is.
+    ///
+    /// # Errors
+    ///
+    /// [`OxiflowError::ExternalData`] if $g(t)$ is not finite, naming the
+    /// region and the time.
     fn apply(
         &self,
         values: &mut [f64],
@@ -215,13 +179,17 @@ impl BoundaryCondition for Dirichlet {
         Ok(())
     }
 
-    /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
-    /// region the mesh does not define gives no node here; `apply` reports
-    /// the error.
+    /// The value at the time of `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// [`OxiflowError::ExternalData`] if it is not finite.
     fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
         self.value_at(ctx.time()).map(BoundaryData::Value).map(Some)
     }
 
+    /// The nodes of its region, set by [`apply`](Self::apply)
+    /// ([DD-070](https://github.com/biface/oxiflow/issues/200)).
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
         site.nodes().to_vec()
     }
