@@ -105,6 +105,7 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
+use crate::operators::GhostEdges;
 use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, wrap,
     FluxBoundary, FluxDivergenceOperator,
@@ -284,7 +285,7 @@ impl FluxDivergenceOperator for LimitedFlux {
                         u,
                         dx,
                         margins,
-                        (left_bc.as_ref(), right_bc.as_ref()),
+                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                         ("LimitedFlux", ctx),
                         threshold,
                         |u, n, i| self.face_flux(dx, u, n, i),
@@ -296,7 +297,7 @@ impl FluxDivergenceOperator for LimitedFlux {
                         u,
                         dx,
                         margins,
-                        (left_bc.as_ref(), right_bc.as_ref()),
+                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                         ("LimitedFlux", ctx),
                         |u, n, i| self.face_flux(dx, u, n, i),
                     )?
@@ -473,7 +474,7 @@ mod tests {
             &self,
             _depth: usize,
             interior_at_depth: f64,
-            _dx: f64,
+            _node: &crate::mesh::BoundaryNode,
             _ctx: &ComputeContext,
         ) -> Option<f64> {
             Some(2.0 * self.0 - interior_at_depth)

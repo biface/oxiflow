@@ -44,13 +44,15 @@
 pub mod adaptive;
 pub mod fd;
 pub mod fv;
+mod ghost;
 pub mod limiters;
 pub mod spec;
 pub mod weno;
 
 pub use spec::{FluxBoundarySpec, FluxSchemeSpec};
 
-use crate::boundary::BoundaryCondition;
+pub(crate) use ghost::GhostEdges;
+
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
@@ -226,25 +228,21 @@ pub enum FluxBoundary {
     /// by each operator, not silently producing a degenerate result.
     Truncation,
 
-    /// Ghost-cell fallback ([DD-042](https://github.com/biface/oxiflow/issues/100)): the two boundary cells' missing
-    /// neighbors are supplied by the real [`crate::boundary::BoundaryCondition`]
-    /// already registered on the `Domain` for that edge, via
-    /// [`crate::boundary::BoundaryCondition::ghost_value`] — the one variant
-    /// of `FluxBoundary` that references actual boundary physics, unlike
-    /// `Periodic`/`Truncation`, which are purely numerical stencil-closure
-    /// conventions.
+    /// Ghost cells ([DD-042](https://github.com/biface/oxiflow/issues/100)):
+    /// the missing neighbors of the boundary cells follow from the two
+    /// conditions given here, for the lower and the upper end of the grid —
+    /// the one variant that references actual boundary physics, unlike
+    /// `Periodic`/`Truncation`, which are purely numerical conventions.
     ///
-    /// `Arc` rather than `Box`: the same `BoundaryCondition` instance is
-    /// typically already owned by `Domain` (`Vec<Box<dyn BoundaryCondition>>`)
-    /// and shared here, not duplicated.
-    ///
-    /// If the referenced BC does not override `ghost_value()` (still
-    /// returns `None`), `apply()` fails explicitly via
-    /// [`OxiflowError::PreconditionFailed`] rather than silently
-    /// substituting an approximation — see [DD-042](https://github.com/biface/oxiflow/issues/100) for why no generic
-    /// per-`BoundaryType` fallback is attempted here. Among the boundary
-    /// conditions of this crate, [`crate::boundary::InjectionInlet`]
-    /// overrides it.
+    /// The scheme computes them from the
+    /// [`data`](crate::boundary::BoundaryCondition::data) of each condition,
+    /// by the method of images
+    /// ([`BoundaryData::mirror`](crate::boundary::BoundaryData::mirror)); a
+    /// condition may impose its own value instead, through
+    /// [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value).
+    /// One that gives neither is refused with
+    /// [`OxiflowError::PreconditionFailed`]: nothing is approximated in
+    /// silence.
     GhostCell(
         std::sync::Arc<dyn crate::boundary::BoundaryCondition>,
         std::sync::Arc<dyn crate::boundary::BoundaryCondition>,
@@ -460,62 +458,28 @@ pub(crate) fn truncated_wide_divergence(
 /// ghost values appended, so that every real cell's stencil (however wide)
 /// finds all its neighbors in-bounds with plain indexing — no wraparound.
 ///
-/// Each ghost value comes from [`BoundaryCondition::ghost_value`] at the
-/// depth matching its distance from the domain edge, paired with the real
-/// interior value at the *symmetric* depth (method of images — [DD-042](https://github.com/biface/oxiflow/issues/100),
-/// amendment 1): depth `k` pairs with interior index `k−1` from that edge.
-/// Every layer is derived directly from a real interior value, never from a
-/// previously computed ghost layer, so a Robin condition's exactness does
-/// not erode with depth.
+/// See [`GhostEdge::value`](ghost::GhostEdge::value) for how each ghost value
+/// follows from the condition at that end.
 pub(crate) fn ghost_padded_field(
     u: &DVector<f64>,
-    dx: f64,
     margins: (usize, usize),
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     context: &'static str,
     ctx: &ComputeContext,
 ) -> Result<Vec<f64>, OxiflowError> {
     let (margin_left, margin_right) = margins;
-    let (left_bc, right_bc) = bcs;
-    let n = u.len();
-    let mut extended = Vec::with_capacity(n + margin_left + margin_right);
+    let u = u.as_slice();
+    let mut extended = Vec::with_capacity(u.len() + margin_left + margin_right);
 
     // Left ghosts, deepest first, so the array reads left-to-right in
     // increasing physical position once `u` follows.
     for depth in (1..=margin_left).rev() {
-        let interior_at_depth = u[depth - 1];
-        let g = left_bc
-            .ghost_value(depth, interior_at_depth, dx, ctx)
-            .ok_or_else(|| OxiflowError::PreconditionFailed {
-                context,
-                message: format!(
-                    "left boundary condition ({:?}) does not supply a ghost value at depth \
-                     {depth} — FluxBoundary::GhostCell requires an exact value, not a generic \
-                     fallback",
-                    left_bc.boundary_type()
-                ),
-            })?;
-        extended.push(g);
+        extended.push(edges.lower.value(u, depth, context, ctx)?);
     }
-
-    extended.extend(u.iter().copied());
-
+    extended.extend_from_slice(u);
     for depth in 1..=margin_right {
-        let interior_at_depth = u[n - depth];
-        let g = right_bc
-            .ghost_value(depth, interior_at_depth, dx, ctx)
-            .ok_or_else(|| OxiflowError::PreconditionFailed {
-                context,
-                message: format!(
-                    "right boundary condition ({:?}) does not supply a ghost value at depth \
-                     {depth} — FluxBoundary::GhostCell requires an exact value, not a generic \
-                     fallback",
-                    right_bc.boundary_type()
-                ),
-            })?;
-        extended.push(g);
+        extended.push(edges.upper.value(u, depth, context, ctx)?);
     }
-
     Ok(extended)
 }
 
@@ -537,7 +501,7 @@ pub(crate) fn ghost_cell_wide_divergence(
     u: &DVector<f64>,
     dx: f64,
     margins: (usize, usize),
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     diag: (&'static str, &ComputeContext),
     parallel_threshold: usize,
     face_flux: impl Fn(&DVector<f64>, usize, usize) -> f64 + Sync,
@@ -545,7 +509,7 @@ pub(crate) fn ghost_cell_wide_divergence(
     let (context, ctx) = diag;
     let n = u.len();
     let margin_left = margins.0;
-    let extended = ghost_padded_field(u, dx, margins, bcs, context, ctx)?;
+    let extended = ghost_padded_field(u, margins, edges, context, ctx)?;
     let extended = DVector::from_vec(extended);
     let m = extended.len();
 
@@ -575,14 +539,14 @@ pub(crate) fn ghost_cell_wide_divergence(
     u: &DVector<f64>,
     dx: f64,
     margins: (usize, usize),
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     diag: (&'static str, &ComputeContext),
     face_flux: impl Fn(&DVector<f64>, usize, usize) -> f64,
 ) -> Result<DVector<f64>, OxiflowError> {
     let (context, ctx) = diag;
     let n = u.len();
     let margin_left = margins.0;
-    let extended = ghost_padded_field(u, dx, margins, bcs, context, ctx)?;
+    let extended = ghost_padded_field(u, margins, edges, context, ctx)?;
     let extended = DVector::from_vec(extended);
     let m = extended.len();
 
@@ -631,7 +595,7 @@ mod tests {
         }
     }
 
-    impl BoundaryCondition for FixedGhost {
+    impl crate::boundary::BoundaryCondition for FixedGhost {
         fn boundary_type(&self) -> crate::boundary::BoundaryType {
             crate::boundary::BoundaryType::Dirichlet
         }
@@ -647,7 +611,7 @@ mod tests {
             &self,
             _depth: usize,
             _interior_at_depth: f64,
-            _dx: f64,
+            _node: &crate::mesh::BoundaryNode,
             _ctx: &ComputeContext,
         ) -> Option<f64> {
             Some(self.0)
@@ -676,11 +640,13 @@ mod tests {
         let left_bc = FixedGhost(0.0);
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
+        let grid = crate::mesh::UniformGrid1D::new(u.len(), 0.0, 1.0).unwrap();
+        let edges = GhostEdges::new(&grid, &left_bc, &right_bc);
         let seq = ghost_cell_wide_divergence(
             &u,
             0.1,
             (1, 1),
-            (&left_bc, &right_bc),
+            &edges,
             ("test", &ctx),
             SEQ,
             sample_face_flux,
@@ -690,7 +656,7 @@ mod tests {
             &u,
             0.1,
             (1, 1),
-            (&left_bc, &right_bc),
+            &edges,
             ("test", &ctx),
             PAR,
             sample_face_flux,

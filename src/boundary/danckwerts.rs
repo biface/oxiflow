@@ -77,7 +77,7 @@
 //! [`ContextCalculator`]: crate::context::calculator::ContextCalculator
 //! [`ContextVariable`]: crate::context::variable::ContextVariable
 
-use crate::boundary::{BoundaryCondition, BoundarySite};
+use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
@@ -279,6 +279,17 @@ impl BoundaryCondition for DanckwertsInlet {
     /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
     /// region the mesh does not define gives no node here; `apply` reports
     /// the error.
+    /// `v u + D ∂u/∂n = v u_feed`: `v` is the speed of the flow that enters
+    /// through the region, so that the outward normal opposes it.
+    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        let u_feed = ctx.external(self.feed_variable.clone())?.as_scalar()?;
+        Ok(Some(BoundaryData::Robin {
+            alpha: self.velocity,
+            beta: self.dispersion,
+            gamma: self.velocity * u_feed,
+        }))
+    }
+
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
         site.nodes().to_vec()
     }
@@ -406,6 +417,14 @@ impl BoundaryCondition for DanckwertsOutlet {
     /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
     /// region the mesh does not define gives no node here; `apply` reports
     /// the error.
+    fn data(
+        &self,
+        _x: &[f64],
+        _ctx: &ComputeContext,
+    ) -> Result<Option<BoundaryData>, OxiflowError> {
+        Ok(Some(BoundaryData::Flux(0.0)))
+    }
+
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
         site.nodes().to_vec()
     }
@@ -684,6 +703,28 @@ mod tests {
         assert!(outlet
             .constrained_on(&Arc::new(NodeCloud::new::<1>(&[], 0.0)))
             .is_err());
+    }
+
+    // ── Data (DA-075) ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_data_state_what_apply_imposes() {
+        // On the profile `apply` leaves, v u + D ∂u/∂n = v u_feed, with the
+        // outward derivative (u0 - u1) / dx.
+        let inlet = make_inlet(1e-3, 1e-2);
+        let ctx = make_ctx_with_feed(0.8);
+        let mut state = DVector::from_element(5, 2.0);
+        inlet.apply_on(&mut state, &ctx, &make_mesh(5)).unwrap();
+        let Some(BoundaryData::Robin { alpha, beta, gamma }) = inlet.data(&[0.0], &ctx).unwrap()
+        else {
+            panic!("the inlet is a Robin condition");
+        };
+        let outward = (state[0] - state[1]) / 0.25;
+        assert!((alpha * state[0] + beta * outward - gamma).abs() < 1e-15);
+        assert_eq!(
+            DanckwertsOutlet::new().data(&[1.0], &ctx).unwrap(),
+            Some(BoundaryData::Flux(0.0))
+        );
     }
 
     // ── Boundary regions (DA-071) ────────────────────────────────────────────

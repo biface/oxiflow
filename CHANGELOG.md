@@ -44,6 +44,16 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `BoundaryRegion::Group` designates a region of such a mesh by number
   ([DA-075](https://github.com/biface/oxiflow/issues/234)); `Dirichlet`
   applies to it.
+- `BoundaryCondition::data` states what a condition imposes at a point of
+  the boundary, as a `BoundaryData`: a value, a flux ∂u/∂n or a Robin
+  combination, without any formula of a discretisation
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). `Dirichlet`,
+  `DanckwertsInlet`, `DanckwertsOutlet` and `InjectionInlet` provide it.
+- `FluxBoundary::GhostCell` accepts any condition that states its data: the
+  schemes mirror the interior values through the boundary, exactly for a
+  linear profile. `Dirichlet`, `DanckwertsInlet` and `DanckwertsOutlet`, which
+  were refused there, can now close a scheme.
 - `PhysicalModel::fields` returns the definitions of the fields of a model
   ([DA-074](https://github.com/biface/oxiflow/issues/233),
   [#235](https://github.com/biface/oxiflow/issues/235)): name,
@@ -112,6 +122,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `site.nodes()` or `site.neighbours()`, and still finds the mesh with
   `site.mesh()`. A condition on a region the mesh does not have is refused
   before the first step.
+- **Breaking:** `BoundaryCondition::ghost_value` receives the boundary node,
+  its inner neighbour and their distance as a `BoundaryNode`, in place of
+  `dx` ([#188](https://github.com/biface/oxiflow/issues/188)). It is now an
+  override, for a condition whose ghost value does not follow from its data,
+  as `InjectionInlet`.
 - **Breaking:** `SteppableSolver::step` receives a `PreparedDomain` in place
   of the domain and the calculator chain
   ([#239](https://github.com/biface/oxiflow/issues/239)). It is built once

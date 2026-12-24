@@ -84,7 +84,7 @@ use std::borrow::Cow;
 
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
-use crate::mesh::BoundaryRegion;
+use crate::mesh::{BoundaryNode, BoundaryRegion};
 use crate::model::traits::RequiresContext;
 
 pub mod danckwerts;
@@ -95,6 +95,9 @@ pub use dirichlet::Dirichlet;
 
 pub mod injection;
 pub use injection::{dirac_initial_state, InjectionInlet, TemporalInjection};
+
+mod data;
+pub use data::BoundaryData;
 
 mod site;
 pub use site::BoundarySite;
@@ -387,59 +390,51 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
         Vec::new()
     }
 
-    /// Ghost-cell value for this boundary condition, at reflection depth
-    /// `depth` ([DD-042](https://github.com/biface/oxiflow/issues/100), amendment 1).
+    /// What the condition states at the point `x` of the boundary, at the
+    /// time of `ctx` ([DA-075](https://github.com/biface/oxiflow/issues/234)):
+    /// a value, a flux or a combination of the two, without any formula of a
+    /// discretisation.
     ///
-    /// `FluxBoundary::GhostCell` (`operators::fv`, `operators::weno`) needs
-    /// values *outside* the real domain to close its face-flux computation
-    /// at the boundary — something `apply()` above does not provide, since
-    /// it only constrains real DOFs. `depth` counts ghost layers outward
-    /// from the boundary (`1` = nearest, `2` = next, ...) — `operators::fv`'s
-    /// 2-point stencil only ever needs `depth = 1`; `operators::weno`'s
-    /// wider stencils need up to `2` (`WENO3`) or `3` (`WENO5`) layers
-    /// depending on the upwind direction selected at the call site.
+    /// `ctx` holds the variables declared in `required_variables()`.
     ///
-    /// `interior_at_depth` is the real interior value at the *symmetric*
-    /// depth — the method-of-images convention: ghost layer `k` mirrors
-    /// interior node `k−1` (so `depth = 1` pairs with the nearest interior
-    /// neighbor, `depth = 2` with the next one, etc.). Each layer is derived
-    /// directly from this real interior value, not from a previously
-    /// computed ghost layer — deliberately, so that a Robin condition
-    /// stays exact at every depth instead of eroding
-    /// through repeated extrapolation. A chained scheme (each ghost derived
-    /// from the previous one) was considered and rejected for exactly this
-    /// reason — see [DD-042](https://github.com/biface/oxiflow/issues/100), amendment 1.
+    /// Defaults to `None`: the condition acts through [`apply`](Self::apply)
+    /// only, and is refused where data are needed.
     ///
-    /// Defaults to `None` — non-breaking for every existing or external
-    /// implementation. A generic Dirichlet/Neumann formula is deliberately
-    /// *not* supplied here as a fallback: a Robin condition has no generic
-    /// ghost value independent of its own α/β coefficients, and silently
-    /// approximating one for it would be wrong, not merely imprecise — see
-    /// [DD-042](https://github.com/biface/oxiflow/issues/100) for the two concrete consumers (lahar-lake, chromatography)
-    /// that motivated this method and why a generic-by-`BoundaryType`
-    /// fallback was rejected in favor of per-implementation exactness.
+    /// # Errors
     ///
-    /// A `FluxBoundary::GhostCell` referencing a BC that does not override
-    /// this method (still returns `None`), or that cannot supply the
-    /// `depth` a caller needs, must fail explicitly
-    /// (`OxiflowError::PreconditionFailed`) rather than substitute an
-    /// approximation of its own.
+    /// [`OxiflowError`] if the data cannot be computed: a missing variable, a
+    /// value that is not finite.
+    fn data(&self, x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        let _ = (x, ctx);
+        Ok(None)
+    }
+
+    /// Value the condition imposes in the ghost cell at `depth`, in place of
+    /// the one that follows from its [`data`](Self::data)
+    /// ([DD-042](https://github.com/biface/oxiflow/issues/100),
+    /// [#188](https://github.com/biface/oxiflow/issues/188)).
     ///
-    /// Takes `ctx` (added alongside [`InjectionInlet`]) so a ghost value can
-    /// depend on simulation time — the two motivating cases at [DD-042](https://github.com/biface/oxiflow/issues/100)
-    /// (lahar-lake, Danckwerts) were both steady-state, so the original
-    /// signature had no way to express a time-varying boundary; a
-    /// competitive-adsorption inlet (chromatography) needs exactly that
-    /// (an injection profile evaluated at `ctx.time()`), not a
-    /// per-implementation special case bolted on separately.
+    /// Schemes with ghost cells mirror the interior value through the
+    /// boundary ([`BoundaryData::mirror`]), which suits a condition on the
+    /// value or on the gradient. Override this method for another meaning:
+    /// [`InjectionInlet`] gives the state of the fluid that enters, whatever
+    /// the interior holds.
+    ///
+    /// # Parameters
+    ///
+    /// - `depth` — ghost layer, counted outwards from the boundary: `1` is
+    ///   the nearest.
+    /// - `interior_at_depth` — value of the interior cell it mirrors.
+    /// - `node` — the boundary node, its inner neighbour and their distance.
+    /// - `ctx` — context of the evaluation, with its time.
     fn ghost_value(
         &self,
         depth: usize,
         interior_at_depth: f64,
-        dx: f64,
+        node: &BoundaryNode,
         ctx: &ComputeContext,
     ) -> Option<f64> {
-        let _ = (depth, interior_at_depth, dx, ctx);
+        let _ = (depth, interior_at_depth, node, ctx);
         None
     }
 }
@@ -837,9 +832,12 @@ mod tests {
     #[test]
     fn ghost_value_defaults_to_none() {
         let ctx = ComputeContext::new(0.0, 0.01);
-        assert_eq!(ZeroFluxBC.ghost_value(1, 2.0, 0.1, &ctx), None);
         assert_eq!(
-            FixedInletBC { value: 0.0 }.ghost_value(2, 2.0, 0.1, &ctx),
+            ZeroFluxBC.ghost_value(1, 2.0, &BoundaryNode::new(0, 1, 0.1), &ctx),
+            None
+        );
+        assert_eq!(
+            FixedInletBC { value: 0.0 }.ghost_value(2, 2.0, &BoundaryNode::new(0, 1, 0.1), &ctx),
             None
         );
     }

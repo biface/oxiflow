@@ -77,6 +77,7 @@ use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
 use crate::operators::limiters::{LimitedFlux, Limiter};
 use crate::operators::weno::WENO3;
+use crate::operators::GhostEdges;
 use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, FluxBoundary,
     FluxDivergenceOperator,
@@ -213,7 +214,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                         u,
                         dx,
                         margins,
-                        (left_bc.as_ref(), right_bc.as_ref()),
+                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                         ("AdaptiveFlux", ctx),
                         threshold,
                         face,
@@ -225,7 +226,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                         u,
                         dx,
                         margins,
-                        (left_bc.as_ref(), right_bc.as_ref()),
+                        &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                         ("AdaptiveFlux", ctx),
                         face,
                     )?

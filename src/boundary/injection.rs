@@ -4,10 +4,8 @@
 //! [`BoundaryCondition`] that exposes one as a ghost value —
 //! [`InjectionInlet`]. Motivated by [#138](https://github.com/biface/oxiflow/issues/138) (competitive-adsorption
 //! chromatography): the inlet concentration is a genuine function of time
-//! (a pulse, a ramp, a sustained feed), not a fixed Robin/Danckwerts-style
-//! formula — see [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value)'s
-//! own docs for why that needed a signature change ([DD-042](https://github.com/biface/oxiflow/issues/100)'s two original
-//! motivating cases were both steady-state).
+//! (a pulse, a ramp, a sustained feed), read at the time of the context by
+//! [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value).
 //!
 //! ## Dirac is deliberately not one of these profiles
 //!
@@ -21,10 +19,11 @@
 //! *at the boundary as time advances* — a Dirac has nothing to evaluate
 //! past `t = 0`.
 
-use crate::boundary::{BoundaryCondition, BoundarySite, BoundaryType};
+use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
+use crate::mesh::BoundaryNode;
 use crate::model::traits::RequiresContext;
 use nalgebra::DVector;
 
@@ -192,11 +191,15 @@ impl BoundaryCondition for InjectionInlet {
         Ok(())
     }
 
+    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        Ok(Some(BoundaryData::Value(self.profile.evaluate(ctx.time()))))
+    }
+
     fn ghost_value(
         &self,
         _depth: usize,
         _interior_at_depth: f64,
-        _dx: f64,
+        _node: &BoundaryNode,
         ctx: &ComputeContext,
     ) -> Option<f64> {
         Some(self.profile.evaluate(ctx.time()))
@@ -384,12 +387,13 @@ mod tests {
             concentration: 0.2,
         };
         let inlet = InjectionInlet::new(profile);
+        let node = BoundaryNode::new(0, 1, 0.01);
 
         let ctx_inside = ComputeContext::new(0.5, 0.01);
-        assert_eq!(inlet.ghost_value(1, 0.0, 0.01, &ctx_inside), Some(0.2));
+        assert_eq!(inlet.ghost_value(1, 0.0, &node, &ctx_inside), Some(0.2));
 
         let ctx_outside = ComputeContext::new(5.0, 0.01);
-        assert_eq!(inlet.ghost_value(1, 0.0, 0.01, &ctx_outside), Some(0.0));
+        assert_eq!(inlet.ghost_value(1, 0.0, &node, &ctx_outside), Some(0.0));
     }
 
     #[test]

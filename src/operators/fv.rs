@@ -45,7 +45,6 @@ use nalgebra::DVector;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
-use crate::boundary::BoundaryCondition;
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
@@ -53,6 +52,7 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
+use crate::operators::GhostEdges;
 use crate::operators::{FluxBoundary, FluxDivergenceOperator};
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -208,21 +208,16 @@ pub(crate) fn truncated_divergence(
 }
 
 /// Computes the flux divergence using ghost-cell values supplied by real
-/// [`BoundaryCondition`]s — [`FluxBoundary::GhostCell`].
+/// boundary conditions — [`FluxBoundary::GhostCell`].
 ///
 /// Interior cells use the same centered two-face formula as
 /// [`periodic_divergence`]/[`truncated_divergence`]. The two boundary cells
-/// use a ghost value from `left_bc`/`right_bc` (via
-/// [`BoundaryCondition::ghost_value`], depth 1 — FV's 2-point stencil never
-/// needs more) as the missing neighbor, instead of wrapping (`Periodic`) or
-/// reusing an interior formula (`Truncation`) — see
-/// [`FluxBoundary::GhostCell`]'s documentation for why only this variant
-/// references real boundary physics. Fails explicitly if either BC does not
-/// override `ghost_value()` (still returns `None`) — no generic fallback is
-/// substituted ([DD-042](https://github.com/biface/oxiflow/issues/100)).
+/// use a ghost value from `edges`, at depth 1, as the missing neighbor,
+/// instead of wrapping (`Periodic`) or reusing an interior formula
+/// (`Truncation`).
 ///
 /// Only the interior loop (`1..n-1`) is a dispatch candidate — the two
-/// boundary formulas are O(1) each (one `ghost_value` lookup plus one
+/// boundary formulas are O(1) each (one ghost value plus one
 /// `face_flux` call per side), not worth Rayon's overhead at any threshold
 /// this module would pick, mirroring `CenteredLaplacian::compute_from_dx`'s
 /// identical boundary/interior split.
@@ -230,13 +225,12 @@ pub(crate) fn truncated_divergence(
 fn ghost_cell_divergence(
     u: &DVector<f64>,
     dx: f64,
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     context: &'static str,
     ctx: &ComputeContext,
     parallel_threshold: usize,
     face_flux: impl Fn(f64, f64) -> f64 + Sync,
 ) -> Result<DVector<f64>, OxiflowError> {
-    let (left_bc, right_bc) = bcs;
     let n = u.len();
     if n < 2 {
         return Err(OxiflowError::InvalidDomain(format!(
@@ -244,27 +238,8 @@ fn ghost_cell_divergence(
         )));
     }
 
-    let ghost_left =
-        left_bc
-            .ghost_value(1, u[0], dx, ctx)
-            .ok_or_else(|| OxiflowError::PreconditionFailed {
-                context,
-                message: format!(
-                    "left boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                    left_bc.boundary_type()
-                ),
-            })?;
-    let ghost_right = right_bc.ghost_value(1, u[n - 1], dx, ctx).ok_or_else(|| {
-        OxiflowError::PreconditionFailed {
-            context,
-            message: format!(
-                "right boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                right_bc.boundary_type()
-            ),
-        }
-    })?;
+    let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
+    let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
     let interior_stencil =
         |i: usize| -> f64 { (face_flux(u[i], u[i + 1]) - face_flux(u[i - 1], u[i])) / dx };
@@ -294,12 +269,11 @@ fn ghost_cell_divergence(
 fn ghost_cell_divergence(
     u: &DVector<f64>,
     dx: f64,
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     context: &'static str,
     ctx: &ComputeContext,
     face_flux: impl Fn(f64, f64) -> f64,
 ) -> Result<DVector<f64>, OxiflowError> {
-    let (left_bc, right_bc) = bcs;
     let n = u.len();
     if n < 2 {
         return Err(OxiflowError::InvalidDomain(format!(
@@ -307,27 +281,8 @@ fn ghost_cell_divergence(
         )));
     }
 
-    let ghost_left =
-        left_bc
-            .ghost_value(1, u[0], dx, ctx)
-            .ok_or_else(|| OxiflowError::PreconditionFailed {
-                context,
-                message: format!(
-                    "left boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                    left_bc.boundary_type()
-                ),
-            })?;
-    let ghost_right = right_bc.ghost_value(1, u[n - 1], dx, ctx).ok_or_else(|| {
-        OxiflowError::PreconditionFailed {
-            context,
-            message: format!(
-                "right boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                right_bc.boundary_type()
-            ),
-        }
-    })?;
+    let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
+    let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
     let mut div = DVector::zeros(n);
     for i in 1..n - 1 {
@@ -410,7 +365,7 @@ impl FluxDivergenceOperator for FVCenteredFlux {
             FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                 "FVCenteredFlux",
                 ctx,
                 threshold,
@@ -420,7 +375,7 @@ impl FluxDivergenceOperator for FVCenteredFlux {
             FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                 "FVCenteredFlux",
                 ctx,
                 face_flux,
@@ -511,7 +466,7 @@ impl FluxDivergenceOperator for FVUpwindFlux {
             FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                 "FVUpwindFlux",
                 ctx,
                 threshold,
@@ -521,7 +476,7 @@ impl FluxDivergenceOperator for FVUpwindFlux {
             FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &GhostEdges::new(mesh, left_bc.as_ref(), right_bc.as_ref()),
                 "FVUpwindFlux",
                 ctx,
                 face_flux,
@@ -591,7 +546,7 @@ mod tests {
             &self,
             _depth: usize,
             _interior_at_depth: f64,
-            _dx: f64,
+            _node: &crate::mesh::BoundaryNode,
             _ctx: &ComputeContext,
         ) -> Option<f64> {
             Some(self.0)
@@ -866,12 +821,10 @@ mod tests {
         let left_bc = FixedGhost(0.0);
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
-        let seq =
-            ghost_cell_divergence(&u, 0.1, (&left_bc, &right_bc), "test", &ctx, SEQ, face_flux)
-                .unwrap();
-        let par =
-            ghost_cell_divergence(&u, 0.1, (&left_bc, &right_bc), "test", &ctx, PAR, face_flux)
-                .unwrap();
+        let grid = mesh(u.len());
+        let edges = GhostEdges::new(&grid, &left_bc, &right_bc);
+        let seq = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, SEQ, face_flux).unwrap();
+        let par = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, PAR, face_flux).unwrap();
         assert_eq!(seq, par);
     }
 }

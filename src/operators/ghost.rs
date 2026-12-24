@@ -1,0 +1,227 @@
+//! Values outside the domain, for the schemes that close their stencil with
+//! ghost cells.
+
+use crate::boundary::BoundaryCondition;
+use crate::context::compute::ComputeContext;
+use crate::context::error::OxiflowError;
+use crate::mesh::{BoundaryNode, Discretization, Mesh, UniformGrid1D};
+
+/// One end of a 1D grid with the condition that holds there: gives the
+/// values of its ghost cells.
+pub(crate) struct GhostEdge<'a> {
+    condition: &'a dyn BoundaryCondition,
+    /// Coordinates of the end node.
+    x: &'a [f64],
+    node: BoundaryNode,
+}
+
+/// The two ends of a 1D grid.
+pub(crate) struct GhostEdges<'a> {
+    pub(crate) lower: GhostEdge<'a>,
+    pub(crate) upper: GhostEdge<'a>,
+}
+
+impl<'a> GhostEdges<'a> {
+    /// The ends of `grid`, with the condition that holds at each.
+    pub(crate) fn new(
+        grid: &'a UniformGrid1D,
+        lower: &'a dyn BoundaryCondition,
+        upper: &'a dyn BoundaryCondition,
+    ) -> Self {
+        let last = grid.n_dof() - 1;
+        let edge = |condition, node, inner| GhostEdge {
+            condition,
+            x: grid.coordinates(node),
+            node: BoundaryNode::new(node, inner, grid.characteristic_length()),
+        };
+        Self {
+            lower: edge(lower, 0, 1),
+            upper: edge(upper, last, last - 1),
+        }
+    }
+}
+
+impl GhostEdge<'_> {
+    /// The value of the ghost cell at `depth`, 1 being the nearest.
+    ///
+    /// The boundary is the outer face of the last cell
+    /// ([DD-040](https://github.com/biface/oxiflow/issues/96)): ghost cell k
+    /// mirrors interior cell k, counted from the boundary. Each depth starts
+    /// from a real value, never from another ghost cell, so that a Robin
+    /// condition stays exact at every depth.
+    ///
+    /// The condition gives the value itself if it overrides
+    /// [`BoundaryCondition::ghost_value`]; it follows from its data
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` for a condition that gives neither,
+    /// or whose data have no mirror; those of [`BoundaryCondition::data`].
+    pub(crate) fn value(
+        &self,
+        u: &[f64],
+        depth: usize,
+        context: &'static str,
+        ctx: &ComputeContext,
+    ) -> Result<f64, OxiflowError> {
+        let refuse = |why: String| OxiflowError::PreconditionFailed {
+            context,
+            message: format!(
+                "no ghost value at depth {depth} beyond node {} from its {:?} condition: {why}",
+                self.node.node,
+                self.condition.boundary_type()
+            ),
+        };
+        let offset = depth - 1;
+        let inner = if self.node.node == 0 {
+            u.get(offset)
+        } else {
+            u.len().checked_sub(depth).and_then(|i| u.get(i))
+        };
+        let inner = *inner.ok_or_else(|| refuse(format!("the field has {} cells", u.len())))?;
+        if let Some(ghost) = self.condition.ghost_value(depth, inner, &self.node, ctx) {
+            return Ok(ghost);
+        }
+        let data = self
+            .condition
+            .data(self.x, ctx)?
+            .ok_or_else(|| refuse("it exposes no data".to_string()))?;
+        let distance = (2 * depth - 1) as f64 * self.node.distance;
+        data.mirror(inner, distance)
+            .ok_or_else(|| refuse(format!("{data:?} has no mirror at distance {distance}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::boundary::{BoundaryData, BoundarySite, BoundaryType};
+    use crate::context::value::ContextValue;
+    use crate::context::variable::ContextVariable;
+    use crate::model::traits::RequiresContext;
+    use crate::operators::adaptive::AdaptiveFlux;
+    use crate::operators::fv::{FVCenteredFlux, FVUpwindFlux};
+    use crate::operators::limiters::{LimitedFlux, Limiter};
+    use crate::operators::weno::{WENO3, WENO5};
+    use crate::operators::{FluxBoundary, FluxDivergenceOperator};
+    use nalgebra::DVector;
+
+    /// A condition known by its data only.
+    #[derive(Debug)]
+    struct Stated(BoundaryData);
+
+    impl RequiresContext for Stated {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![]
+        }
+    }
+
+    impl BoundaryCondition for Stated {
+        fn boundary_type(&self) -> BoundaryType {
+            BoundaryType::Robin
+        }
+        fn apply(
+            &self,
+            _values: &mut [f64],
+            _ctx: &ComputeContext,
+            _site: &BoundarySite,
+        ) -> Result<(), OxiflowError> {
+            Ok(())
+        }
+        fn data(
+            &self,
+            _x: &[f64],
+            _ctx: &ComputeContext,
+        ) -> Result<Option<BoundaryData>, OxiflowError> {
+            Ok(Some(self.0))
+        }
+    }
+
+    type Scheme = Box<dyn FluxDivergenceOperator<MeshType = UniformGrid1D>>;
+
+    /// Every scheme of the crate, with velocity `v` and diffusion 0.05.
+    fn schemes(v: f64, b: &FluxBoundary) -> Vec<(&'static str, Scheme)> {
+        let d = 0.05;
+        let limiter = Limiter::VanLeer;
+        vec![
+            ("centered", Box::new(FVCenteredFlux::new(v, d, b.clone()))),
+            ("upwind", Box::new(FVUpwindFlux::new(v, d, b.clone()))),
+            ("WENO3", Box::new(WENO3::new(v, d, b.clone()))),
+            ("WENO5", Box::new(WENO5::new(v, d, b.clone()))),
+            (
+                "limited",
+                Box::new(LimitedFlux::new(v, d, limiter, b.clone())),
+            ),
+            (
+                "adaptive",
+                Box::new(AdaptiveFlux::new(v, d, limiter, 1.0, b.clone())),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_linear_profile_is_transported_exactly_up_to_the_ends() {
+        let grid = UniformGrid1D::new(9, 0.0, 2.0).unwrap();
+        let (h, slope) = (0.25, -0.7);
+        let u = |x: f64| 1.5 + slope * x;
+        let state = DVector::from_iterator(9, (0..9).map(|i| u(i as f64 * h)));
+        // The boundary is the outer face of the end cells.
+        let (left, right) = (u(-h / 2.0), u(2.0 + h / 2.0));
+        let robin = |value: f64, outward: f64| BoundaryData::Robin {
+            alpha: 0.8,
+            beta: 2.5,
+            gamma: 0.8 * value + 2.5 * outward,
+        };
+        let statements = [
+            (BoundaryData::Value(left), BoundaryData::Value(right)),
+            (BoundaryData::Flux(-slope), BoundaryData::Flux(slope)),
+            (robin(left, -slope), robin(right, slope)),
+        ];
+        for (lower, upper) in statements {
+            let closure = FluxBoundary::GhostCell(Arc::new(Stated(lower)), Arc::new(Stated(upper)));
+            for v in [0.6, -0.6] {
+                for (name, scheme) in schemes(v, &closure) {
+                    let divergence = scheme
+                        .apply(
+                            &ContextValue::ScalarField(state.clone()),
+                            &grid,
+                            &ComputeContext::new(0.0, 0.1),
+                        )
+                        .unwrap();
+                    for (i, d) in divergence.as_scalar_field().unwrap().iter().enumerate() {
+                        assert!(
+                            (d - v * slope).abs() < 1e-12,
+                            "{name}, v = {v}, cell {i}: {d}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_condition_without_data_or_without_mirror_is_refused() {
+        let grid = UniformGrid1D::new(5, 0.0, 1.0).unwrap();
+        let cancelling = Stated(BoundaryData::Robin {
+            alpha: 2.0,
+            beta: -0.25,
+            gamma: 1.0,
+        });
+        let edges = GhostEdges::new(&grid, &cancelling, &cancelling);
+        let ctx = ComputeContext::new(0.0, 0.1);
+        let ghost = |depth| edges.lower.value(&[1.0; 5], depth, "test", &ctx);
+        assert!(matches!(
+            ghost(1),
+            Err(OxiflowError::PreconditionFailed { .. })
+        ));
+        assert!(ghost(2).is_ok());
+        // Deeper than the field.
+        assert!(matches!(
+            ghost(6),
+            Err(OxiflowError::PreconditionFailed { .. })
+        ));
+    }
+}

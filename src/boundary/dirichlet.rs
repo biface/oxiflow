@@ -47,7 +47,7 @@
 
 use std::sync::Arc;
 
-use crate::boundary::{BoundaryCondition, BoundarySite, BoundaryType};
+use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
@@ -160,6 +160,20 @@ impl Dirichlet {
     }
 }
 
+impl Dirichlet {
+    /// The prescribed value at time `t`, refused if it is not finite.
+    fn value_at(&self, t: f64) -> Result<f64, OxiflowError> {
+        let value = self.value.at(t);
+        if !value.is_finite() {
+            return Err(OxiflowError::ExternalData(format!(
+                "Dirichlet condition on {:?}: non-finite value {value} at t = {t}",
+                self.region
+            )));
+        }
+        Ok(value)
+    }
+}
+
 impl RequiresContext for Dirichlet {
     /// None: the time comes from [`ComputeContext::time`].
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -194,14 +208,7 @@ impl BoundaryCondition for Dirichlet {
         ctx: &ComputeContext,
         site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
-        let t = ctx.time();
-        let value = self.value.at(t);
-        if !value.is_finite() {
-            return Err(OxiflowError::ExternalData(format!(
-                "Dirichlet condition on {:?}: non-finite value {value} at t = {t}",
-                self.region
-            )));
-        }
+        let value = self.value_at(ctx.time())?;
         for &i in site.nodes() {
             values[i] = value;
         }
@@ -211,6 +218,10 @@ impl BoundaryCondition for Dirichlet {
     /// The nodes of its region, set by [`apply`](Self::apply) ([DD-070](https://github.com/biface/oxiflow/issues/200)). A
     /// region the mesh does not define gives no node here; `apply` reports
     /// the error.
+    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        self.value_at(ctx.time()).map(BoundaryData::Value).map(Some)
+    }
+
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {
         site.nodes().to_vec()
     }
@@ -336,6 +347,7 @@ mod tests {
             assert!(message.contains("t = 2"), "{what}: {message}");
             assert!(message.contains("Face"), "{what}: {message}");
             assert_eq!(state, ramp(5), "{what}: state modified");
+            assert!(bc.data(&[0.0], &at(2.0)).is_err(), "{what}: data accepted");
         }
     }
 
