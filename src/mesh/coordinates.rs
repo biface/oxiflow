@@ -13,7 +13,10 @@
 //! that needs it, the homogeneous matrix of an element for instance, and
 //! never read from memory.
 
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, SVector};
+
+use crate::context::error::OxiflowError;
+use crate::mesh::affine::AffineTransformation;
 
 /// Cartesian coordinates of the nodes of a mesh
 /// ([DA-049](https://github.com/biface/oxiflow/issues/150)).
@@ -86,6 +89,48 @@ impl NodeCoordinates {
         let d = self.dimension();
         &self.points.as_slice()[i * d..][..d]
     }
+
+    /// Moves every node to its image by `transformation`, in place.
+    ///
+    /// The mesh the nodes belong to answers for what it derives from them:
+    /// its characteristic length, the orientation of its elements.
+    ///
+    /// Sequential, whatever the features: the geometry of a mesh is moved
+    /// once, when it is prepared, not at every step
+    /// ([DA-048](https://github.com/biface/oxiflow/issues/140)).
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` if the nodes do not have `D`
+    /// coordinates; they are then left unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use oxiflow::mesh::{AffineTransformation, NodeCoordinates};
+    ///
+    /// let mut nodes = NodeCoordinates::new([[0.0, 0.0], [2.0, 1.0]]);
+    /// nodes.transform(&AffineTransformation::translation([1.0, 1.0].into()))?;
+    /// assert_eq!(nodes.node(1), [3.0, 2.0]);
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn transform<const D: usize>(
+        &mut self,
+        transformation: &AffineTransformation<D>,
+    ) -> Result<(), OxiflowError> {
+        const { assert!(D >= 1, "a transformation has at least one dimension") }
+        if self.dimension() != D {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "a transformation of dimension {D} cannot move nodes of {} coordinate(s)",
+                self.dimension()
+            )));
+        }
+        for node in self.points.as_mut_slice().chunks_exact_mut(D) {
+            let image = transformation.apply_to_point(&SVector::from_column_slice(node));
+            node.copy_from_slice(image.as_slice());
+        }
+        Ok(())
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -117,6 +162,31 @@ mod tests {
         let nodes = NodeCoordinates::new::<2>([]);
         assert!(nodes.is_empty());
         assert_eq!(nodes.dimension(), 2);
+    }
+
+    #[test]
+    fn a_transformation_moves_every_node_in_place() {
+        let mut nodes = NodeCoordinates::new([[0.0, 1.0], [2.0, 3.0], [-1.0, 0.5]]);
+        let motion = AffineTransformation::<2>::rotation(0.4)
+            .then(&AffineTransformation::translation([1.0, 2.0].into()));
+        let images: Vec<_> = (0..3)
+            .map(|i| motion.apply_to_point(&SVector::from_column_slice(nodes.node(i))))
+            .collect();
+        nodes.transform(&motion).unwrap();
+        for (i, image) in images.iter().enumerate() {
+            assert_eq!(nodes.node(i), image.as_slice());
+        }
+    }
+
+    #[test]
+    fn a_transformation_of_another_dimension_is_refused() {
+        let mut nodes = NodeCoordinates::new([[0.0, 1.0]]);
+        let before = nodes.clone();
+        assert!(matches!(
+            nodes.transform(&AffineTransformation::translation([1.0].into())),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+        assert_eq!(nodes, before);
     }
 
     #[test]

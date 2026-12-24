@@ -21,6 +21,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([DA-049](https://github.com/biface/oxiflow/issues/150),
   [#236](https://github.com/biface/oxiflow/issues/236)). `UniformGrid1D`
   uses it, and a mesh implemented outside the crate can.
+- `AffineTransformation`, in `mesh`: translation, rotation, scaling and their
+  compositions, held as a `D × D` matrix and a vector
+  ([DA-049](https://github.com/biface/oxiflow/issues/150),
+  [#236](https://github.com/biface/oxiflow/issues/236)). It maps points and
+  directions, gives its homogeneous matrix on demand, and
+  `NodeCoordinates::transform` applies it to all the nodes of a mesh.
 - `PhysicalModel::fields` returns the definitions of the fields of a model
   ([DA-074](https://github.com/biface/oxiflow/issues/233),
   [#235](https://github.com/biface/oxiflow/issues/235)): name,

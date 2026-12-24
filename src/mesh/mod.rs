@@ -14,6 +14,7 @@
 //! ```text
 //! src/mesh/
 //! ├── mod.rs              — Mesh trait + public re-exports
+//! ├── affine.rs           — AffineTransformation: translation, rotation, scaling
 //! ├── coordinates.rs      — NodeCoordinates, the node storage of every mesh
 //! ├── structured/
 //! │   └── mod.rs          — UniformGrid1D (J1); nD generalisation at v0.11.5 (DD-051)
@@ -37,6 +38,7 @@
 //! neighbour. Both methods have a default for 1D meshes whose nodes are
 //! ordered along the axis.
 
+pub mod affine;
 pub mod coordinates;
 pub mod spec;
 pub mod structured;
@@ -47,6 +49,7 @@ pub mod structured;
 // ── Public re-exports ─────────────────────────────────────────────────────────
 
 pub use crate::discretization::Discretization;
+pub use affine::AffineTransformation;
 pub use coordinates::NodeCoordinates;
 pub use spec::MeshSpec;
 pub use structured::UniformGrid1D;
