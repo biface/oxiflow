@@ -23,13 +23,13 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use nalgebra::{DMatrix, DVector};
-use oxiflow::boundary::Dirichlet;
+use oxiflow::boundary::{BoundaryCondition, Dirichlet, Target};
 use oxiflow::context::{
     ComputeContext, ContextValue, ContextVariable, MultiDomainState, OxiflowError, PhysicalQuantity,
 };
 use oxiflow::coupling::{CouplingContext, CouplingOperator, Interface};
 use oxiflow::discretization::{Discretization, FieldSupport, NodalSupport};
-use oxiflow::mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D};
+use oxiflow::mesh::{BoundaryRegion, Mesh, UniformGrid1D};
 use oxiflow::model::{
     FieldDefinition, FieldRank, PhysicalModel, PointwiseField, RequiresContext, Transport,
 };
@@ -93,15 +93,12 @@ impl PhysicalModel for Acoustics {
         let u = velocity.as_vector_field()?;
         let h = ctx.supports()?.mesh().characteristic_length();
 
-        // The pressure is held at both ends: a boundary condition acts on a
-        // state of one field until #239.
+        // The balance of a node needs the velocity on both sides: the ends
+        // have none, and the conditions of the domain hold them.
         let last = p.len() - 1;
         let dp = DVector::from_fn(p.len(), |i, _| {
-            if i == 0 || i == last {
-                0.0
-            } else {
-                -BULK_MODULUS * (u[i] - u[i - 1]) / h
-            }
+            let i = i.clamp(1, last - 1);
+            -BULK_MODULUS * (u[i] - u[i - 1]) / h
         });
         let du = DMatrix::from_fn(u.nrows(), 1, |i, _| -(p[i + 1] - p[i]) / (DENSITY * h));
         Ok(ContextValue::Fields(vec![
@@ -131,12 +128,16 @@ impl PhysicalModel for Acoustics {
     }
 }
 
-/// A pipe of length 1 with `n` pressure nodes.
+/// A pipe of length 1 with `n` pressure nodes, open at both ends: the
+/// pressure is zero there, and the velocity, at the midpoints, is free.
 fn pipe(n: usize, exact: Solution) -> Domain {
     let mesh = Box::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap());
     let domain = Domain::new("pipe", Box::new(Acoustics { exact }), mesh);
     let midpoints = Midpoints(Arc::clone(&domain.mesh));
-    domain.with_field_support("velocity", FieldSupport::Nodal(Arc::new(midpoints)))
+    let open = Dirichlet::constant(BoundaryRegion::Rest, 0.0);
+    domain
+        .with_field_support("velocity", FieldSupport::Nodal(Arc::new(midpoints)))
+        .with_boundary_conditions(vec![Box::new(open.targeting(Target::field("pressure")))])
 }
 
 fn time(t_end: f64, dt: f64) -> TimeConfiguration {
@@ -264,22 +265,11 @@ fn an_adaptive_integrator_controls_the_error_of_both_fields() {
 }
 
 #[test]
-fn a_boundary_condition_refuses_a_state_of_several_fields() {
-    let end = BoundaryRegion::Face {
-        axis: 0,
-        side: FaceSide::Lower,
-    };
-    let domain =
-        pipe(N, mode).with_boundary_conditions(vec![Box::new(Dirichlet::constant(end, 0.0))]);
-    let scenario = Scenario::multi(vec![domain]).unwrap();
-    let config = SolverConfiguration::new(time(0.1, 0.01), IntegratorKind::RK4);
-    assert!(matches!(
-        RK4Solver.solve(&scenario, &config),
-        Err(OxiflowError::TypeMismatch {
-            expected: "ScalarField",
-            actual: "Fields"
-        })
-    ));
+fn a_pipe_without_its_conditions_is_not_the_same_problem() {
+    let open = pipe(N, mode).with_boundary_conditions(vec![]);
+    let state = run(&RK4Solver, open, time(0.32, 1e-3));
+    let [pressure, _] = errors(&state, N, 0.32, mode);
+    assert!(pressure > 1e-2, "{pressure:e}");
 }
 
 // ── Orchestrator ──────────────────────────────────────────────────────────────

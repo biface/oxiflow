@@ -41,6 +41,20 @@ pub enum BoundaryData {
 }
 
 impl BoundaryData {
+    /// What the condition states about $-u$, when `self` is about $u$.
+    pub(crate) fn negated(self) -> Self {
+        match self {
+            Self::Value(g) => Self::Value(-g),
+            Self::Flux(q) => Self::Flux(-q),
+            Self::Robin { alpha, beta, gamma } => Self::Robin {
+                alpha,
+                beta,
+                gamma: -gamma,
+            },
+            Self::Outflow => Self::Outflow,
+        }
+    }
+
     /// The outward derivative $\partial u/\partial n$ where the field is `u`
     /// on the boundary.
     ///

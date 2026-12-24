@@ -668,7 +668,7 @@ mod tests {
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
         let grid = crate::mesh::UniformGrid1D::new(u.len(), 0.0, 1.0).unwrap();
-        let edges = GhostEdges::new(&grid, (&left_bc, false), (&right_bc, false));
+        let edges = GhostEdges::new(&grid, (&left_bc, false, 1.0), (&right_bc, false, 1.0));
         let seq = ghost_cell_wide_divergence(
             &u,
             0.1,

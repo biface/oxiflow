@@ -135,6 +135,18 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   finite-difference operators and calculators wrap around and
   `TrapezoidalIntegral` covers the closing interval; a flux scheme accepts
   `FluxBoundary::Periodic` only, and a condition on an end is refused.
+- A boundary condition can constrain one field among several, or some of its
+  components ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)):
+  `condition.targeting(Target::field("mobile"))`, or a `Target` by quantity
+  or component indices, or the normal component of a vector field at the
+  ends of a 1D grid. Any condition takes a target, those written outside the
+  crate included.
+- Boundary conditions apply to `VectorField` states and to states with
+  several fields: `apply` receives one component at a time, without a copy.
+  `FDLaplacianCalculator::with_component` and `FDGradientCalculator` read the
+  condition of their component
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
 
 ### Changed
 

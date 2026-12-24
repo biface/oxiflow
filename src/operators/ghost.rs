@@ -19,6 +19,8 @@ pub(crate) struct GhostEdge<'a> {
     /// Whether the condition holds the end node, which is then on the
     /// boundary.
     held: bool,
+    /// See `SitedCondition::sign`.
+    sign: f64,
     /// Whether the condition is an outflow: no computed cell reads a ghost
     /// value there, see [`GhostEdges::computed_cells`].
     outflow: bool,
@@ -31,17 +33,18 @@ pub(crate) struct GhostEdges<'a> {
 }
 
 impl<'a> GhostEdges<'a> {
-    /// The ends of `grid`, with the condition at each and whether it holds
-    /// the end node.
+    /// The ends of `grid`, with the condition at each, whether it holds the
+    /// end node, and its sign.
     pub(crate) fn new(
         grid: &'a UniformGrid1D,
-        lower: (&'a dyn BoundaryCondition, bool),
-        upper: (&'a dyn BoundaryCondition, bool),
+        lower: (&'a dyn BoundaryCondition, bool, f64),
+        upper: (&'a dyn BoundaryCondition, bool, f64),
     ) -> Self {
         let last = grid.n_dof() - 1;
-        let edge = |(condition, held), node, inner| GhostEdge {
+        let edge = |(condition, held, sign), node, inner| GhostEdge {
             condition,
             held,
+            sign,
             outflow: condition.boundary_type() == BoundaryType::Outflow,
             x: grid.coordinates(node),
             node: BoundaryNode::new(node, inner, grid.characteristic_length()),
@@ -128,11 +131,19 @@ impl FluxBoundary {
         match self {
             Self::GhostCell(lower, upper) => Ok(GhostEdges::new(
                 grid,
-                (lower.as_ref(), false),
-                (upper.as_ref(), false),
+                (lower.as_ref(), false, 1.0),
+                (upper.as_ref(), false, 1.0),
             )),
             Self::Conditions => {
                 let conditions = ctx.boundary_conditions()?;
+                if !conditions.is_scalar() {
+                    return Err(refuse(
+                        "Conditions closes the scheme of a domain with one value per node; for \
+                         a field among several, or a component, give the condition of each end \
+                         with GhostCell"
+                            .to_string(),
+                    ));
+                }
                 let at = |side| {
                     let region = BoundaryRegion::Face { axis: 0, side };
                     let sited = conditions.on(&region).ok_or_else(|| {
@@ -141,7 +152,8 @@ impl FluxBoundary {
                             grid.region_name(&region)
                         ))
                     })?;
-                    Ok((sited.condition(), !sited.constrained_nodes().is_empty()))
+                    let held = !sited.constrained_nodes().is_empty();
+                    Ok((sited.condition(), held, sited.sign()))
                 };
                 Ok(GhostEdges::new(
                     grid,
@@ -201,8 +213,9 @@ impl GhostEdge<'_> {
             u.len().checked_sub(offset + 1).and_then(|i| u.get(i))
         };
         let inner = *inner.ok_or_else(|| refuse(format!("the field has {} cells", u.len())))?;
+        let inner = self.sign * inner;
         if let Some(ghost) = self.condition.ghost_value(depth, inner, &self.node, ctx) {
-            return Ok(ghost);
+            return Ok(self.sign * ghost);
         }
         let data = self
             .condition
@@ -210,6 +223,7 @@ impl GhostEdge<'_> {
             .ok_or_else(|| refuse("it exposes no data".to_string()))?;
         let distance = (depth + offset) as f64 * self.node.distance;
         data.mirror(inner, distance)
+            .map(|ghost| self.sign * ghost)
             .ok_or_else(|| refuse(format!("{data:?} has no mirror at distance {distance}")))
     }
 }
@@ -219,10 +233,15 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::boundary::{BoundaryData, BoundarySite};
+    use crate::boundary::{
+        BoundaryData, BoundarySite, Components, DomainConditions, Robin, Target,
+    };
+    use crate::context::quantity::PhysicalQuantity;
     use crate::context::value::ContextValue;
     use crate::context::variable::ContextVariable;
+    use crate::discretization::FieldSupports;
     use crate::model::traits::RequiresContext;
+    use crate::model::{FieldDefinition, FieldRank};
     use crate::operators::adaptive::AdaptiveFlux;
     use crate::operators::fv::{FVCenteredFlux, FVUpwindFlux};
     use crate::operators::limiters::{LimitedFlux, Limiter};
@@ -348,6 +367,42 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_on_the_normal_velocity_mirrors_the_component_along_the_axis() {
+        let grid: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(16, 0.0, 1.0).unwrap());
+        let velocity = [FieldDefinition::new(
+            "velocity",
+            PhysicalQuantity::velocity(),
+            FieldRank::Vector,
+        )];
+        let supports = FieldSupports::new(Arc::clone(&grid));
+        let (inlet, outlet) = (grid.region("x_min").unwrap(), grid.region("x_max").unwrap());
+        let context = |[alpha, beta, gamma]: [f64; 3], reversed: f64, components: Components| {
+            let target = Target::default().with(components);
+            let on = |region, gamma| -> Arc<dyn BoundaryCondition> {
+                let condition = Robin::constant(region, alpha, beta, gamma);
+                Arc::new(condition.targeting(target.clone()))
+            };
+            let conditions = [on(inlet, reversed * gamma), on(outlet, gamma)];
+            let conditions = DomainConditions::with_fields(&conditions, &velocity, &supports);
+            ComputeContext::new(0.0, 0.1).with_boundary_conditions(Arc::new(conditions.unwrap()))
+        };
+        let state = DVector::from_iterator(16, (0..16).map(|i| (i % 5) as f64));
+        let state = ContextValue::ScalarField(state);
+        let axis = UniformGrid1D::new(16, 0.0, 1.0).unwrap();
+        // A value, a flux, a combination of both.
+        for data in [[1.0, 0.0, 0.8], [0.0, 1.0, 0.8], [1.0, 0.5, 0.8]] {
+            let normal = context(data, -1.0, Components::Normal);
+            let along_axis = context(data, 1.0, Components::All);
+            for (name, scheme) in schemes(1.0, &FluxBoundary::Conditions) {
+                let normal = scheme.apply(&state, &axis, &normal).unwrap();
+                let along_axis = scheme.apply(&state, &axis, &along_axis).unwrap();
+                let (a, b) = (normal.as_scalar_field(), along_axis.as_scalar_field());
+                assert!((a.unwrap() - b.unwrap()).amax() < 1e-12, "{name}: {data:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_condition_without_data_or_without_mirror_is_refused() {
         let grid = UniformGrid1D::new(5, 0.0, 1.0).unwrap();
         let cancelling = Stated(BoundaryData::Robin {
@@ -355,7 +410,7 @@ mod tests {
             beta: -0.25,
             gamma: 1.0,
         });
-        let edges = GhostEdges::new(&grid, (&cancelling, false), (&cancelling, false));
+        let edges = GhostEdges::new(&grid, (&cancelling, false, 1.0), (&cancelling, false, 1.0));
         let ctx = ComputeContext::new(0.0, 0.1);
         let ghost = |depth| edges.lower.value(&[1.0; 5], depth, "test", &ctx);
         assert!(matches!(

@@ -120,6 +120,9 @@ pub use data::BoundaryData;
 pub mod outflow;
 pub use outflow::Outflow;
 
+pub mod target;
+pub use target::{Components, Target, Targeted};
+
 mod value;
 
 mod site;
@@ -258,16 +261,20 @@ pub enum BoundaryLocation {
 /// - `apply` only modifies the nodes returned by
 ///   [`constrained_nodes`](Self::constrained_nodes), if it declares any.
 ///
-/// # State variants
+/// # Fields and components
 ///
-/// `apply` receives a single field, so it applies to `ScalarField` states
-/// only: a domain whose state is a `VectorField` and that has boundary
-/// conditions attached fails with `OxiflowError::TypeMismatch` at the first
-/// derivative evaluation. The boundaries of a `VectorField` state are
-/// closed at the operator level instead, through
-/// [`Self::ghost_value`] (as in the `langmuir_multi` and `lahar_multifield`
-/// examples). Conditions applied component by component belong with the
-/// mixed finite-element spaces ([#150](https://github.com/biface/oxiflow/issues/150)).
+/// A condition is written for one value per node: `apply` receives one
+/// component of one field, without a copy. The solver calls it for each
+/// component of its [`target`](Self::target), by default every component of
+/// the only field of the domain ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+/// The conditions of a [`VectorField`](crate::context::ContextValue::VectorField)
+/// or of a state with several fields are declared as those of a scalar one,
+/// with [`targeting`](Self::targeting) to select what they constrain.
+///
+/// A field that is not on the nodes of the domain mesh, such as velocities at
+/// the midpoints of the cells, has a [`site`](BoundarySite) without nodes: a
+/// condition on it acts through its [`data`](Self::data), which the operator
+/// of that field reads in the context.
 ///
 /// # Classification
 ///
@@ -361,6 +368,23 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
         None
     }
 
+    /// The field and the components the condition constrains
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// Defaults to every component of the only field of the domain. A user
+    /// sets it with [`targeting`](Self::targeting).
+    fn target(&self) -> Target {
+        Target::default()
+    }
+
+    /// This condition, on `target` only.
+    fn targeting(self, target: Target) -> Targeted<Self>
+    where
+        Self: Sized,
+    {
+        Targeted::new(self, target)
+    }
+
     /// Applies the boundary condition to the field.
     ///
     /// Called at every derivative evaluation and by the solver drivers (see
@@ -369,8 +393,8 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
     ///
     /// # Parameters
     ///
-    /// - `values` — current field $u$, one value per unknown; modified
-    ///   in-place.
+    /// - `values` — one component of the current field $u$, one value per
+    ///   unknown; modified in-place.
     /// - `ctx`   — context holding the time, the time step and the variables
     ///   declared in `required_variables()`.
     /// - `site`  — the nodes of the [`region`](Self::region) of the

@@ -200,6 +200,7 @@ impl GridEnds {
     /// [`BoundaryCondition::data`](crate::boundary::BoundaryCondition::data).
     pub(crate) fn with_conditions(
         mesh: &dyn Mesh,
+        component: usize,
         u: &DVector<f64>,
         ctx: &ComputeContext,
     ) -> Result<Self, OxiflowError> {
@@ -209,7 +210,8 @@ impl GridEnds {
         };
         let at = |side, u_end: Option<&f64>| -> Result<Option<f64>, OxiflowError> {
             let region = BoundaryRegion::Face { axis: 0, side };
-            let (Some(sited), Some(&u_end)) = (conditions.find(&region), u_end) else {
+            let (Some(sited), Some(&u_end)) = (conditions.find(&region, None, component), u_end)
+            else {
                 return Ok(None);
             };
             if !sited.constrained_nodes().is_empty() {
@@ -219,7 +221,7 @@ impl GridEnds {
                 Some(data @ (BoundaryData::Flux(_) | BoundaryData::Robin { .. })) => data,
                 _ => return Ok(None),
             };
-            conditions.on(&region);
+            sited.mark_read(component);
             data.outward_derivative(u_end).map(Some).ok_or_else(|| {
                 OxiflowError::PreconditionFailed {
                     context: "finite-difference operator",

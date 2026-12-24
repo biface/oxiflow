@@ -13,7 +13,6 @@ use std::sync::Mutex;
 
 use nalgebra::{DMatrix, Matrix2, Vector2};
 use oxiflow::{
-    boundary::{BoundaryCondition, BoundarySite, BoundaryType},
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
         variable::ContextVariable,
@@ -333,54 +332,6 @@ fn strang_splitting_matches_its_discrete_solution_on_a_coupled_system() {
     let propagator = power(half * full * half, n_steps);
     let error = max_error(&result, |x| propagator * LinearSystem2::initial_row(x));
     assert!(error < IMPLICIT_TOLERANCE, "max error = {error:e}");
-}
-
-// ── Boundary conditions ───────────────────────────────────────────────────────
-
-/// Neumann condition that leaves the state as is.
-#[derive(Debug)]
-struct NoOpCondition;
-
-impl RequiresContext for NoOpCondition {
-    fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![]
-    }
-}
-
-impl BoundaryCondition for NoOpCondition {
-    fn boundary_type(&self) -> BoundaryType {
-        BoundaryType::Neumann
-    }
-    fn apply(
-        &self,
-        _values: &mut [f64],
-        _ctx: &ComputeContext,
-        _site: &BoundarySite,
-    ) -> Result<(), OxiflowError> {
-        Ok(())
-    }
-}
-
-#[test]
-fn boundary_condition_apply_refuses_a_vector_field_state() {
-    // `apply()` takes a single field: a VectorField state with conditions
-    // attached is refused, never silently half-applied. Its boundaries go
-    // through `ghost_value()` at the operator level instead.
-    let model = LinearSystem2::new(coupled_matrix());
-    let mut state = model.initial_state(&mesh());
-    let domain = Domain::new("with_bc", Box::new(model), Box::new(mesh()))
-        .with_boundary_conditions(vec![Box::new(NoOpCondition)]);
-    let result = ForwardEulerSolver.step(
-        &PreparedDomain::new(&domain, &[]).unwrap(),
-        &mut state,
-        &[],
-        0.0,
-        0.1,
-    );
-    assert!(
-        matches!(result, Err(OxiflowError::TypeMismatch { .. })),
-        "expected TypeMismatch, got {result:?}"
-    );
 }
 
 // ── Banded Jacobian on a VectorField (feature `sparse`) ──────────────────────

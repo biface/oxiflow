@@ -44,7 +44,6 @@ use crate::operators::fd::{
 };
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
-use nalgebra::DVector;
 
 /// Translates `operators::fd`'s `InvalidDomain` ([#47](https://github.com/biface/oxiflow/issues/47)) into this calculator's
 /// `PreconditionFailed`, preserved from before the delegation refactor.
@@ -94,23 +93,6 @@ fn grid_step(mesh: &dyn Mesh) -> Result<f64, String> {
 fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64, OxiflowError> {
     step.clone()
         .map_err(|message| OxiflowError::PreconditionFailed { context, message })
-}
-
-/// What the stencils read at the ends of `mesh`.
-///
-/// The conditions of a domain are about a field with one value per node; the
-/// component of a field with several has none yet
-/// ([#239](https://github.com/biface/oxiflow/issues/239)).
-fn grid_ends(
-    mesh: &dyn Mesh,
-    component: Option<usize>,
-    u: &DVector<f64>,
-    ctx: &ComputeContext,
-) -> Result<GridEnds, OxiflowError> {
-    match component {
-        None => GridEnds::with_conditions(mesh, u, ctx),
-        Some(_) => Ok(GridEnds::of(mesh)),
-    }
 }
 
 // ── FDGradientCalculator ──────────────────────────────────────────────────────
@@ -310,7 +292,8 @@ impl ContextCalculator for FDGradientCalculator {
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDGradientCalculator")?;
         let u = state.scalar_component(self.component)?;
-        let ends = grid_ends(self.mesh.as_ref(), self.component, &u, ctx)?;
+        let ends =
+            GridEnds::with_conditions(self.mesh.as_ref(), self.component.unwrap_or(0), &u, ctx)?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — `Arc<dyn Mesh>` here cannot produce the concrete
@@ -566,7 +549,8 @@ impl ContextCalculator for FDLaplacianCalculator {
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDLaplacianCalculator")?;
         let u = state.scalar_component(self.component)?;
-        let ends = grid_ends(self.mesh.as_ref(), self.component, &u, ctx)?;
+        let ends =
+            GridEnds::with_conditions(self.mesh.as_ref(), self.component.unwrap_or(0), &u, ctx)?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — see `FDGradientCalculator::compute()` above for why

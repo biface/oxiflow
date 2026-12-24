@@ -1,20 +1,29 @@
 //! The boundary conditions of a domain, each with where it acts.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use crate::boundary::target::{Placement, Selection};
 use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
+use crate::context::value::ContextValue;
+use crate::discretization::{FieldSupport, FieldSupports};
 use crate::mesh::{BoundaryRegion, Mesh};
+use crate::model::FieldDefinition;
 
-/// A boundary condition with the nodes of its region and those it holds.
+/// A boundary condition with the nodes of its region and those it holds, on
+/// the components of one field.
 pub struct SitedCondition {
     condition: Arc<dyn BoundaryCondition>,
+    placement: Placement,
     site: BoundarySite,
     constrained: Vec<usize>,
-    /// Whether an operator took the condition to apply it.
-    read: AtomicBool,
+    /// First node of the region on the mesh of the domain.
+    point: Option<usize>,
+    /// Components an operator took the condition for, one bit each.
+    read: AtomicU64,
 }
 
 impl SitedCondition {
@@ -28,13 +37,28 @@ impl SitedCondition {
         &self.site
     }
 
-    /// What the condition states at the first node of its region; `None`
-    /// without data, or without a node.
-    pub(crate) fn data(&self, ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
-        match self.site.nodes().first() {
-            Some(&node) => self.condition.data(self.site.mesh().coordinates(node), ctx),
-            None => Ok(None),
-        }
+    /// What the condition states about a component it constrains, at the
+    /// first node of its region; `None` without data, or without a region.
+    ///
+    /// Read it here rather than from the condition: a condition on the normal
+    /// component is about the outward direction, and this method gives what
+    /// it says of the component along the axis.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BoundaryCondition::data`].
+    pub fn data(&self, ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        let Some(point) = self.point else {
+            return Ok(None);
+        };
+        let data = self
+            .condition
+            .data(self.site.mesh().coordinates(point), ctx)?;
+        Ok(if self.placement.sign < 0.0 {
+            data.map(BoundaryData::negated)
+        } else {
+            data
+        })
     }
 
     /// The nodes whose value it sets, see
@@ -42,6 +66,102 @@ impl SitedCondition {
     pub fn constrained_nodes(&self) -> &[usize] {
         &self.constrained
     }
+
+    /// Sign of the component along the axis for a positive datum: -1 for a
+    /// condition on the normal component where the outward normal is opposite
+    /// to the axis.
+    pub(crate) fn sign(&self) -> f64 {
+        self.placement.sign
+    }
+
+    /// Takes the condition as applied to `component`.
+    pub(crate) fn mark_read(&self, component: usize) {
+        let bit = component_bit(component);
+        if self.read.load(Ordering::Relaxed) & bit == 0 {
+            self.read.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    /// Applies the condition to one component of its field.
+    fn apply(&self, values: &mut [f64], ctx: &ComputeContext) -> Result<(), OxiflowError> {
+        if self.placement.sign > 0.0 {
+            return self.condition.apply(values, ctx, &self.site);
+        }
+        // The action of the condition is about the outward direction: what it
+        // states is applied in its place.
+        if self.constrained.is_empty() {
+            return Ok(());
+        }
+        let Some(BoundaryData::Value(value)) = self.data(ctx)? else {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "BoundaryCondition::apply",
+                message: format!(
+                    "a {:?} condition holds the normal component at the lower end of an axis: \
+                     only one that states a value can",
+                    self.condition.boundary_type()
+                ),
+            });
+        };
+        for &node in &self.constrained {
+            values[node] = value;
+        }
+        Ok(())
+    }
+
+    /// The components of the target in `state`, each with its index.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::TypeMismatch` for a state that is not made of fields;
+    /// `OxiflowError::PreconditionFailed` for a component it does not have.
+    fn columns<'s>(
+        &self,
+        state: &'s mut ContextValue,
+    ) -> Result<impl Iterator<Item = &'s mut [f64]> + use<'_, 's>, OxiflowError> {
+        let field = match state {
+            ContextValue::Fields(fields) => {
+                let len = fields.len();
+                fields
+                    .get_mut(self.placement.field)
+                    .ok_or_else(|| missing("field", self.placement.field, len))?
+            }
+            single => single,
+        };
+        let (values, nodes) = match field {
+            ContextValue::VectorField(matrix) => {
+                let nodes = matrix.nrows();
+                (matrix.as_mut_slice(), nodes)
+            }
+            other => {
+                let field = other.as_scalar_field_mut()?;
+                let nodes = field.len();
+                (field.as_mut_slice(), nodes)
+            }
+        };
+        let count = values.len() / nodes.max(1);
+        let selection = &self.placement.selection;
+        if let Selection::Only(indices) = selection {
+            if let Some(&absent) = indices.iter().find(|&&i| i >= count) {
+                return Err(missing("component", absent, count));
+            }
+        }
+        let columns = values.chunks_exact_mut(nodes.max(1)).enumerate();
+        Ok(columns
+            .filter(|(component, _)| selection.contains(*component))
+            .map(|(_, values)| values))
+    }
+}
+
+fn missing(what: &str, index: usize, count: usize) -> OxiflowError {
+    OxiflowError::PreconditionFailed {
+        context: "Domain::boundary_conditions",
+        message: format!("a boundary condition is on {what} {index}, but the state has {count}"),
+    }
+}
+
+/// The bit of a component; those from 63 on share the last one.
+fn component_bit(component: usize) -> u64 {
+    1 << component.min(63)
 }
 
 /// The boundary conditions of a domain, in declaration order, resolved on its
@@ -70,72 +190,212 @@ impl SitedCondition {
 /// assert!(conditions.on(&face(FaceSide::Upper)).is_none());
 /// # Ok::<(), oxiflow::context::OxiflowError>(())
 /// ```
-pub struct DomainConditions(Vec<SitedCondition>);
+pub struct DomainConditions {
+    conditions: Vec<SitedCondition>,
+    /// Names of the fields the model defines.
+    fields: Vec<Cow<'static, str>>,
+    /// Number of components of each field, known from the first state.
+    components: OnceLock<Vec<usize>>,
+}
 
 impl DomainConditions {
-    /// Resolves `conditions` on `mesh`. A condition on
-    /// [`BoundaryRegion::Rest`] is placed on each region that no other
-    /// condition designates; on none if they designate them all.
+    /// Resolves the `conditions` of a model that does not define its fields,
+    /// on `mesh`. See [`with_fields`](Self::with_fields).
     ///
     /// # Errors
     ///
-    /// Those of [`Mesh::boundary_nodes`], for a condition on a region the
-    /// mesh does not have; `OxiflowError::InvalidDomain` for two conditions
-    /// on the rest of the boundary, and those of [`Mesh::boundary_regions`]
-    /// for one.
+    /// Those of [`with_fields`](Self::with_fields).
     pub fn new(
         conditions: &[Arc<dyn BoundaryCondition>],
         mesh: &Arc<dyn Mesh>,
     ) -> Result<Self, OxiflowError> {
-        let rest = rest_of_boundary(conditions, mesh.as_ref())?;
+        Self::with_fields(conditions, &[], &FieldSupports::new(Arc::clone(mesh)))
+    }
+
+    /// Resolves `conditions` on the `fields` of a model, placed on
+    /// `supports`.
+    ///
+    /// A condition on [`BoundaryRegion::Rest`] is placed on each region of the
+    /// boundary, for the components of its target that no other condition
+    /// constrains there; nowhere if they are all constrained.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Mesh::boundary_nodes`], for a condition on a region the
+    /// mesh does not have; `OxiflowError::InvalidDomain` for a
+    /// [`Target`](crate::boundary::Target) the model does not have and for two
+    /// conditions on the rest of the boundary of one component; those of
+    /// [`Mesh::boundary_regions`] for one.
+    pub fn with_fields(
+        conditions: &[Arc<dyn BoundaryCondition>],
+        fields: &[FieldDefinition],
+        supports: &FieldSupports,
+    ) -> Result<Self, OxiflowError> {
         let mut sited = Vec::with_capacity(conditions.len());
-        let mut place = |condition: &Arc<dyn BoundaryCondition>, site: BoundarySite| {
-            sited.push(SitedCondition {
-                constrained: condition.constrained_nodes(&site),
-                condition: Arc::clone(condition),
-                site,
-                read: AtomicBool::new(false),
-            });
+        let mut place = |condition: &Arc<dyn BoundaryCondition>, region, placement: Placement| {
+            if !placement.selection.is_empty() {
+                sited.push(site(condition, region, placement, fields, supports)?);
+            }
+            Ok::<_, OxiflowError>(())
         };
-        for condition in conditions {
-            if condition.region() == Some(BoundaryRegion::Rest) {
-                for &region in &rest {
-                    place(condition, BoundarySite::new(Arc::clone(mesh), region)?);
+        for (index, condition) in conditions.iter().enumerate() {
+            let target = condition.target();
+            let region = condition.region();
+            if region != Some(BoundaryRegion::Rest) {
+                let placement = target.resolve(region.as_ref(), fields, supports)?;
+                place(condition, region, placement)?;
+                continue;
+            }
+            for region in supports.mesh().boundary_regions()? {
+                let mut placement = target.resolve(Some(&region), fields, supports)?;
+                for (other_index, other) in conditions.iter().enumerate() {
+                    let rest = other.region() == Some(BoundaryRegion::Rest);
+                    if other_index == index || !(rest || other.region() == Some(region)) {
+                        continue;
+                    }
+                    let elsewhere = other.target().resolve(Some(&region), fields, supports)?;
+                    if elsewhere.field != placement.field {
+                        continue;
+                    }
+                    if rest && elsewhere.selection.intersects(&placement.selection) {
+                        return Err(OxiflowError::InvalidDomain(
+                            "two boundary conditions are placed on the rest of the boundary of \
+                             the same field: only one can be"
+                                .to_string(),
+                        ));
+                    }
+                    placement.selection = placement.selection.without(&elsewhere.selection);
                 }
-            } else {
-                let site = BoundarySite::of(condition.as_ref(), Arc::clone(mesh))?;
-                place(condition, site);
+                place(condition, Some(region), placement)?;
             }
         }
-        Ok(Self(sited))
+        Ok(Self {
+            conditions: sited,
+            fields: fields.iter().map(|f| f.name.clone()).collect(),
+            components: OnceLock::new(),
+        })
     }
 
     /// The conditions, in declaration order.
     pub fn iter(&self) -> std::slice::Iter<'_, SitedCondition> {
-        self.0.iter()
+        self.conditions.iter()
     }
 
-    /// The condition that holds on `region`: the one declared last, since the
-    /// conditions are applied in declaration order.
+    /// The condition that holds on `region`, for a domain whose state is one
+    /// value per node: the one declared last, since the conditions are applied
+    /// in declaration order.
     ///
     /// Call it to apply the condition. The solver takes it as read, and
     /// refuses a run in which nothing reads a condition that holds no node.
+    ///
+    /// `None` too when the domain has several fields or components, which
+    /// [`on_component`](Self::on_component) tells apart.
     pub fn on(&self, region: &BoundaryRegion) -> Option<&SitedCondition> {
-        let sited = self.find(region)?;
-        sited.read.store(true, Ordering::Relaxed);
+        self.on_component(region, None, 0)
+            .filter(|_| self.is_scalar())
+    }
+
+    /// The condition that holds on `region` for one component of the field
+    /// named `field`; `None` designates the only field of the domain.
+    ///
+    /// As [`on`](Self::on), the solver takes the condition as read, for this
+    /// component.
+    pub fn on_component(
+        &self,
+        region: &BoundaryRegion,
+        field: Option<&str>,
+        component: usize,
+    ) -> Option<&SitedCondition> {
+        let sited = self.find(region, field, component)?;
+        sited.mark_read(component);
         Some(sited)
     }
 
-    /// The condition on `region`, without taking it as read.
-    pub(crate) fn find(&self, region: &BoundaryRegion) -> Option<&SitedCondition> {
-        self.0
-            .iter()
-            .rev()
-            .find(|c| c.site.region() == Some(region))
+    /// The condition of [`on_component`](Self::on_component), without taking
+    /// it as read.
+    pub(crate) fn find(
+        &self,
+        region: &BoundaryRegion,
+        field: Option<&str>,
+        component: usize,
+    ) -> Option<&SitedCondition> {
+        let field = match field {
+            Some(name) => self.fields.iter().position(|f| f == name)?,
+            None if self.fields.len() > 1 => return None,
+            None => 0,
+        };
+        self.conditions.iter().rev().find(|c| {
+            c.site.region() == Some(region)
+                && c.placement.field == field
+                && c.placement.selection.contains(component)
+        })
+    }
+
+    /// Whether the state is one value per node, as far as is known: the
+    /// number of components of a model that does not define its fields is
+    /// that of its first state.
+    pub(crate) fn is_scalar(&self) -> bool {
+        self.fields.len() <= 1 && self.components.get().is_none_or(|c| c.as_slice() == [1])
+    }
+
+    /// Applies every condition to `state`, in declaration order, with `ctx`
+    /// holding the variables they require.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BoundaryCondition::apply`]; `OxiflowError::TypeMismatch`
+    /// for a state that is not made of fields, and
+    /// `OxiflowError::PreconditionFailed` for a component it does not have.
+    pub(crate) fn apply(
+        &self,
+        state: &mut ContextValue,
+        ctx: &ComputeContext,
+    ) -> Result<(), OxiflowError> {
+        self.components.get_or_init(|| match &*state {
+            ContextValue::Fields(fields) => fields.iter().map(component_count).collect(),
+            single => vec![component_count(single)],
+        });
+        for sited in &self.conditions {
+            for values in sited.columns(state)? {
+                sited.apply(values, ctx)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets `derivative` to zero at the nodes the conditions declare, so
+    /// that no integrator or Newton iteration moves them.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if a declared node is outside the
+    /// derivative; those of [`apply`](Self::apply) for its form.
+    pub(crate) fn hold(&self, derivative: &mut ContextValue) -> Result<(), OxiflowError> {
+        for sited in &self.conditions {
+            if sited.constrained.is_empty() {
+                continue;
+            }
+            for values in sited.columns(derivative)? {
+                let len = values.len();
+                for &i in &sited.constrained {
+                    *values
+                        .get_mut(i)
+                        .ok_or_else(|| OxiflowError::PreconditionFailed {
+                            context: "BoundaryCondition::constrained_nodes",
+                            message: format!(
+                                "node {i} is declared by a {:?} boundary condition, but the \
+                                 state has {len} nodes",
+                                sited.condition.boundary_type()
+                            ),
+                        })? = 0.0;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Checks that every condition takes effect: it holds nodes, or an
-    /// operator read what it states.
+    /// operator read what it states, for each component it constrains.
     ///
     /// A condition that states no data acts by itself, through
     /// [`BoundaryCondition::apply`]; an outflow asks for the closure every
@@ -145,23 +405,37 @@ impl DomainConditions {
     ///
     /// `OxiflowError::PreconditionFailed`, naming the condition.
     pub(crate) fn check_applied(&self, ctx: &ComputeContext) -> Result<(), OxiflowError> {
-        for sited in &self.0 {
-            if !sited.constrained.is_empty() || sited.read.load(Ordering::Relaxed) {
+        let counts = self.components.get().map_or(&[][..], Vec::as_slice);
+        for sited in &self.conditions {
+            if !sited.constrained.is_empty() {
                 continue;
             }
+            let Placement {
+                field, selection, ..
+            } = &sited.placement;
+            let read = sited.read.load(Ordering::Relaxed);
+            let count = counts.get(*field).copied().unwrap_or(1);
+            let unread =
+                (0..count).find(|&c| selection.contains(c) && read & component_bit(c) == 0);
             let data = sited.data(ctx)?.filter(|d| *d != BoundaryData::Outflow);
-            if let Some(data) = data {
+            if let (Some(component), Some(data)) = (unread, data) {
+                let mut place = sited
+                    .site
+                    .region()
+                    .map_or_else(String::new, |r| sited.site.mesh().region_name(r));
+                if let Some(name) = self.fields.get(*field) {
+                    place.push_str(&format!(", field '{name}'"));
+                }
+                if count > 1 {
+                    place.push_str(&format!(", component {component}"));
+                }
                 return Err(OxiflowError::PreconditionFailed {
                     context: "Domain::boundary_conditions",
                     message: format!(
                         "no spatial operator of this run applies the condition {data:?} on \
-                         {}; use an operator that reads the conditions of the domain \
+                         {place}; use an operator that reads the conditions of the domain \
                          (FDLaplacianCalculator, FDGradientCalculator, or a flux scheme with \
-                         FluxBoundary::Conditions)",
-                        sited
-                            .site
-                            .region()
-                            .map_or_else(String::new, |r| sited.site.mesh().region_name(r))
+                         FluxBoundary::Conditions)"
                     ),
                 });
             }
@@ -171,32 +445,50 @@ impl DomainConditions {
 
     /// Whether the domain has no boundary condition.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.conditions.is_empty()
     }
 }
 
-/// The regions of the boundary of `mesh` that no condition designates, if a
-/// condition is about them.
-fn rest_of_boundary(
-    conditions: &[Arc<dyn BoundaryCondition>],
-    mesh: &dyn Mesh,
-) -> Result<Vec<BoundaryRegion>, OxiflowError> {
-    let designated: Vec<_> = conditions.iter().filter_map(|c| c.region()).collect();
-    match designated
-        .iter()
-        .filter(|&&region| region == BoundaryRegion::Rest)
-        .count()
-    {
-        0 => Ok(Vec::new()),
-        1 => {
-            let mut regions = mesh.boundary_regions()?;
-            regions.retain(|region| !designated.contains(region));
-            Ok(regions)
-        }
-        n => Err(OxiflowError::InvalidDomain(format!(
-            "{n} boundary conditions are placed on the rest of the boundary: only one can be"
-        ))),
+fn component_count(field: &ContextValue) -> usize {
+    match field {
+        ContextValue::VectorField(matrix) => matrix.ncols(),
+        _ => 1,
     }
+}
+
+/// Places `condition` on `region`: with the nodes of the region if the field
+/// is on those of the domain mesh. Another support does not say which of its
+/// unknowns are on a region of the boundary, even if it is a mesh: the ends of
+/// a grid of midpoints are not those of the domain.
+fn site(
+    condition: &Arc<dyn BoundaryCondition>,
+    region: Option<BoundaryRegion>,
+    placement: Placement,
+    fields: &[FieldDefinition],
+    supports: &FieldSupports,
+) -> Result<SitedCondition, OxiflowError> {
+    let mesh = supports.mesh();
+    let on_nodes = match fields.get(placement.field).map(|f| supports.of(&f.name)) {
+        Some(FieldSupport::Mesh(support)) => Arc::ptr_eq(&support, mesh),
+        Some(_) => false,
+        None => true,
+    };
+    let mut site = match region {
+        Some(region) => BoundarySite::new(Arc::clone(mesh), region)?,
+        None => BoundarySite::without_nodes(Arc::clone(mesh), None),
+    };
+    let point = site.nodes().first().copied();
+    if !on_nodes {
+        site = BoundarySite::without_nodes(Arc::clone(mesh), region);
+    }
+    Ok(SitedCondition {
+        constrained: condition.constrained_nodes(&site),
+        condition: Arc::clone(condition),
+        placement,
+        site,
+        point,
+        read: AtomicU64::new(0),
+    })
 }
 
 #[cfg(test)]
@@ -265,5 +557,32 @@ mod tests {
             BoundarySite::new(square(), BoundaryRegion::Rest),
             Err(OxiflowError::PreconditionFailed { .. })
         ));
+    }
+
+    #[test]
+    fn a_state_of_several_values_needs_the_component() {
+        let grid: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
+        let end = grid.region("x_min").unwrap();
+        let resolved = || DomainConditions::new(&[held(end, 1.0)], &grid).unwrap();
+        let ctx = ComputeContext::new(0.0, 0.1);
+
+        let conditions = resolved();
+        let mut one = ContextValue::ScalarField(nalgebra::DVector::zeros(5));
+        conditions.apply(&mut one, &ctx).unwrap();
+        assert!(conditions.on(&end).is_some());
+
+        let conditions = resolved();
+        let mut two = ContextValue::VectorField(nalgebra::DMatrix::zeros(5, 2));
+        conditions.apply(&mut two, &ctx).unwrap();
+        assert!(conditions.on(&end).is_none());
+        assert!(conditions.on_component(&end, None, 1).is_some());
+        assert!(conditions.on_component(&end, Some("salt"), 1).is_none());
+
+        // A flux scheme cannot tell which component it is given.
+        let grid = UniformGrid1D::new(5, 0.0, 1.0).unwrap();
+        let ctx = ctx.with_boundary_conditions(Arc::new(conditions));
+        let closure = crate::operators::FluxBoundary::Conditions;
+        let error = closure.edges(&grid, &ctx).err().unwrap().to_string();
+        assert!(error.contains("GhostCell"), "{error}");
     }
 }

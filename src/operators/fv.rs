@@ -835,7 +835,7 @@ mod tests {
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
         let grid = mesh(u.len());
-        let edges = GhostEdges::new(&grid, (&left_bc, false), (&right_bc, false));
+        let edges = GhostEdges::new(&grid, (&left_bc, false, 1.0), (&right_bc, false, 1.0));
         let seq = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, SEQ, face_flux).unwrap();
         let par = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, PAR, face_flux).unwrap();
         assert_eq!(seq, par);

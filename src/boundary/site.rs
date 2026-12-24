@@ -77,12 +77,19 @@ impl BoundarySite {
     ) -> Result<Self, OxiflowError> {
         match condition.region() {
             Some(region) => Self::new(mesh, region),
-            None => Ok(Self {
-                mesh,
-                region: None,
-                nodes: Vec::new(),
-                neighbours: OnceLock::new(),
-            }),
+            None => Ok(Self::without_nodes(mesh, None)),
+        }
+    }
+
+    /// A site no unknown of which is known: that of a condition that
+    /// designates no region, or of a field whose support does not say which
+    /// of its unknowns are on `region`.
+    pub(crate) fn without_nodes(mesh: Arc<dyn Mesh>, region: Option<BoundaryRegion>) -> Self {
+        Self {
+            mesh,
+            region,
+            nodes: Vec::new(),
+            neighbours: OnceLock::from(Vec::new()),
         }
     }
 
@@ -97,7 +104,7 @@ impl BoundarySite {
     }
 
     /// The nodes of the region; none for a condition that designates no
-    /// region.
+    /// region, or for a field that is not on the nodes of the domain mesh.
     pub fn nodes(&self) -> &[usize] {
         &self.nodes
     }

@@ -678,7 +678,8 @@ impl Scenario {
     ///   unchecked.
     ///
     /// The boundary conditions of each domain must designate regions its mesh
-    /// has, and only one of them the rest of the boundary
+    /// has and fields its model defines, and only one of them the rest of the
+    /// boundary of a field
     /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
     ///
     /// Context requirements are not checked here: a requirement that no
@@ -697,12 +698,17 @@ impl Scenario {
     /// `OxiflowError::InvalidDomain` if the scenario has no domain, if two
     /// domains share an identifier, if an interface names a domain the
     /// scenario does not hold, if a domain's mesh is empty; the errors of
-    /// [`DomainConditions::new`]; and those of `initial_state`.
+    /// [`DomainConditions::with_fields`]; and those of `initial_state`.
     pub fn validate(&self) -> Result<(), OxiflowError> {
         self.check_structure()?;
         self.domains.iter().try_for_each(|domain| {
-            DomainConditions::new(&domain.boundary_conditions, &domain.mesh)?;
-            initial_state(domain, self.t_start).map(drop)
+            initial_state(domain, self.t_start)?;
+            DomainConditions::with_fields(
+                &domain.boundary_conditions,
+                &domain.model.fields(),
+                &domain.supports(),
+            )
+            .map(drop)
         })
     }
 

@@ -91,13 +91,17 @@ impl<'a> PreparedDomain<'a> {
     ///
     /// # Errors
     ///
-    /// Those of [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes),
-    /// for a condition on a region the mesh does not have.
+    /// Those of [`DomainConditions::with_fields`], for a condition on a
+    /// region or a field the domain does not have.
     pub fn new(
         domain: &'a Domain,
         chain: &'a [&'a dyn ContextCalculator],
     ) -> Result<Self, OxiflowError> {
-        let conditions = DomainConditions::new(&domain.boundary_conditions, &domain.mesh)?;
+        let conditions = DomainConditions::with_fields(
+            &domain.boundary_conditions,
+            &domain.model.fields(),
+            &domain.supports(),
+        )?;
         Ok(Self {
             domain,
             chain,
@@ -158,7 +162,7 @@ impl<'a> PreparedDomain<'a> {
         }
         let mut ctx = self.empty_context(t, dt);
         self.run_marked(&self.before_conditions, true, state, &mut ctx)?;
-        self.apply_boundary_conditions(state, &ctx)
+        self.conditions.apply(state, &ctx)
     }
 
     /// Evaluates `du/dt` at time `t`, following the contractual order
@@ -190,7 +194,7 @@ impl<'a> PreparedDomain<'a> {
         let mut ctx = self.empty_context(t, dt);
         if !self.conditions.is_empty() {
             self.run_marked(&self.before_conditions, true, state, &mut ctx)?;
-            self.apply_boundary_conditions(state, &ctx)?;
+            self.conditions.apply(state, &ctx)?;
         }
         self.run_marked(&self.before_conditions, false, state, &mut ctx)?;
         let mut derivative = self.domain.model.compute_physics(state, &ctx)?;
@@ -198,7 +202,7 @@ impl<'a> PreparedDomain<'a> {
             self.conditions.check_applied(&ctx)?;
             self.conditions_checked.store(true, Ordering::Relaxed);
         }
-        self.hold_constrained_nodes(&mut derivative)?;
+        self.conditions.hold(&mut derivative)?;
         Ok((derivative, ctx))
     }
 
@@ -221,54 +225,6 @@ impl<'a> PreparedDomain<'a> {
             .zip(marked)
             .filter(|(_, &mark)| mark == wanted)
             .try_for_each(|(calculator, _)| run_calculator(*calculator, state, ctx))
-    }
-
-    /// Applies every condition to `state`, in declaration order, with `ctx`
-    /// holding the variables they require. `state` must be a `ScalarField`:
-    /// see the *State variants* section of
-    /// [`BoundaryCondition`](crate::boundary::BoundaryCondition).
-    fn apply_boundary_conditions(
-        &self,
-        state: &mut ContextValue,
-        ctx: &ComputeContext,
-    ) -> Result<(), OxiflowError> {
-        let values = state.as_scalar_field_mut()?.as_mut_slice();
-        self.conditions
-            .iter()
-            .try_for_each(|c| c.condition().apply(values, ctx, c.site()))
-    }
-
-    /// Sets `derivative` to zero at the nodes the conditions declare, so
-    /// that no integrator or Newton iteration moves them.
-    ///
-    /// # Errors
-    ///
-    /// `OxiflowError::PreconditionFailed` if a declared node is outside the
-    /// derivative; `OxiflowError::TypeMismatch` if a condition declares
-    /// nodes and the derivative is not a `ScalarField`.
-    fn hold_constrained_nodes(&self, derivative: &mut ContextValue) -> Result<(), OxiflowError> {
-        for c in self
-            .conditions
-            .iter()
-            .filter(|c| !c.constrained_nodes().is_empty())
-        {
-            let field = derivative.as_scalar_field_mut()?;
-            let len = field.len();
-            for &i in c.constrained_nodes() {
-                if i >= len {
-                    return Err(OxiflowError::PreconditionFailed {
-                        context: "BoundaryCondition::constrained_nodes",
-                        message: format!(
-                            "node {i} is declared by a {:?} boundary condition, but the state \
-                             has {len} nodes",
-                            c.condition().boundary_type()
-                        ),
-                    });
-                }
-                field[i] = 0.0;
-            }
-        }
-        Ok(())
     }
 
     /// For each calculator of the chain, whether it runs before the
