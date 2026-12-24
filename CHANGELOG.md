@@ -128,6 +128,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `BoundaryRegion::Rest` places a condition on every region that no other
   condition of the domain designates
   ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `UniformGrid1D::periodic`: a grid on a ring, without a boundary, and
+  `Mesh::period`, where the operators read that an axis repeats itself
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). On it, the
+  finite-difference operators and calculators wrap around and
+  `TrapezoidalIntegral` covers the closing interval; a flux scheme accepts
+  `FluxBoundary::Periodic` only, and a condition on an end is refused.
 
 ### Changed
 

@@ -200,6 +200,11 @@ fn default_face(
             )))
         }
     };
+    if mesh.period(0).is_some() {
+        return Err(refuse(format!(
+            "{region} does not exist: the mesh is periodic along axis 0"
+        )));
+    }
     let n = mesh.n_dof();
     if n < min_nodes {
         return Err(refuse(format!(
@@ -281,6 +286,17 @@ pub trait Mesh: Discretization {
     /// the smallest height of its elements.
     fn characteristic_length(&self) -> f64;
 
+    /// The length after which the mesh repeats itself along `axis`; `None`,
+    /// the default, for an axis with two ends
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// A periodic axis has no boundary: along it, the first node follows the
+    /// last one, and no node is repeated. The operators read here whether to
+    /// wrap around.
+    fn period(&self, _axis: usize) -> Option<f64> {
+        None
+    }
+
     /// Nodes of the boundary `region` ([DA-071](https://github.com/biface/oxiflow/issues/203)).
     ///
     /// The default implementation covers the two faces of a 1D mesh, normal
@@ -353,7 +369,8 @@ pub trait Mesh: Discretization {
     /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
     ///
     /// The default implementation gives the two faces of a 1D mesh, as
-    /// [`boundary_nodes`](Self::boundary_nodes) does. A mesh that defines
+    /// [`boundary_nodes`](Self::boundary_nodes) does, or none if it is
+    /// periodic. A mesh that defines
     /// other regions overrides both.
     ///
     /// # Errors
@@ -370,6 +387,9 @@ pub trait Mesh: Discretization {
                      implementation covers 1D meshes only, got spatial_dimension = {dimension}"
                 ),
             });
+        }
+        if self.period(0).is_some() {
+            return Ok(Vec::new());
         }
         Ok([FaceSide::Lower, FaceSide::Upper]
             .map(|side| BoundaryRegion::Face { axis: 0, side })
@@ -411,12 +431,14 @@ pub trait Mesh: Discretization {
             .copied()
             .ok_or_else(|| {
                 let names: Vec<_> = regions.iter().map(|r| self.region_name(r)).collect();
+                let known = if names.is_empty() {
+                    "it has none".to_string()
+                } else {
+                    format!("there are: {}", names.join(", "))
+                };
                 OxiflowError::PreconditionFailed {
                     context: "Mesh::region",
-                    message: format!(
-                        "no region of the boundary is named '{name}'; there are: {}",
-                        names.join(", ")
-                    ),
+                    message: format!("no region of the boundary is named '{name}'; {known}"),
                 }
             })
     }
@@ -503,6 +525,10 @@ impl<M: Mesh + ?Sized> Mesh for std::sync::Arc<M> {
         (**self).boundary_neighbours(region)
     }
 
+    fn period(&self, axis: usize) -> Option<f64> {
+        (**self).period(axis)
+    }
+
     fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {
         (**self).boundary_regions()
     }
@@ -540,7 +566,8 @@ pub(crate) const SPACING_TOLERANCE: f64 = 1e-6;
 ///
 /// The gaps are compared with `characteristic_length()`, not with their mean:
 /// callers use the returned value as the stencil step, so a mesh with uniform
-/// nodes but a different declared length must be rejected as well. A positive
+/// nodes but a different declared length must be rejected as well. The gap that
+/// closes a periodic mesh is one of them. A positive
 /// reference also rules out nodes in decreasing order.
 ///
 /// Cost is `O(n_dof)`; callers on a hot path resolve it once and store the
@@ -557,7 +584,11 @@ pub(crate) fn uniform_spacing(mesh: &dyn Mesh) -> Option<f64> {
         let gap = mesh.coordinates(i + 1)[0] - mesh.coordinates(i)[0];
         (gap - step).abs() <= bound
     });
-    uniform.then_some(step)
+    let closed = mesh.period(0).is_none_or(|period| {
+        let gap = period - (mesh.coordinates(n - 1)[0] - mesh.coordinates(0)[0]);
+        (gap - step).abs() <= bound
+    });
+    (uniform && closed).then_some(step)
 }
 
 // ── Test mesh ─────────────────────────────────────────────────────────────────

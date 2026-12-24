@@ -89,6 +89,26 @@ pub(crate) fn close_outflows(divergence: &mut [f64], computed: &Range<usize>) {
 }
 
 impl FluxBoundary {
+    /// Checks that a periodic `grid` is closed by
+    /// [`FluxBoundary::Periodic`]: the other treatments would place two ends
+    /// on it.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed`.
+    pub(crate) fn check_on(&self, grid: &UniformGrid1D) -> Result<(), OxiflowError> {
+        if grid.period(0).is_some() && !matches!(self, Self::Periodic) {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "FluxBoundary",
+                message: format!(
+                    "{self:?} closes the ends of a grid, and this one is periodic: use \
+                     FluxBoundary::Periodic"
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// The ends of `grid` for the variants that use ghost cells.
     ///
     /// # Errors
@@ -300,6 +320,30 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_periodic_grid_accepts_the_periodic_closure_only() {
+        let ring = UniformGrid1D::periodic(16, 0.0, 1.0).unwrap();
+        let state = DVector::from_iterator(16, (0..16).map(|i| (i % 5) as f64));
+        let state = ContextValue::ScalarField(state);
+        let ctx = ComputeContext::new(0.0, 0.1);
+        let stated = || Arc::new(Stated(BoundaryData::Value(0.0)));
+        for refused in [
+            FluxBoundary::Truncation,
+            FluxBoundary::Conditions,
+            FluxBoundary::GhostCell(stated(), stated()),
+        ] {
+            for (name, scheme) in schemes(1.0, &refused) {
+                let error = scheme.apply(&state, &ring, &ctx).unwrap_err();
+                assert!(error.to_string().contains("is periodic"), "{name}: {error}");
+            }
+        }
+        for (name, scheme) in schemes(1.0, &FluxBoundary::Periodic) {
+            let divergence = scheme.apply(&state, &ring, &ctx).unwrap();
+            let total = divergence.as_scalar_field().unwrap().sum();
+            assert!(total.abs() < 1e-9, "{name}: {total}");
         }
     }
 

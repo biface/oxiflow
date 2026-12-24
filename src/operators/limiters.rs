@@ -225,6 +225,7 @@ impl FluxDivergenceOperator for LimitedFlux {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let u = field.as_scalar_field()?;
+        self.boundary.check_on(mesh)?;
         let dx = mesh.characteristic_length();
 
         let div = match &self.boundary {

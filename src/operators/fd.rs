@@ -93,26 +93,101 @@ pub(crate) fn default_parallel_threshold() -> usize {
     49_999
 }
 
-// ── EndDerivatives ────────────────────────────────────────────────────────────
+// ── GridEnds ──────────────────────────────────────────────────────────────────
 
-/// Outward derivatives $\partial u/\partial n$ that the boundary conditions
-/// impose at the two end nodes of a 1D grid
-/// ([DA-075](https://github.com/biface/oxiflow/issues/234)); `None` at an end
-/// without a condition on the flux, where the stencils are one-sided.
+/// What the stencils read beyond the first and the last node of a 1D grid
+/// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
 ///
-/// With a derivative `g`, the stencils read the node that is missing outside
+/// `lower` and `upper` are the outward derivatives $\partial u/\partial n$
+/// that the boundary conditions impose there; `None` at an end without a
+/// condition on the flux, where the stencils are one-sided. With a
+/// derivative `g`, the stencils read the node that is missing outside
 /// at distance `dx`, `u[1] + 2·dx·g` at the lower end. The Laplacian of the
 /// end node is then the balance of its half cell,
 /// `2·(u[1] − u[0])/dx² + 2·g/dx`: second order, and no quantity is gained
 /// or lost at the boundary.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct EndDerivatives {
-    pub(crate) lower: Option<f64>,
-    pub(crate) upper: Option<f64>,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum GridEnds {
+    /// Two ends, each with the derivative imposed there.
+    Open {
+        lower: Option<f64>,
+        upper: Option<f64>,
+    },
+    /// None: the first node follows the last one.
+    Periodic,
 }
 
-impl EndDerivatives {
-    /// Those the conditions of `ctx` impose on the field `u`.
+impl GridEnds {
+    /// Those of `mesh` without any condition.
+    pub(crate) fn of(mesh: &dyn Mesh) -> Self {
+        match mesh.period(0) {
+            Some(_) => Self::Periodic,
+            None => Self::Open {
+                lower: None,
+                upper: None,
+            },
+        }
+    }
+
+    /// The one-sided differences that reach outside: the backward one at the
+    /// first node and the forward one at the last. The other one-sided
+    /// difference stands in for them at a free end.
+    fn one_sided(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
+        let n = u.len();
+        match *self {
+            Self::Open { lower, upper } => (
+                lower.map_or((u[1] - u[0]) / dx, |g| (u[0] - u[1]) / dx - 2.0 * g),
+                upper.map_or((u[n - 1] - u[n - 2]) / dx, |g| {
+                    (u[n - 2] - u[n - 1]) / dx + 2.0 * g
+                }),
+            ),
+            Self::Periodic => {
+                let closing = (u[0] - u[n - 1]) / dx;
+                (closing, closing)
+            }
+        }
+    }
+
+    /// The centered gradient at the two end nodes: the imposed derivative
+    /// along the axis, or a 1st-order one-sided difference.
+    fn centered(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
+        let n = u.len();
+        match *self {
+            Self::Open { lower, upper } => (
+                lower.map_or((u[1] - u[0]) / dx, |g| -g),
+                upper.unwrap_or((u[n - 1] - u[n - 2]) / dx),
+            ),
+            Self::Periodic => (
+                (u[1] - u[n - 1]) / (2.0 * dx),
+                (u[0] - u[n - 2]) / (2.0 * dx),
+            ),
+        }
+    }
+
+    /// The Laplacian at the two end nodes: balance of the half cell with an
+    /// imposed derivative, one-sided stencil on three nodes otherwise.
+    fn laplacian(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
+        let (n, dx2) = (u.len(), dx * dx);
+        match *self {
+            Self::Open { lower, upper } => (
+                match lower {
+                    Some(g) => 2.0 * (u[1] - u[0]) / dx2 + 2.0 * g / dx,
+                    None => (u[0] - 2.0 * u[1] + u[2]) / dx2,
+                },
+                match upper {
+                    Some(g) => 2.0 * (u[n - 2] - u[n - 1]) / dx2 + 2.0 * g / dx,
+                    None => (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2,
+                },
+            ),
+            Self::Periodic => (
+                (u[n - 1] - 2.0 * u[0] + u[1]) / dx2,
+                (u[n - 2] - 2.0 * u[n - 1] + u[0]) / dx2,
+            ),
+        }
+    }
+
+    /// Those of `mesh`, with the derivatives the conditions of `ctx` impose
+    /// on the field `u`.
     ///
     /// A condition that holds its node, or that states a value, imposes no
     /// derivative. A context without conditions, outside the engine, has none
@@ -123,9 +198,14 @@ impl EndDerivatives {
     /// `OxiflowError::PreconditionFailed` for a Robin condition without its
     /// gradient term; those of
     /// [`BoundaryCondition::data`](crate::boundary::BoundaryCondition::data).
-    pub(crate) fn imposed_on(u: &DVector<f64>, ctx: &ComputeContext) -> Result<Self, OxiflowError> {
-        let Ok(conditions) = ctx.boundary_conditions() else {
-            return Ok(Self::default());
+    pub(crate) fn with_conditions(
+        mesh: &dyn Mesh,
+        u: &DVector<f64>,
+        ctx: &ComputeContext,
+    ) -> Result<Self, OxiflowError> {
+        let free = Self::of(mesh);
+        let (Self::Open { .. }, Ok(conditions)) = (free, ctx.boundary_conditions()) else {
+            return Ok(free);
         };
         let at = |side, u_end: Option<&f64>| -> Result<Option<f64>, OxiflowError> {
             let region = BoundaryRegion::Face { axis: 0, side };
@@ -144,13 +224,13 @@ impl EndDerivatives {
                 OxiflowError::PreconditionFailed {
                     context: "finite-difference operator",
                     message: format!(
-                        "{data:?} on {region:?} sets no derivative; a condition on the value \
+                        "{data:?} on {region} sets no derivative; a condition on the value \
                          alone is a Dirichlet condition"
                     ),
                 }
             })
         };
-        Ok(Self {
+        Ok(Self::Open {
             lower: at(FaceSide::Lower, u.as_slice().first())?,
             upper: at(FaceSide::Upper, u.as_slice().last())?,
         })
@@ -162,9 +242,11 @@ impl EndDerivatives {
 /// Direction of a 1st-order upwind (decentered) stencil.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
-    /// `(u[i+1] − u[i]) / dx`; falls back to `Backward` at the last node.
+    /// `(u[i+1] − u[i]) / dx`; at the last node, wraps around on a periodic
+    /// grid and falls back to `Backward` otherwise.
     Forward,
-    /// `(u[i] − u[i−1]) / dx`; falls back to `Forward` at the first node.
+    /// `(u[i] − u[i−1]) / dx`; at the first node, wraps around on a periodic
+    /// grid and falls back to `Forward` otherwise.
     Backward,
 }
 
@@ -199,7 +281,7 @@ impl UpwindGradient {
     pub(crate) fn compute_from_dx(
         u: &DVector<f64>,
         dx: f64,
-        ends: EndDerivatives,
+        ends: GridEnds,
         direction: Direction,
         parallel_threshold: usize,
     ) -> Result<DVector<f64>, OxiflowError> {
@@ -210,14 +292,7 @@ impl UpwindGradient {
             )));
         }
 
-        // The value read beyond an end: from the imposed derivative, or the
-        // other one-sided difference.
-        let first = ends
-            .lower
-            .map_or((u[1] - u[0]) / dx, |g| (u[0] - u[1]) / dx - 2.0 * g);
-        let last = ends.upper.map_or((u[n - 1] - u[n - 2]) / dx, |g| {
-            (u[n - 2] - u[n - 1]) / dx + 2.0 * g
-        });
+        let (first, last) = ends.one_sided(u, dx);
 
         let stencil = |i: usize| -> f64 {
             match direction {
@@ -257,7 +332,7 @@ impl UpwindGradient {
     pub(crate) fn compute_from_dx(
         u: &DVector<f64>,
         dx: f64,
-        ends: EndDerivatives,
+        ends: GridEnds,
         direction: Direction,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
@@ -267,14 +342,7 @@ impl UpwindGradient {
             )));
         }
 
-        // The value read beyond an end: from the imposed derivative, or the
-        // other one-sided difference.
-        let first = ends
-            .lower
-            .map_or((u[1] - u[0]) / dx, |g| (u[0] - u[1]) / dx - 2.0 * g);
-        let last = ends.upper.map_or((u[n - 1] - u[n - 2]) / dx, |g| {
-            (u[n - 2] - u[n - 1]) / dx + 2.0 * g
-        });
+        let (first, last) = ends.one_sided(u, dx);
 
         let mut grad = DVector::zeros(n);
         for i in 0..n {
@@ -313,12 +381,12 @@ impl DiscreteOperator for UpwindGradient {
         let grad = Self::compute_from_dx(
             u,
             dx,
-            EndDerivatives::default(),
+            GridEnds::of(mesh),
             self.direction,
             default_parallel_threshold(),
         )?;
         #[cfg(not(feature = "parallel"))]
-        let grad = Self::compute_from_dx(u, dx, EndDerivatives::default(), self.direction)?;
+        let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh), self.direction)?;
         Ok(ContextValue::ScalarField(grad))
     }
 }
@@ -327,7 +395,8 @@ impl DiscreteOperator for UpwindGradient {
 
 /// 2nd-order centered gradient — diffusion-dominant schemes.
 ///
-/// Boundary nodes fall back to a 1st-order one-sided stencil (same posture
+/// On a periodic grid, the stencil wraps around. Otherwise, boundary nodes
+/// fall back to a 1st-order one-sided stencil (same posture
 /// as `FDScheme::Central` prior to this refactor).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CenteredGradient;
@@ -346,7 +415,7 @@ impl CenteredGradient {
     pub(crate) fn compute_from_dx(
         u: &DVector<f64>,
         dx: f64,
-        ends: EndDerivatives,
+        ends: GridEnds,
         parallel_threshold: usize,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
@@ -356,10 +425,7 @@ impl CenteredGradient {
             )));
         }
 
-        // The imposed derivative along the axis, or a 1st-order one-sided
-        // difference.
-        let first = ends.lower.map_or((u[1] - u[0]) / dx, |g| -g);
-        let last = ends.upper.unwrap_or((u[n - 1] - u[n - 2]) / dx);
+        let (first, last) = ends.centered(u, dx);
 
         let stencil = |i: usize| -> f64 {
             if i == 0 {
@@ -390,7 +456,7 @@ impl CenteredGradient {
     pub(crate) fn compute_from_dx(
         u: &DVector<f64>,
         dx: f64,
-        ends: EndDerivatives,
+        ends: GridEnds,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
         if n < 2 {
@@ -399,8 +465,7 @@ impl CenteredGradient {
             )));
         }
 
-        let first = ends.lower.map_or((u[1] - u[0]) / dx, |g| -g);
-        let last = ends.upper.unwrap_or((u[n - 1] - u[n - 2]) / dx);
+        let (first, last) = ends.centered(u, dx);
 
         let mut grad = DVector::zeros(n);
         for i in 0..n {
@@ -427,14 +492,9 @@ impl DiscreteOperator for CenteredGradient {
         let u = field.as_scalar_field()?;
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
-        let grad = Self::compute_from_dx(
-            u,
-            dx,
-            EndDerivatives::default(),
-            default_parallel_threshold(),
-        )?;
+        let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh), default_parallel_threshold())?;
         #[cfg(not(feature = "parallel"))]
-        let grad = Self::compute_from_dx(u, dx, EndDerivatives::default())?;
+        let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh))?;
         Ok(ContextValue::ScalarField(grad))
     }
 }
@@ -443,7 +503,8 @@ impl DiscreteOperator for CenteredGradient {
 
 /// 2nd-order centered Laplacian `∇²u = d²u/dx²`.
 ///
-/// Boundary nodes use a 1st-order one-sided 3-point stencil (same posture as
+/// On a periodic grid, the stencil wraps around. Otherwise, boundary nodes
+/// use a 1st-order one-sided 3-point stencil (same posture as
 /// `FDLaplacianCalculator` prior to this refactor).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CenteredLaplacian;
@@ -466,7 +527,7 @@ impl CenteredLaplacian {
     pub(crate) fn compute_from_dx(
         u: &DVector<f64>,
         dx: f64,
-        ends: EndDerivatives,
+        ends: GridEnds,
         parallel_threshold: usize,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
@@ -479,16 +540,7 @@ impl CenteredLaplacian {
         let dx2 = dx * dx;
         let mut lap = DVector::zeros(n);
 
-        // Balance of the half cell with an imposed derivative, one-sided
-        // stencil on three nodes otherwise.
-        lap[0] = match ends.lower {
-            Some(g) => 2.0 * (u[1] - u[0]) / dx2 + 2.0 * g / dx,
-            None => (u[0] - 2.0 * u[1] + u[2]) / dx2,
-        };
-        lap[n - 1] = match ends.upper {
-            Some(g) => 2.0 * (u[n - 2] - u[n - 1]) / dx2 + 2.0 * g / dx,
-            None => (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2,
-        };
+        (lap[0], lap[n - 1]) = ends.laplacian(u, dx);
 
         let interior_stencil = |i: usize| -> f64 { (u[i - 1] - 2.0 * u[i] + u[i + 1]) / dx2 };
 
@@ -520,7 +572,7 @@ impl CenteredLaplacian {
     pub(crate) fn compute_from_dx(
         u: &DVector<f64>,
         dx: f64,
-        ends: EndDerivatives,
+        ends: GridEnds,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
         if n < 3 {
@@ -532,14 +584,7 @@ impl CenteredLaplacian {
         let dx2 = dx * dx;
         let mut lap = DVector::zeros(n);
 
-        lap[0] = match ends.lower {
-            Some(g) => 2.0 * (u[1] - u[0]) / dx2 + 2.0 * g / dx,
-            None => (u[0] - 2.0 * u[1] + u[2]) / dx2,
-        };
-        lap[n - 1] = match ends.upper {
-            Some(g) => 2.0 * (u[n - 2] - u[n - 1]) / dx2 + 2.0 * g / dx,
-            None => (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2,
-        };
+        (lap[0], lap[n - 1]) = ends.laplacian(u, dx);
 
         for i in 1..n - 1 {
             lap[i] = (u[i - 1] - 2.0 * u[i] + u[i + 1]) / dx2;
@@ -560,14 +605,9 @@ impl DiscreteOperator for CenteredLaplacian {
         let u = field.as_scalar_field()?;
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
-        let lap = Self::compute_from_dx(
-            u,
-            dx,
-            EndDerivatives::default(),
-            default_parallel_threshold(),
-        )?;
+        let lap = Self::compute_from_dx(u, dx, GridEnds::of(mesh), default_parallel_threshold())?;
         #[cfg(not(feature = "parallel"))]
-        let lap = Self::compute_from_dx(u, dx, EndDerivatives::default())?;
+        let lap = Self::compute_from_dx(u, dx, GridEnds::of(mesh))?;
         Ok(ContextValue::ScalarField(lap))
     }
 }
@@ -578,7 +618,7 @@ impl DiscreteOperator for CenteredLaplacian {
 mod tests {
     use super::*;
 
-    const NO_ENDS: EndDerivatives = EndDerivatives {
+    const NO_ENDS: GridEnds = GridEnds::Open {
         lower: None,
         upper: None,
     };
@@ -594,7 +634,7 @@ mod tests {
                 3.0 * x * x - x + 2.0
             }),
         );
-        let ends = EndDerivatives {
+        let ends = GridEnds::Open {
             lower: Some(1.0),
             upper: Some(11.0),
         };
@@ -616,7 +656,7 @@ mod tests {
 
         // The decentred differences are exact on a linear field.
         let u = DVector::from_iterator(9, (0..9).map(|i| 1.0 - 2.0 * i as f64 * dx));
-        let ends = EndDerivatives {
+        let ends = GridEnds::Open {
             lower: Some(2.0),
             upper: Some(-2.0),
         };

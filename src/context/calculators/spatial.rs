@@ -40,7 +40,7 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::{uniform_spacing, Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 use crate::operators::fd::{
-    CenteredGradient, CenteredLaplacian, Direction, EndDerivatives, UpwindGradient,
+    CenteredGradient, CenteredLaplacian, Direction, GridEnds, UpwindGradient,
 };
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
@@ -96,19 +96,20 @@ fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64,
         .map_err(|message| OxiflowError::PreconditionFailed { context, message })
 }
 
-/// Derivatives the boundary conditions of the domain impose at the ends.
+/// What the stencils read at the ends of `mesh`.
 ///
 /// The conditions of a domain are about a field with one value per node; the
 /// component of a field with several has none yet
 /// ([#239](https://github.com/biface/oxiflow/issues/239)).
-fn imposed_ends(
+fn grid_ends(
+    mesh: &dyn Mesh,
     component: Option<usize>,
     u: &DVector<f64>,
     ctx: &ComputeContext,
-) -> Result<EndDerivatives, OxiflowError> {
+) -> Result<GridEnds, OxiflowError> {
     match component {
-        None => EndDerivatives::imposed_on(u, ctx),
-        Some(_) => Ok(EndDerivatives::default()),
+        None => GridEnds::with_conditions(mesh, u, ctx),
+        Some(_) => Ok(GridEnds::of(mesh)),
     }
 }
 
@@ -142,6 +143,9 @@ fn imposed_ends(
 /// a [`Robin`](crate::boundary::Robin) condition, the derivative it imposes
 /// gives the value beyond the end, and the interior formula applies; the
 /// central gradient there is the imposed derivative.
+///
+/// On a periodic mesh ([`Mesh::period`]), the interior formula applies at
+/// every node and wraps around.
 ///
 /// # Examples
 ///
@@ -306,7 +310,7 @@ impl ContextCalculator for FDGradientCalculator {
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDGradientCalculator")?;
         let u = state.scalar_component(self.component)?;
-        let ends = imposed_ends(self.component, &u, ctx)?;
+        let ends = grid_ends(self.mesh.as_ref(), self.component, &u, ctx)?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — `Arc<dyn Mesh>` here cannot produce the concrete
@@ -388,6 +392,9 @@ impl ContextCalculator for FDGradientCalculator {
 /// a [`Robin`](crate::boundary::Robin) condition, the balance of the half cell
 /// with the outward derivative `g` it imposes, of second order and
 /// conservative: `2(u[1] − u[0]) / dx² + 2g / dx` at `i = 0`.
+///
+/// On a periodic mesh ([`Mesh::period`]), the interior formula applies at
+/// every node and wraps around.
 ///
 /// # Supported meshes
 ///
@@ -559,7 +566,7 @@ impl ContextCalculator for FDLaplacianCalculator {
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDLaplacianCalculator")?;
         let u = state.scalar_component(self.component)?;
-        let ends = imposed_ends(self.component, &u, ctx)?;
+        let ends = grid_ends(self.mesh.as_ref(), self.component, &u, ctx)?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — see `FDGradientCalculator::compute()` above for why

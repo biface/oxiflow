@@ -205,6 +205,11 @@ pub enum FluxBoundary {
     /// FV — the sum of per-cell flux divergences telescopes to zero, since
     /// every internal face flux is counted once as a `+` contribution (its
     /// left cell) and once as a `−` contribution (its right cell).
+    ///
+    /// The one treatment a periodic grid accepts
+    /// ([`UniformGrid1D::periodic`](crate::mesh::UniformGrid1D::periodic)).
+    /// On a grid with two ends, it joins them:
+    /// the ring is then one spacing longer than the grid.
     Periodic,
 
     /// One-sided (decentered) fallback at the two boundary cells — no wrap,

@@ -19,7 +19,9 @@ use crate::model::traits::RequiresContext;
 /// $$I = \int_\Omega u \, dx \approx \sum_{i=0}^{n-2} \frac{u_i + u_{i+1}}{2} \Delta x_i$$
 ///
 /// where $\Delta x_i = x_{i+1} - x_i$ is taken from the mesh coordinates.
-/// This works correctly for both uniform and non-uniform 1D meshes.
+/// This works correctly for both uniform and non-uniform 1D meshes. On a
+/// periodic mesh, the sum also covers the interval from the last node to the
+/// first.
 ///
 /// The result is exposed under a user-chosen `ContextVariable::External { name }`,
 /// typically `"spatial_mean"`, `"total_mass"`, or similar.
@@ -126,6 +128,10 @@ impl ContextCalculator for TrapezoidalIntegral {
             let dx = x_next - x_i;
             integral += (u[i] + u[i + 1]) * 0.5 * dx;
         }
+        if let Some(period) = self.mesh.period(0) {
+            let covered = self.mesh.coordinates(n - 1)[0] - self.mesh.coordinates(0)[0];
+            integral += (u[n - 1] + u[0]) * 0.5 * (period - covered);
+        }
 
         Ok(ContextValue::Scalar(integral))
     }
@@ -145,6 +151,25 @@ mod tests {
 
     use super::*;
     use crate::mesh::UniformGrid1D;
+
+    #[test]
+    fn the_integral_over_a_ring_covers_the_interval_that_closes_it() {
+        let ring = Arc::new(UniformGrid1D::periodic(8, 1.0, 3.0).unwrap());
+        let name = Cow::Borrowed("mass");
+        let integral = TrapezoidalIntegral::new(ring, ContextVariable::External { name });
+        // 5 + cos over one period.
+        let u = DVector::from_iterator(
+            8,
+            (0..8).map(|i| 5.0 + (std::f64::consts::TAU * i as f64 / 8.0).cos()),
+        );
+        let value = integral
+            .compute(
+                &ContextValue::ScalarField(u),
+                &ComputeContext::new(0.0, 0.1),
+            )
+            .unwrap();
+        assert!((value.as_scalar().unwrap() - 10.0).abs() < 1e-12);
+    }
 
     fn grid(n: usize) -> Arc<dyn Mesh> {
         Arc::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap())
