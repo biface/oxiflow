@@ -1,6 +1,7 @@
 //! The boundary conditions of a domain, each with where it acts.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -9,9 +10,9 @@ use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::discretization::{FieldSupport, FieldSupports};
+use crate::discretization::{Discretization, FieldSupport, FieldSupports};
 use crate::mesh::{BoundaryRegion, Mesh};
-use crate::model::FieldDefinition;
+use crate::model::{FieldDefinition, Transport};
 
 /// A boundary condition with the nodes of its region and those it holds, on
 /// the components of one field.
@@ -209,14 +210,15 @@ impl DomainConditions {
         conditions: &[Arc<dyn BoundaryCondition>],
         mesh: &Arc<dyn Mesh>,
     ) -> Result<Self, OxiflowError> {
-        Self::with_fields(conditions, &[], &FieldSupports::new(Arc::clone(mesh)))
+        Self::with_fields(conditions, &[], &FieldSupports::new(Arc::clone(mesh)), &[])
     }
 
     /// Resolves `conditions` on the `fields` of a model, placed on
-    /// `supports`.
+    /// `supports`, for a domain that meets others on the regions
+    /// `interfaces`.
     ///
     /// A condition on [`BoundaryRegion::Rest`] is placed on each region of the
-    /// boundary, for the components of its target that no other condition
+    /// boundary that is not an interface, for the components of its target that no other condition
     /// constrains there; nowhere if they are all constrained.
     ///
     /// # Errors
@@ -230,6 +232,7 @@ impl DomainConditions {
         conditions: &[Arc<dyn BoundaryCondition>],
         fields: &[FieldDefinition],
         supports: &FieldSupports,
+        interfaces: &[BoundaryRegion],
     ) -> Result<Self, OxiflowError> {
         let mut sited = Vec::with_capacity(conditions.len());
         let mut place = |condition: &Arc<dyn BoundaryCondition>, region, placement: Placement| {
@@ -247,6 +250,9 @@ impl DomainConditions {
                 continue;
             }
             for region in supports.mesh().boundary_regions()? {
+                if interfaces.contains(&region) {
+                    continue;
+                }
                 let mut placement = target.resolve(Some(&region), fields, supports)?;
                 for (other_index, other) in conditions.iter().enumerate() {
                     let rest = other.region() == Some(BoundaryRegion::Rest);
@@ -338,6 +344,111 @@ impl DomainConditions {
         self.fields.len() <= 1 && self.components.get().is_none_or(|c| c.as_slice() == [1])
     }
 
+    /// Whether the model of the domain defines its fields.
+    pub(crate) fn defines_fields(&self) -> bool {
+        !self.fields.is_empty()
+    }
+
+    /// Checks that each part of the boundary carries a condition, or is one
+    /// of the `interfaces`, for every component of every field whose equation
+    /// has spatial derivatives
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// A model that does not define its fields is not checked, and a periodic
+    /// grid has no boundary to cover.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain`, listing what is left uncovered; those
+    /// of [`Mesh::boundary_regions`].
+    pub(crate) fn check_coverage(
+        &self,
+        fields: &[FieldDefinition],
+        supports: &FieldSupports,
+        interfaces: &[BoundaryRegion],
+    ) -> Result<(), OxiflowError> {
+        let mesh = supports.mesh();
+        let mut uncovered = Vec::new();
+        for (field, definition) in fields.iter().enumerate() {
+            if definition.transport == Transport::Local {
+                continue;
+            }
+            let dimension = supports.of(&definition.name).spatial_dimension();
+            let count = definition.rank.components(dimension);
+            for region in mesh.boundary_regions()? {
+                if interfaces.contains(&region) {
+                    continue;
+                }
+                let left: Vec<_> = (0..count)
+                    .filter(|&component| {
+                        !self.conditions.iter().any(|c| {
+                            c.site.region() == Some(&region)
+                                && c.placement.field == field
+                                && c.placement.selection.contains(component)
+                        })
+                    })
+                    .collect();
+                let which = match left.len() {
+                    0 => continue,
+                    n if n == count => String::new(),
+                    _ => format!(" (components {left:?})"),
+                };
+                let region = mesh.region_name(&region);
+                uncovered.push(format!("{}{which} on {region}", definition.name));
+            }
+        }
+        if uncovered.is_empty() {
+            return Ok(());
+        }
+        Err(OxiflowError::InvalidDomain(format!(
+            "no boundary condition for {}; each part of the boundary needs one: Outflow leaves \
+             it open, Neumann with a zero flux closes it, BoundaryRegion::Rest designates all of \
+             these at once",
+            uncovered.join(", ")
+        )))
+    }
+
+    /// The unknowns two conditions or more hold, on a domain whose initial
+    /// state is `state`.
+    pub(crate) fn shared_unknowns(&self, state: &ContextValue) -> Vec<SharedUnknown> {
+        self.observe(state);
+        let counts = self.components.get().map_or(&[][..], Vec::as_slice);
+        let mut holders: BTreeMap<(usize, usize, usize), Vec<Option<BoundaryRegion>>> =
+            BTreeMap::new();
+        for sited in &self.conditions {
+            let field = sited.placement.field;
+            for component in 0..counts.get(field).copied().unwrap_or(0) {
+                if !sited.placement.selection.contains(component) {
+                    continue;
+                }
+                for &node in &sited.constrained {
+                    holders
+                        .entry((field, component, node))
+                        .or_default()
+                        .push(sited.site.region().copied());
+                }
+            }
+        }
+        holders
+            .into_iter()
+            .filter(|(_, regions)| regions.len() > 1)
+            .map(|((field, component, node), regions)| SharedUnknown {
+                field: self.fields.get(field).cloned(),
+                component,
+                node,
+                regions,
+            })
+            .collect()
+    }
+
+    /// Keeps the number of components of each field, from the first state.
+    fn observe(&self, state: &ContextValue) {
+        self.components.get_or_init(|| match state {
+            ContextValue::Fields(fields) => fields.iter().map(component_count).collect(),
+            single => vec![component_count(single)],
+        });
+    }
+
     /// Applies every condition to `state`, in declaration order, with `ctx`
     /// holding the variables they require.
     ///
@@ -351,10 +462,7 @@ impl DomainConditions {
         state: &mut ContextValue,
         ctx: &ComputeContext,
     ) -> Result<(), OxiflowError> {
-        self.components.get_or_init(|| match &*state {
-            ContextValue::Fields(fields) => fields.iter().map(component_count).collect(),
-            single => vec![component_count(single)],
-        });
+        self.observe(state);
         for sited in &self.conditions {
             for values in sited.columns(state)? {
                 sited.apply(values, ctx)?;
@@ -447,6 +555,27 @@ impl DomainConditions {
     pub fn is_empty(&self) -> bool {
         self.conditions.is_empty()
     }
+}
+
+/// An unknown that several boundary conditions hold, such as the corner of two
+/// walls ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+///
+/// The condition declared last gives its value, since conditions are applied
+/// in declaration order. Nothing is wrong when they give the same one;
+/// [`Scenario::shared_unknowns`](crate::solver::Scenario::shared_unknowns)
+/// lists these unknowns so that the order can be checked otherwise.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedUnknown {
+    /// Name of the field; `None` for a model that does not define its fields.
+    pub field: Option<Cow<'static, str>>,
+    /// Component of the field.
+    pub component: usize,
+    /// Node of the mesh of the domain.
+    pub node: usize,
+    /// Regions of the conditions that hold it, in declaration order: the last
+    /// one prevails. `None` for a condition that designates no region.
+    pub regions: Vec<Option<BoundaryRegion>>,
 }
 
 fn component_count(field: &ContextValue) -> usize {

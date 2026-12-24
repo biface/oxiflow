@@ -14,16 +14,17 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::boundary::{BoundaryCondition, BoundaryConditionSpec, DomainConditions};
+use crate::boundary::{BoundaryCondition, BoundaryConditionSpec, BoundarySite, SharedUnknown};
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
 use crate::discretization::support::{BoundSupport, BoundSupports};
 use crate::discretization::{FieldSupport, FieldSupports};
-use crate::mesh::{Discretization, Mesh, MeshSpec, UniformGrid1D};
+use crate::mesh::{BoundaryRegion, Discretization, Mesh, MeshSpec, UniformGrid1D};
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
 use crate::solver::initialisation::initial_state;
+use crate::solver::prepared::domain_conditions;
 
 // ── DomainId ──────────────────────────────────────────────────────────────────
 
@@ -679,7 +680,10 @@ impl Scenario {
     ///
     /// The boundary conditions of each domain must designate regions its mesh
     /// has and fields its model defines, and only one of them the rest of the
-    /// boundary of a field
+    /// boundary of a field. If the model defines its fields, each part of the
+    /// boundary must be covered for every field whose equation has spatial
+    /// derivatives: by a condition, or by a coupling interface placed there
+    /// with [`Interface::with_regions`]
     /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
     ///
     /// Context requirements are not checked here: a requirement that no
@@ -697,19 +701,51 @@ impl Scenario {
     ///
     /// `OxiflowError::InvalidDomain` if the scenario has no domain, if two
     /// domains share an identifier, if an interface names a domain the
-    /// scenario does not hold, if a domain's mesh is empty; the errors of
-    /// [`DomainConditions::with_fields`]; and those of `initial_state`.
+    /// scenario does not hold or a region its mesh does not have, if a
+    /// domain's mesh is empty, if a part of a boundary is not covered; the
+    /// errors of
+    /// [`DomainConditions::with_fields`](crate::boundary::DomainConditions::with_fields);
+    /// and those of `initial_state`.
     pub fn validate(&self) -> Result<(), OxiflowError> {
         self.check_structure()?;
         self.domains.iter().try_for_each(|domain| {
             initial_state(domain, self.t_start)?;
-            DomainConditions::with_fields(
-                &domain.boundary_conditions,
-                &domain.model.fields(),
-                &domain.supports(),
-            )
-            .map(drop)
+            domain_conditions(domain, &self.interface_regions(&domain.id)).map(drop)
         })
+    }
+
+    /// The unknowns of the domain `id` that several boundary conditions hold:
+    /// the corner of two walls, or a region designated twice
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// The condition declared last prevails. The solvers do not call this
+    /// method: it is there to check a scenario.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`validate`](Self::validate) for this domain;
+    /// `OxiflowError::InvalidDomain` if the scenario does not hold it.
+    pub fn shared_unknowns(&self, id: &DomainId) -> Result<Vec<SharedUnknown>, OxiflowError> {
+        let domain = self.domain(id).ok_or_else(|| {
+            OxiflowError::InvalidDomain(format!("the scenario does not hold domain '{id}'"))
+        })?;
+        let state = initial_state(domain, self.t_start)?;
+        let conditions = domain_conditions(domain, &self.interface_regions(id))?;
+        Ok(conditions.shared_unknowns(&state))
+    }
+
+    fn domain(&self, id: &DomainId) -> Option<&Domain> {
+        self.domains.iter().find(|domain| &domain.id == id)
+    }
+
+    /// The regions of the boundary of the domain `id` that belong to a
+    /// coupling interface.
+    pub(crate) fn interface_regions(&self, id: &DomainId) -> Vec<BoundaryRegion> {
+        let sides = self.interfaces.iter().flat_map(Interface::sides);
+        sides
+            .filter(|(domain, _)| *domain == id)
+            .filter_map(|(_, region)| region)
+            .collect()
     }
 
     /// The part of [`validate`](Self::validate) that does not need the
@@ -727,15 +763,22 @@ impl Scenario {
     }
 
     /// Checks that every coupling interface names two domains of the
-    /// scenario: the orchestrator reads and writes the coupled states under
-    /// these identifiers.
+    /// scenario, and regions of their boundaries: the orchestrator reads and
+    /// writes the coupled states under these identifiers.
     fn check_interfaces(&self) -> Result<(), OxiflowError> {
         for interface in &self.interfaces {
-            for id in [interface.source(), interface.target()] {
-                if !self.domains.iter().any(|domain| &domain.id == id) {
+            for (id, region) in interface.sides() {
+                let Some(domain) = self.domain(id) else {
                     return Err(OxiflowError::InvalidDomain(format!(
                         "{interface} names domain '{id}', which the scenario does not hold"
                     )));
+                };
+                if let Some(region) = region {
+                    BoundarySite::new(Arc::clone(&domain.mesh), region).map_err(|error| {
+                        OxiflowError::InvalidDomain(format!(
+                            "{interface} is on {region} of domain '{id}': {error}"
+                        ))
+                    })?;
                 }
             }
         }

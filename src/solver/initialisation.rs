@@ -378,9 +378,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::boundary::{BoundaryCondition, Outflow, Target};
     use crate::context::{ComputeContext, ContextVariable, PhysicalQuantity};
     use crate::discretization::support::tests::{Midpoints, Modes};
+    use crate::mesh::BoundaryRegion;
     use crate::mesh::{Mesh, UniformGrid1D};
+    use crate::model::Transport;
     use crate::model::{DefinedFields, PhysicalModel, PrescribedInitialState, RequiresContext};
     use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
     use crate::solver::methods::{DoPri45Solver, ForwardEulerSolver};
@@ -563,11 +566,10 @@ mod tests {
         }
 
         fn fields(&self) -> Vec<FieldDefinition> {
-            vec![FieldDefinition::new(
-                "u",
-                PhysicalQuantity::temperature(),
-                FieldRank::Scalar,
-            )]
+            vec![
+                FieldDefinition::new("u", PhysicalQuantity::temperature(), FieldRank::Scalar)
+                    .with_transport(Transport::Local),
+            ]
         }
 
         fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
@@ -788,7 +790,12 @@ mod tests {
 
     #[test]
     fn the_integrators_refuse_an_algebraic_field() {
-        let scenario = Scenario::multi(vec![algebraic_pressure(2)]).unwrap();
+        let open = |field: &'static str| -> Box<dyn BoundaryCondition> {
+            Box::new(Outflow::new(BoundaryRegion::Rest).targeting(Target::field(field)))
+        };
+        let domain = algebraic_pressure(2)
+            .with_boundary_conditions(vec![open("pressure"), open("velocity")]);
+        let scenario = Scenario::multi(vec![domain]).unwrap();
         // The scenario itself is valid: the integrator is what is missing.
         scenario.validate().unwrap();
         let config = SolverConfiguration::new(

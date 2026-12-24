@@ -19,7 +19,8 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::context::ContextCalculator;
-use crate::solver::scenario::Domain;
+use crate::mesh::BoundaryRegion;
+use crate::solver::scenario::{Domain, Scenario};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -92,23 +93,52 @@ impl<'a> PreparedDomain<'a> {
     /// # Errors
     ///
     /// Those of [`DomainConditions::with_fields`], for a condition on a
-    /// region or a field the domain does not have.
+    /// region or a field the domain does not have;
+    /// `OxiflowError::InvalidDomain` if the model defines a field and a part
+    /// of the boundary has no condition for it.
     pub fn new(
         domain: &'a Domain,
         chain: &'a [&'a dyn ContextCalculator],
     ) -> Result<Self, OxiflowError> {
-        let conditions = DomainConditions::with_fields(
-            &domain.boundary_conditions,
-            &domain.model.fields(),
-            &domain.supports(),
-        )?;
-        Ok(Self {
+        Ok(Self::build(domain, chain, domain_conditions(domain, &[])?))
+    }
+
+    /// As [`new`](Self::new), for a domain that `scenario` couples to others:
+    /// the interfaces cover their part of its boundary.
+    pub(crate) fn in_scenario(
+        scenario: &Scenario,
+        domain: &'a Domain,
+        chain: &'a [&'a dyn ContextCalculator],
+    ) -> Result<Self, OxiflowError> {
+        let conditions = domain_conditions(domain, &scenario.interface_regions(&domain.id))?;
+        Ok(Self::build(domain, chain, conditions))
+    }
+
+    /// As [`new`](Self::new), for one operator of a split model: the boundary
+    /// is covered by the conditions of the whole, and an operator without
+    /// spatial derivatives has none.
+    pub(crate) fn of_operator(
+        domain: &'a Domain,
+        chain: &'a [&'a dyn ContextCalculator],
+    ) -> Result<Self, OxiflowError> {
+        let (fields, supports) = (domain.model.fields(), domain.supports());
+        let conditions =
+            DomainConditions::with_fields(&domain.boundary_conditions, &fields, &supports, &[])?;
+        Ok(Self::build(domain, chain, conditions))
+    }
+
+    fn build(
+        domain: &'a Domain,
+        chain: &'a [&'a dyn ContextCalculator],
+        conditions: DomainConditions,
+    ) -> Self {
+        Self {
             domain,
             chain,
             conditions: Arc::new(conditions),
             before_conditions: required_calculators(boundary_requirements(domain), chain),
             conditions_checked: AtomicBool::new(false),
-        })
+        }
     }
 
     /// The domain that was prepared.
@@ -233,6 +263,26 @@ impl<'a> PreparedDomain<'a> {
     pub(crate) fn before_conditions(&self) -> &[bool] {
         &self.before_conditions
     }
+}
+
+/// The boundary conditions of `domain`, which meets others on the regions
+/// `interfaces`, with its whole boundary covered.
+pub(crate) fn domain_conditions(
+    domain: &Domain,
+    interfaces: &[BoundaryRegion],
+) -> Result<DomainConditions, OxiflowError> {
+    let (fields, supports) = (domain.model.fields(), domain.supports());
+    DomainConditions::with_fields(&domain.boundary_conditions, &fields, &supports, interfaces)
+        .and_then(|conditions| {
+            conditions.check_coverage(&fields, &supports, interfaces)?;
+            Ok(conditions)
+        })
+        .map_err(|error| match error {
+            OxiflowError::InvalidDomain(message) => {
+                OxiflowError::InvalidDomain(format!("domain '{}': {message}", domain.id))
+            }
+            other => other,
+        })
 }
 
 /// Runs one calculator on `state` and stores its value in `ctx`, through

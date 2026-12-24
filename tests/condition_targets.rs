@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use nalgebra::{DMatrix, DVector};
 use oxiflow::boundary::{
-    BoundaryCondition, BoundaryData, Components, DanckwertsOutlet, Dirichlet, Neumann, Robin,
-    Target,
+    BoundaryCondition, BoundaryData, Components, DanckwertsOutlet, Dirichlet, Neumann, Outflow,
+    Robin, Target,
 };
 use oxiflow::context::calculators::FDLaplacianCalculator;
 use oxiflow::context::{
@@ -296,6 +296,15 @@ fn column(reads_velocity: bool, conditions: Conditions) -> Domain {
     .with_boundary_conditions(conditions)
 }
 
+/// The conditions, and nothing for the rest of the boundary.
+fn otherwise_open(mut conditions: Conditions) -> Conditions {
+    for field in ["mobile", "velocity"] {
+        let open = Outflow::new(BoundaryRegion::Rest);
+        conditions.push(Box::new(open.targeting(Target::field(field))));
+    }
+    conditions
+}
+
 #[test]
 fn a_target_holds_its_field_and_leaves_the_others() {
     let conditions = || -> Conditions {
@@ -314,7 +323,7 @@ fn a_target_holds_its_field_and_leaves_the_others() {
         (&implicit, IntegratorKind::BackwardEuler),
     ];
     for (solver, kind) in solvers {
-        let fields = relax(solver, kind, column(false, conditions())).unwrap();
+        let fields = relax(solver, kind, column(false, otherwise_open(conditions()))).unwrap();
         let mobile = fields[0].as_vector_field().unwrap();
         let velocity = fields[1].as_vector_field().unwrap();
         let solid = fields[2].as_scalar_field().unwrap();
@@ -337,7 +346,7 @@ fn a_field_off_the_domain_nodes_hands_its_condition_to_its_operator() {
         let inflow = Dirichlet::constant(end("x_min"), -2.0)
             .targeting(Target::field("velocity").with(Components::Normal));
         let midpoints = Arc::new(UniformGrid1D::new(N - 1, 0.05, 0.95).unwrap());
-        let domain = column(reads, vec![Box::new(inflow)])
+        let domain = column(reads, otherwise_open(vec![Box::new(inflow)]))
             .with_field_support("velocity", FieldSupport::Mesh(midpoints));
         relax(&RK4Solver, IntegratorKind::RK4, domain)
     };
@@ -389,7 +398,7 @@ fn an_action_that_states_no_value_cannot_hold_a_reversed_component() {
     let outlet = DanckwertsOutlet::new()
         .on(end("x_min"))
         .targeting(Target::field("velocity").with(Components::Normal));
-    let domain = column(false, vec![Box::new(outlet)]);
+    let domain = column(false, otherwise_open(vec![Box::new(outlet)]));
     let error = message(relax(&RK4Solver, IntegratorKind::RK4, domain));
     assert!(error.contains("normal component"), "{error}");
 }

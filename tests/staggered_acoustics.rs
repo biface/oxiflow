@@ -23,7 +23,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use nalgebra::{DMatrix, DVector};
-use oxiflow::boundary::{BoundaryCondition, Dirichlet, Target};
+use oxiflow::boundary::{BoundaryCondition, Dirichlet, Outflow, Target};
 use oxiflow::context::{
     ComputeContext, ContextValue, ContextVariable, MultiDomainState, OxiflowError, PhysicalQuantity,
 };
@@ -134,10 +134,18 @@ fn pipe(n: usize, exact: Solution) -> Domain {
     let mesh = Box::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap());
     let domain = Domain::new("pipe", Box::new(Acoustics { exact }), mesh);
     let midpoints = Midpoints(Arc::clone(&domain.mesh));
-    let open = Dirichlet::constant(BoundaryRegion::Rest, 0.0);
+    let zero = Dirichlet::constant(BoundaryRegion::Rest, 0.0);
     domain
         .with_field_support("velocity", FieldSupport::Nodal(Arc::new(midpoints)))
-        .with_boundary_conditions(vec![Box::new(open.targeting(Target::field("pressure")))])
+        .with_boundary_conditions(vec![
+            Box::new(zero.targeting(Target::field("pressure"))),
+            free("velocity"),
+        ])
+}
+
+/// `field` is left as it is at both ends.
+fn free(field: &'static str) -> Box<dyn BoundaryCondition> {
+    Box::new(Outflow::new(BoundaryRegion::Rest).targeting(Target::field(field)))
 }
 
 fn time(t_end: f64, dt: f64) -> TimeConfiguration {
@@ -265,8 +273,8 @@ fn an_adaptive_integrator_controls_the_error_of_both_fields() {
 }
 
 #[test]
-fn a_pipe_without_its_conditions_is_not_the_same_problem() {
-    let open = pipe(N, mode).with_boundary_conditions(vec![]);
+fn a_pipe_that_does_not_hold_its_pressure_is_not_the_same_problem() {
+    let open = pipe(N, mode).with_boundary_conditions(vec![free("pressure"), free("velocity")]);
     let state = run(&RK4Solver, open, time(0.32, 1e-3));
     let [pressure, _] = errors(&state, N, 0.32, mode);
     assert!(pressure > 1e-2, "{pressure:e}");
@@ -339,15 +347,15 @@ impl PhysicalModel for Tank {
 
 /// Adds to the tank what leaves the pipe during a step, read in the velocity
 /// at its last midpoint.
-struct Outflow(Interface);
+struct Filling(Interface);
 
-impl RequiresContext for Outflow {
+impl RequiresContext for Filling {
     fn required_variables(&self) -> Vec<ContextVariable> {
         vec![]
     }
 }
 
-impl CouplingOperator for Outflow {
+impl CouplingOperator for Filling {
     fn apply(
         &self,
         states: &MultiDomainState,
@@ -381,7 +389,7 @@ fn a_coupling_reads_one_field_of_a_domain_of_two() {
     let tank = Domain::new(target.clone(), Box::new(Tank), mesh);
     let scenario = Scenario::multi(vec![pipe(N, mode), tank])
         .unwrap()
-        .with_coupling(Box::new(Outflow(Interface::new(
+        .with_coupling(Box::new(Filling(Interface::new(
             source.clone(),
             target.clone(),
         ))));

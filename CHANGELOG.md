@@ -147,6 +147,20 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `FDLaplacianCalculator::with_component` and `FDGradientCalculator` read the
   condition of their component
   ([#239](https://github.com/biface/oxiflow/issues/239)).
+- A boundary cannot be forgotten any more
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)): for each field a
+  model defines, unless its equation has no spatial derivative, every part of
+  the boundary needs a condition or a coupling interface.
+  `Scenario::validate` and the solvers refuse the domain otherwise, with the
+  list of what is missing. Models that define no field are not concerned.
+- `Interface::with_regions` places a coupling interface on a region of the
+  boundary of each of its two domains. It covers these regions, and the
+  operator reads their nodes in `CouplingContext::source_site` and
+  `target_site` ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `Scenario::shared_unknowns` lists the unknowns that several conditions
+  hold, such as the corner of two walls; the condition declared last prevails
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
 
 ### Changed
 
@@ -155,6 +169,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#235](https://github.com/biface/oxiflow/issues/235)). The solvers and the
   orchestrator make the same checks on the state they start from, and build
   it once instead of twice.
+- `FluxBoundary::Periodic` is refused on a grid with two ends when the model
+  defines its fields: use `UniformGrid1D::periodic`
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
 - `Scenario::validate` refuses a boundary condition on a region its mesh does
   not have, and two conditions on the rest of the boundary
   ([#239](https://github.com/biface/oxiflow/issues/239)).

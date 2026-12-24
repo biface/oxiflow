@@ -208,7 +208,8 @@ pub enum FluxBoundary {
     ///
     /// The one treatment a periodic grid accepts
     /// ([`UniformGrid1D::periodic`](crate::mesh::UniformGrid1D::periodic)).
-    /// On a grid with two ends, it joins them:
+    /// On a grid with two ends, it joins them, which is refused if the model
+    /// defines its fields, since each end then has a condition of its own:
     /// the ring is then one spacing longer than the grid.
     Periodic,
 

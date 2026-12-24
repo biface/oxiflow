@@ -57,12 +57,14 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::boundary::BoundarySite;
 use crate::context::error::OxiflowError;
 use crate::context::quantity::PhysicalQuantity;
 use crate::context::state::MultiDomainState;
 use crate::context::{ContextCalculator, ContextValue};
-use crate::coupling::{CouplingContext, CouplingOperator};
+use crate::coupling::{CouplingContext, CouplingOperator, Interface};
 use crate::solver::chain::build_calculator_chain;
 use crate::solver::config::{StepControl, TimeConfiguration};
 use crate::solver::initialisation::initial_state;
@@ -71,6 +73,26 @@ use crate::solver::methods::{check_finite, SteppableSolver};
 use crate::solver::parallel::ParallelThreshold;
 use crate::solver::prepared::PreparedDomain;
 use crate::solver::scenario::{Domain, DomainId, Scenario};
+
+/// Where an interface is on its source and on its target, worked out once per
+/// run.
+type InterfaceSites = [Option<Arc<BoundarySite>>; 2];
+
+fn interface_sites(
+    prepared: &[PreparedDomain<'_>],
+    interface: &Interface,
+) -> Result<InterfaceSites, OxiflowError> {
+    let [source, target] = interface.sides().map(|(id, region)| {
+        let ready = prepared.iter().find(|ready| ready.domain().id == *id);
+        match ready.zip(region) {
+            Some((ready, region)) => BoundarySite::new(Arc::clone(&ready.domain().mesh), region)
+                .map(Arc::new)
+                .map(Some),
+            None => Ok(None),
+        }
+    });
+    Ok([source?, target?])
+}
 
 /// Default Phase-1 dispatch threshold: `5_000` nodes of aggregate mesh
 /// volume (`Σ mesh.n_dof()` over the domains of the scenario).
@@ -423,11 +445,17 @@ impl MultiDomainOrchestrator {
         for domain in scenario.domains() {
             let mut initial = initial_state(domain, t_start)?;
             self.solvers[&domain.id].complete_initial_state(domain, &mut initial, t_start)?;
-            let ready = PreparedDomain::new(domain, &chain)?;
+            let ready = PreparedDomain::in_scenario(scenario, domain, &chain)?;
             ready.enforce_boundary_conditions(&mut initial, t_start, dt)?;
             keys[&domain.id].store(&mut multi_state, &domain.id, initial)?;
             prepared.push(ready);
         }
+
+        let interface_sites = scenario
+            .couplings()
+            .iter()
+            .map(|coupling| interface_sites(&prepared, coupling.interface()))
+            .collect::<Result<Vec<_>, _>>()?;
 
         // Per-domain history buffers, sized to each domain's own solver
         // (DD-034) — empty for one-step methods (history_depth() == 0,
@@ -497,11 +525,12 @@ impl MultiDomainOrchestrator {
             // 2. Exchange state across every coupling interface, in
             //    declaration order -- each operator sees the result of the
             //    previous one, and so do the values of its context.
-            for coupling in scenario.couplings() {
+            for (coupling, sites) in scenario.couplings().iter().zip(&interface_sites) {
                 let ctx = Self::coupling_context(
                     &prepared,
                     &keys,
                     coupling.as_ref(),
+                    sites,
                     &multi_state,
                     t_next,
                     dt,
@@ -568,13 +597,14 @@ impl MultiDomainOrchestrator {
     }
 
     /// Builds the context of `coupling` at time `t`, step `dt`: on each side
-    /// of its interface, the supports of that domain and the variables it requires computed on that
-    /// domain's current state in `multi_state` ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
+    /// of its interface, its `sites`, the supports of that domain and the
+    /// variables it requires computed on that domain's current state in `multi_state` ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
     /// [#231](https://github.com/biface/oxiflow/issues/231)).
     fn coupling_context(
         prepared: &[PreparedDomain<'_>],
         keys: &HashMap<DomainId, StateKeys>,
         coupling: &dyn CouplingOperator,
+        sites: &InterfaceSites,
         multi_state: &MultiDomainState,
         t: f64,
         dt: f64,
@@ -600,6 +630,7 @@ impl MultiDomainOrchestrator {
         Ok(CouplingContext::from_sides(
             side(interface.source())?,
             side(interface.target())?,
+            sites.clone(),
         ))
     }
 
@@ -1119,6 +1150,7 @@ mod tests {
             &prepared,
             &keys,
             coupling.as_ref(),
+            &[None, None],
             &multi_state,
             0.3,
             0.1,

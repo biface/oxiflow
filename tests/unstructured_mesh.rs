@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use oxiflow::boundary::Dirichlet;
+use oxiflow::boundary::{BoundaryCondition, Dirichlet, Outflow};
 use oxiflow::context::{
     ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity,
 };
@@ -19,7 +19,8 @@ use oxiflow::mesh::{
 use oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, PointwiseField, RequiresContext};
 use oxiflow::solver::methods::RK4Solver;
 use oxiflow::solver::{
-    Domain, IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl, TimeConfiguration,
+    Domain, DomainId, IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl,
+    TimeConfiguration,
 };
 
 /// `du/dt = -u`, from the sum of the coordinates, in any dimension.
@@ -69,13 +70,21 @@ fn square() -> UnstructuredMesh2D {
         .unwrap()
 }
 
+/// Nothing on the rest of the boundary.
+fn open() -> Box<dyn BoundaryCondition> {
+    Box::new(Outflow::new(BoundaryRegion::Rest))
+}
+
 fn run(domain: Domain) -> Result<ContextValue, OxiflowError> {
-    let scenario = Scenario::multi(vec![domain])?;
+    solve(&Scenario::multi(vec![domain])?)
+}
+
+fn solve(scenario: &Scenario) -> Result<ContextValue, OxiflowError> {
     let config = SolverConfiguration::new(
         TimeConfiguration::new(1.0, StepControl::Fixed { dt: 0.01 }),
         IntegratorKind::RK4,
     );
-    let result = RK4Solver.solve(&scenario, &config)?;
+    let result = RK4Solver.solve(scenario, &config)?;
     Ok(result.states.last().unwrap().clone())
 }
 
@@ -85,15 +94,23 @@ fn conditions_hold_the_vertices_of_their_regions() {
     let on = |name, value| -> Box<Dirichlet> {
         Box::new(Dirichlet::constant(mesh.region(name).unwrap(), value))
     };
-    let conditions: Vec<Box<dyn oxiflow::boundary::BoundaryCondition>> =
-        vec![on("left", 5.0), on("bottom", 7.0)];
+    let conditions: Vec<Box<dyn BoundaryCondition>> =
+        vec![open(), on("left", 5.0), on("bottom", 7.0)];
     let domain = Domain::new("plate", Box::new(Relaxation), Box::new(Arc::clone(&mesh)))
         .with_boundary_conditions(conditions);
-    let state = run(domain).unwrap();
+    let scenario = Scenario::multi(vec![domain]).unwrap();
+    let shared = scenario.shared_unknowns(&DomainId::new("plate")).unwrap();
+    let state = solve(&scenario).unwrap();
     let u = state.as_scalar_field().unwrap();
 
     // The corner is in both regions: the condition declared last holds it.
     assert_eq!((u[0], u[1], u[3]), (7.0, 7.0, 5.0));
+    let [corner] = &shared[..] else {
+        panic!("only the corner is shared, not {shared:?}");
+    };
+    assert_eq!((corner.field.as_deref(), corner.node), (Some("u"), 0));
+    let (left, bottom) = (BoundaryRegion::Group(1), BoundaryRegion::Group(2));
+    assert_eq!(corner.regions, [Some(left), Some(bottom)]);
     // The others relax from x + y.
     let decay = (-1.0_f64).exp();
     assert!((u[2] - 4.0 * decay).abs() < 1e-9);
@@ -140,7 +157,9 @@ fn the_same_model_runs_in_space() {
     ];
     let elements = vec![[0, 1, 2, 3], [1, 2, 3, 4]];
     let mesh = TetrahedralMesh3D::new(NodeCoordinates::new(nodes), elements).unwrap();
-    let state = run(Domain::new("solid", Box::new(Relaxation), Box::new(mesh))).unwrap();
+    let solid = Domain::new("solid", Box::new(Relaxation), Box::new(mesh))
+        .with_boundary_conditions(vec![open()]);
+    let state = run(solid).unwrap();
     let u = state.as_scalar_field().unwrap();
     assert!((u[4] - 3.0 * (-1.0_f64).exp()).abs() < 1e-9);
 }

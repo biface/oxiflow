@@ -112,7 +112,7 @@ pub mod injection;
 pub use injection::{dirac_initial_state, InjectionInlet, TemporalInjection};
 
 mod conditions;
-pub use conditions::{DomainConditions, SitedCondition};
+pub use conditions::{DomainConditions, SharedUnknown, SitedCondition};
 
 mod data;
 pub use data::BoundaryData;

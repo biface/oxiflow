@@ -94,13 +94,33 @@ pub(crate) fn close_outflows(divergence: &mut [f64], computed: &Range<usize>) {
 impl FluxBoundary {
     /// Checks that a periodic `grid` is closed by
     /// [`FluxBoundary::Periodic`]: the other treatments would place two ends
-    /// on it.
+    /// on it. Also that a grid with two ends is not, if the model defines its
+    /// fields: the conditions of the ends would be ignored. A model that does
+    /// not may close such a grid into a ring.
     ///
     /// # Errors
     ///
     /// `OxiflowError::PreconditionFailed`.
-    pub(crate) fn check_on(&self, grid: &UniformGrid1D) -> Result<(), OxiflowError> {
-        if grid.period(0).is_some() && !matches!(self, Self::Periodic) {
+    pub(crate) fn check_on(
+        &self,
+        grid: &UniformGrid1D,
+        ctx: &ComputeContext,
+    ) -> Result<(), OxiflowError> {
+        let periodic = matches!(self, Self::Periodic);
+        if periodic && grid.period(0).is_none() {
+            return match ctx.boundary_conditions() {
+                Ok(conditions) if conditions.defines_fields() => {
+                    Err(OxiflowError::PreconditionFailed {
+                        context: "FluxBoundary",
+                        message: "Periodic closes a grid with two ends, which have conditions of \
+                                  their own: use UniformGrid1D::periodic"
+                            .to_string(),
+                    })
+                }
+                _ => Ok(()),
+            };
+        }
+        if grid.period(0).is_some() && !periodic {
             return Err(OxiflowError::PreconditionFailed {
                 context: "FluxBoundary",
                 message: format!(
@@ -383,7 +403,7 @@ mod tests {
                 Arc::new(condition.targeting(target.clone()))
             };
             let conditions = [on(inlet, reversed * gamma), on(outlet, gamma)];
-            let conditions = DomainConditions::with_fields(&conditions, &velocity, &supports);
+            let conditions = DomainConditions::with_fields(&conditions, &velocity, &supports, &[]);
             ComputeContext::new(0.0, 0.1).with_boundary_conditions(Arc::new(conditions.unwrap()))
         };
         let state = DVector::from_iterator(16, (0..16).map(|i| (i % 5) as f64));

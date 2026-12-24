@@ -315,7 +315,7 @@ impl Solver for OperatorSplittingSolver {
         let operators = self
             .operators
             .iter()
-            .map(|op| PreparedDomain::new(&op.domain, &chain))
+            .map(|op| PreparedDomain::of_operator(&op.domain, &chain))
             .collect::<Result<Vec<_>, _>>()?;
         prepared.enforce_boundary_conditions(&mut u, t_start, dt)?;
 

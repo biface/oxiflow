@@ -349,7 +349,7 @@ impl FluxDivergenceOperator for FVCenteredFlux {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let u = field.as_scalar_field()?;
-        self.boundary.check_on(mesh)?;
+        self.boundary.check_on(mesh, ctx)?;
         let dx = mesh.characteristic_length();
 
         let v = self.velocity;
@@ -452,7 +452,7 @@ impl FluxDivergenceOperator for FVUpwindFlux {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let u = field.as_scalar_field()?;
-        self.boundary.check_on(mesh)?;
+        self.boundary.check_on(mesh, ctx)?;
         let dx = mesh.characteristic_length();
 
         let v = self.velocity;
