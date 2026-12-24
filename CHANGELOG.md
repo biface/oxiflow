@@ -213,6 +213,16 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for a run, with `PreparedDomain::new(&domain, &chain)`, and holds what the
   solver worked out about the domain: the nodes of its boundary conditions
   and the calculators that run before them.
+- **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
+  Security).
+
+### Security
+
+- The `hdf5` feature requires `hdf5-metno 0.15.5`, which fixes
+  RUSTSEC-2026-0719: a stack buffer overflow when reading an enum datatype
+  from a crafted file. `ExternalTabulated::from_hdf5` reads files given by
+  the user and was exposed to it. The update also removes the unmaintained
+  `proc-macro-error2` from the dependency tree.
 
 ---
 
