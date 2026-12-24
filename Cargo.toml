@@ -16,7 +16,7 @@ autobenches = false
 description = "Generic PDE solving engine for transport, reaction and diffusion phenomena (∂u/∂t + ∇·F = S)"
 license     = "Apache-2.0"
 repository  = "https://github.com/biface/oxiflow"
-homepage    = "https://github.com/biface/oxiflow"
+homepage    = "https://github.com/biface/oxiflow/wiki"
 documentation = "https://docs.rs/oxiflow"
 readme      = "README.md"
 
