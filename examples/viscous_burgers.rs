@@ -11,7 +11,10 @@
 //! The model (`ViscousBurgers` and its exact solution) is defined once in
 //! `rsc/models/viscous_burgers.rs`, included below as the
 //! `viscous_burgers_model` module and shared with the plot example, the
-//! analytical test and the benchmark.
+//! analytical test and the benchmark. Its field is the velocity, of rank
+//! `Vector`: one column on this 1D grid. Both ends of the line are left open
+//! by a declared `Outflow` condition, whose action is the one-sided edge
+//! stencil of the calculators.
 //!
 //! ## Exact solution: traveling viscous shock
 //!
@@ -43,12 +46,10 @@
 use std::sync::Arc;
 
 use oxiflow::{
-    context::calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
     mesh::{Mesh, UniformGrid1D},
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::ForwardEulerSolver,
-        scenario::Scenario,
         Solver, SolverConfiguration,
     },
 };
@@ -56,7 +57,7 @@ use oxiflow::{
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
-use viscous_burgers_model::{laplacian_variable, ViscousBurgers};
+use viscous_burgers_model::{calculators, open_line, velocity, ViscousBurgers};
 
 fn main() {
     // Front half-width ~4*NU/(U_L-U_R) = 0.2; domain half-width 3.0 keeps
@@ -78,12 +79,9 @@ fn main() {
         u_r: U_R,
         x0: X0,
     };
-    let mesh = UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap();
+    let mesh: Arc<dyn Mesh> =
+        Arc::new(UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap());
     let dx = 2.0 * DOMAIN_HALF_WIDTH / (N_NODES as f64 - 1.0);
-    let gradient_mesh: Arc<dyn Mesh> =
-        Arc::new(UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap());
-    let laplacian_mesh: Arc<dyn Mesh> =
-        Arc::new(UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap());
 
     // dt scaled with dx^2/nu (diffusive stability) -- verified during
     // design to give clean ~2nd-order convergence, unlike a fixed dt
@@ -91,27 +89,19 @@ fn main() {
     // spatial convergence behind temporal error at fine resolutions).
     let dt = 0.4 * dx * dx / NU;
 
-    let scenario = Scenario::single(Box::new(model), Box::new(mesh));
+    let scenario = open_line(model, &mesh).unwrap();
     let config = SolverConfiguration::new(
         TimeConfiguration::new(T_END, StepControl::Fixed { dt }),
         IntegratorKind::Euler,
-    )
-    .with_calculator(Box::new(FDGradientCalculator::new(
-        gradient_mesh,
-        0,
-        None,
-        FDScheme::Central,
-    )))
-    .with_calculator(Box::new(FDLaplacianCalculator::new(
-        laplacian_mesh,
-        laplacian_variable(),
-    )));
+    );
+    let config = calculators(&mesh)
+        .into_iter()
+        .fold(config, SolverConfiguration::with_calculator);
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config).unwrap();
-    let final_state = result.states.last().unwrap().as_scalar_field().unwrap();
+    let final_state = velocity(result.states.last().unwrap()).unwrap();
 
-    let mesh_ref = UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap();
     let exact_model = ViscousBurgers {
         nu: NU,
         u_l: U_L,
@@ -120,7 +110,7 @@ fn main() {
     };
     let max_error = (0..N_NODES)
         .map(|i| {
-            let x = mesh_ref.coordinates(i)[0];
+            let x = mesh.coordinates(i)[0];
             (final_state[i] - exact_model.exact(x, T_END)).abs()
         })
         .fold(0.0, f64::max);

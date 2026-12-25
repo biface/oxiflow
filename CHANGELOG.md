@@ -286,6 +286,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `consolidation_1d` ([#243](https://github.com/biface/oxiflow/issues/243))
   - `magnetic_diffusion_1d` ([#244](https://github.com/biface/oxiflow/issues/244))
   - `heat_transfer_1d` ([#245](https://github.com/biface/oxiflow/issues/245))
+  - `burgers_boundary_layer`, and `viscous_burgers`, which shares its model
+    ([#246](https://github.com/biface/oxiflow/issues/246)): the velocity is
+    a field of rank `Vector`, a `VectorField` with one column in 1D
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 

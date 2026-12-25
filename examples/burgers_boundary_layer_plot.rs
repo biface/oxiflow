@@ -30,8 +30,8 @@ mod burgers_boundary_layer;
 mod viscous_burgers_model;
 
 use burgers_boundary_layer::{
-    grid, outer_velocity, positions, solve, state_at, steady_thickness, steady_velocity, END_TIME,
-    REYNOLDS, SAVES,
+    grid, outer_velocity, positions, solve, steady_thickness, steady_velocity, velocity_at,
+    END_TIME, REYNOLDS, SAVES,
 };
 
 /// Distance from the wall drawn in the profile figure.
@@ -66,7 +66,7 @@ fn layers() -> Result<Vec<Layer>, Box<dyn Error>> {
     for &reynolds in &REYNOLDS {
         let nu = 1.0 / reynolds;
         let result = solve(nu, SAVES)?;
-        let velocity = state_at(&result, END_TIME)?;
+        let velocity = velocity_at(&result, END_TIME)?;
         let points = xs
             .iter()
             .zip(velocity.iter())

@@ -14,15 +14,12 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use super::viscous_burgers_model::{laplacian_variable, ViscousBurgers};
-use nalgebra::DVector;
+use super::viscous_burgers_model::{calculators, velocity, ViscousBurgers};
+use nalgebra::DVectorView;
 use oxiflow::{
     boundary::{BoundaryCondition, Dirichlet},
-    context::{
-        calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
-        error::OxiflowError,
-    },
-    mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D},
+    context::error::OxiflowError,
+    mesh::{Mesh, UniformGrid1D},
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::RK4Solver,
@@ -59,10 +56,6 @@ pub(crate) fn positions(mesh: &dyn Mesh) -> Vec<f64> {
     (0..mesh.n_dof()).map(|i| mesh.coordinates(i)[0]).collect()
 }
 
-fn face(side: FaceSide) -> BoundaryRegion {
-    BoundaryRegion::Face { axis: 0, side }
-}
-
 /// Number of steps: the smallest multiple of `SAVES` that keeps
 /// nu * dt / dx² at or below `DIFFUSION_NUMBER`.
 pub(crate) fn steps(nu: f64) -> usize {
@@ -79,9 +72,10 @@ pub(crate) fn solve(nu: f64, saves: usize) -> Result<SimulationResult, Box<dyn E
     if n_steps % saves != 0 {
         return Err(format!("{saves} saves do not divide the {n_steps} steps at nu = {nu}").into());
     }
+    let mesh: Arc<dyn Mesh> = Arc::new(grid()?);
     let conditions: Vec<Box<dyn BoundaryCondition>> = vec![
-        Box::new(Dirichlet::constant(face(FaceSide::Lower), INFLOW)),
-        Box::new(Dirichlet::constant(face(FaceSide::Upper), 0.0)),
+        Box::new(Dirichlet::constant(mesh.region("x_min")?, INFLOW)),
+        Box::new(Dirichlet::constant(mesh.region("x_max")?, 0.0)),
     ];
     let model = ViscousBurgers {
         nu,
@@ -89,11 +83,10 @@ pub(crate) fn solve(nu: f64, saves: usize) -> Result<SimulationResult, Box<dyn E
         u_r: 0.0,
         x0: SHOCK_CENTRE,
     };
-    let domain = Domain::new("channel", Box::new(model), Box::new(grid()?))
+    let domain = Domain::new("channel", Box::new(model), Box::new(Arc::clone(&mesh)))
         .with_boundary_conditions(conditions);
     let scenario = Scenario::multi(vec![domain])?;
 
-    let mesh: Arc<dyn Mesh> = Arc::new(grid()?);
     let config = SolverConfiguration::new(
         TimeConfiguration::new(
             END_TIME,
@@ -103,17 +96,10 @@ pub(crate) fn solve(nu: f64, saves: usize) -> Result<SimulationResult, Box<dyn E
         )
         .saving_every(n_steps / saves),
         IntegratorKind::RK4,
-    )
-    .with_calculator(Box::new(FDGradientCalculator::new(
-        Arc::clone(&mesh),
-        0,
-        None,
-        FDScheme::Central,
-    )))
-    .with_calculator(Box::new(FDLaplacianCalculator::new(
-        mesh,
-        laplacian_variable(),
-    )));
+    );
+    let config = calculators(&mesh)
+        .into_iter()
+        .fold(config, SolverConfiguration::with_calculator);
     Ok(RK4Solver.solve(&scenario, &config)?)
 }
 
@@ -144,15 +130,15 @@ pub(crate) fn steady_thickness(a: f64, nu: f64) -> f64 {
 
 // ── Saved states ─────────────────────────────────────────────────────────
 
-/// The state saved at `time`, or an error naming it.
-pub(crate) fn state_at(
+/// The velocity saved at `time`, or an error naming it.
+pub(crate) fn velocity_at(
     result: &SimulationResult,
     time: f64,
-) -> Result<&DVector<f64>, Box<dyn Error>> {
+) -> Result<DVectorView<'_, f64>, Box<dyn Error>> {
     let index = result
         .times
         .iter()
         .position(|&t| (t - time).abs() <= 1e-9 * time)
         .ok_or_else(|| format!("no state saved at t = {time}"))?;
-    Ok(result.states[index].as_scalar_field()?)
+    Ok(velocity(&result.states[index])?)
 }

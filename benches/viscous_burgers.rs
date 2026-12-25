@@ -22,16 +22,19 @@ use std::sync::Arc;
 use criterion::BenchmarkId;
 use criterion::Criterion;
 #[cfg(feature = "parallel")]
-use nalgebra::DVector;
+use nalgebra::DMatrix;
 #[cfg(feature = "parallel")]
-use oxiflow::context::{compute::ComputeContext, value::ContextValue, ContextCalculator};
+use oxiflow::context::{
+    calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
+    compute::ComputeContext,
+    value::ContextValue,
+    ContextCalculator,
+};
 use oxiflow::{
-    context::calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
     mesh::{Mesh, UniformGrid1D},
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::ForwardEulerSolver,
-        scenario::Scenario,
         Solver, SolverConfiguration,
     },
 };
@@ -45,7 +48,9 @@ const DOMAIN_HALF_WIDTH: f64 = 3.0;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
-use viscous_burgers_model::{laplacian_variable, ViscousBurgers};
+#[cfg(feature = "parallel")]
+use viscous_burgers_model::laplacian_variable;
+use viscous_burgers_model::{calculators, open_line, ViscousBurgers};
 
 /// Fixed-size performance run -- no external ms target documented for this
 /// model in [#53](https://github.com/biface/oxiflow/issues/53); measured on its own terms (v0.9.0). `dt` scaled
@@ -65,29 +70,18 @@ pub fn full_run(c: &mut Criterion) {
                 u_r: U_R,
                 x0: X0,
             };
-            let mesh = UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap();
-            let gradient_mesh: Arc<dyn Mesh> = Arc::new(
-                UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap(),
-            );
-            let laplacian_mesh: Arc<dyn Mesh> = Arc::new(
+            let mesh: Arc<dyn Mesh> = Arc::new(
                 UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap(),
             );
 
-            let scenario = Scenario::single(Box::new(model), Box::new(mesh));
+            let scenario = open_line(model, &mesh).unwrap();
             let config = SolverConfiguration::new(
                 TimeConfiguration::new(N_STEPS as f64 * dt, StepControl::Fixed { dt }),
                 IntegratorKind::Euler,
-            )
-            .with_calculator(Box::new(FDGradientCalculator::new(
-                gradient_mesh,
-                0,
-                None,
-                FDScheme::Central,
-            )))
-            .with_calculator(Box::new(FDLaplacianCalculator::new(
-                laplacian_mesh,
-                laplacian_variable(),
-            )));
+            );
+            let config = calculators(&mesh)
+                .into_iter()
+                .fold(config, SolverConfiguration::with_calculator);
 
             let result = ForwardEulerSolver.solve(&scenario, &config).unwrap();
             black_box(result)
@@ -107,12 +101,11 @@ pub fn combined_dispatch_diagnostic(c: &mut Criterion) {
 
     for &n in &[1_000usize, 10_000, 100_000, 1_000_000] {
         let mesh: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(n, -1.0, 1.0).unwrap());
-        let field = ContextValue::ScalarField(DVector::from_iterator(
-            n,
-            (0..n).map(|i| (i as f64 * 0.01).sin()),
-        ));
+        // One column, as the velocity of the model.
+        let field =
+            ContextValue::VectorField(DMatrix::from_fn(n, 1, |i, _| (i as f64 * 0.01).sin()));
 
-        let seq_grad = FDGradientCalculator::new(Arc::clone(&mesh), 0, None, FDScheme::Central)
+        let seq_grad = FDGradientCalculator::new(Arc::clone(&mesh), 0, Some(0), FDScheme::Central)
             .with_parallel_threshold(usize::MAX);
         let seq_lap = FDLaplacianCalculator::new(Arc::clone(&mesh), laplacian_variable())
             .with_parallel_threshold(usize::MAX);
@@ -124,7 +117,7 @@ pub fn combined_dispatch_diagnostic(c: &mut Criterion) {
             })
         });
 
-        let par_grad = FDGradientCalculator::new(Arc::clone(&mesh), 0, None, FDScheme::Central)
+        let par_grad = FDGradientCalculator::new(Arc::clone(&mesh), 0, Some(0), FDScheme::Central)
             .with_parallel_threshold(1);
         let par_lap = FDLaplacianCalculator::new(Arc::clone(&mesh), laplacian_variable())
             .with_parallel_threshold(1);
