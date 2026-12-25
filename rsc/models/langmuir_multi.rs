@@ -7,11 +7,12 @@
 //! `tests/langmuir_multi_reference.rs`, `benches/langmuir_multi.rs` and
 //! `benches/orchestrator_phase1.rs`, each of which includes this file as a
 //! module with `#[path]`. The model
-//! equations, the inlet treatment and the validation levels are documented
-//! in `examples/langmuir_multi.rs`.
+//! equations and the validation levels are documented in
+//! `examples/langmuir_multi.rs`.
 //!
-//! The column is shared with it: its length, its grid and spacing for a
-//! given node count, and the backward-gradient calculators the model reads.
+//! The column is shared with it: its length, its grid for a given node
+//! count, the backward-gradient calculators the model reads, and the domain
+//! that feeds it at its inlet (`column_domain`).
 //! So is the reference scenario of `examples/langmuir_multi.rs` (100 nodes,
 //! 4000 steps over 800 s), which the test and the benchmark run as well.
 //! `competitive_frontal_analysis` keeps its own node count, time span and
@@ -25,18 +26,24 @@ use std::sync::Arc;
 
 use nalgebra::{DMatrix, DVector};
 use oxiflow::{
-    boundary::TemporalInjection,
+    boundary::{InjectionInlet, Outflow, TemporalInjection},
     context::{
         calculators::{FDGradientCalculator, FDScheme},
         compute::ComputeContext,
         error::OxiflowError,
         value::ContextValue,
         variable::ContextVariable,
-        ContextCalculator, Operand,
+        ContextCalculator, Operand, PhysicalQuantity,
     },
     mesh::{Mesh, UniformGrid1D},
-    model::traits::{PhysicalModel, RequiresContext},
-    solver::config::{StepControl, TimeConfiguration},
+    model::{
+        traits::{PhysicalModel, RequiresContext},
+        FieldDefinition, FieldRank,
+    },
+    solver::{
+        config::{StepControl, TimeConfiguration},
+        scenario::{Domain, DomainId},
+    },
 };
 
 // ── Column and reference scenario ─────────────────────────────────────────
@@ -75,9 +82,36 @@ pub(crate) fn column_grid(n_points: usize) -> Result<UniformGrid1D, OxiflowError
     UniformGrid1D::new(n_points, 0.0, COLUMN_LENGTH)
 }
 
-/// Spacing of that grid, `COLUMN_LENGTH / (n_points - 1)`: the model's `dz`.
-pub(crate) fn column_spacing(n_points: usize) -> f64 {
-    COLUMN_LENGTH / (n_points as f64 - 1.0)
+/// Feed of the `ascorbic_erythorbic` reference case: a rectangular
+/// injection of 0.001 mol/L over `[0, 0.4]` s.
+// Not used by `competitive_frontal_analysis`, which has its own feed.
+#[allow(dead_code)]
+pub(crate) fn reference_feed() -> TemporalInjection {
+    TemporalInjection::Rectangle {
+        start: 0.0,
+        end: 0.4,
+        concentration: 0.001,
+    }
+}
+
+/// The column of `n_points` nodes: the fluid enters at `x_min` with every
+/// species at the concentration `feed`, and leaves freely at `x_max`.
+///
+/// The inlet is an `InjectionInlet`, not a `Dirichlet`: `feed` is the
+/// concentration one spacing upstream of node 0, which stays an unknown.
+/// Each node then carries a cell of width `dz`, over which the scheme
+/// conserves the solute.
+pub(crate) fn column_domain(
+    id: impl Into<DomainId>,
+    model: LangmuirMulti,
+    n_points: usize,
+    feed: TemporalInjection,
+) -> Result<Domain, OxiflowError> {
+    let mesh = column_grid(n_points)?;
+    let inlet = InjectionInlet::new(feed).on(mesh.region("x_min")?);
+    let outlet = Outflow::new(mesh.region("x_max")?);
+    Ok(Domain::new(id, Box::new(model), Box::new(mesh))
+        .with_boundary_conditions(vec![Box::new(inlet), Box::new(outlet)]))
 }
 
 /// One backward-difference gradient calculator per species, on the column
@@ -109,20 +143,15 @@ pub(crate) struct SpeciesParams {
     pub(crate) lambda: f64,
     pub(crate) langmuir_k: f64,
     pub(crate) port_number: f64,
-    pub(crate) injection: TemporalInjection,
 }
 
-/// `dC/dt = -(I + Fe*M)^-1 * ue * dC/dz`, per spatial node.
+/// `dC/dt = -(I + Fe*M)^-1 * ue * dC/dz`, per spatial node. The model
+/// knows neither its feed nor its grid: both reach it through the
+/// gradients.
 pub(crate) struct LangmuirMulti {
     pub(crate) species: Vec<SpeciesParams>,
     pub(crate) porosity: f64,
     pub(crate) velocity: f64,
-    /// Spatial step -- `column_length / (n_points - 1)`, matching
-    /// chrom-rs's own documented formula for `LangmuirMulti::dz` exactly
-    /// (its config YAML's literal `dz` field rounds this to 4 decimal
-    /// places; the formula itself, not that rounded literal, is what this
-    /// crate reproduces).
-    pub(crate) dz: f64,
     /// Rayon dispatch threshold for the per-node loop (jacobian assembly
     /// plus an n_species x n_species LU solve, plus a fresh heap
     /// allocation for the jacobian on every row) -- the real cost site
@@ -218,6 +247,15 @@ impl RequiresContext for LangmuirMulti {
 }
 
 impl PhysicalModel for LangmuirMulti {
+    /// The mobile-phase concentrations (mol/L), one component per species.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![FieldDefinition::new(
+            "mobile_phase",
+            PhysicalQuantity::concentration(),
+            FieldRank::Components(self.n_species()),
+        )]
+    }
+
     fn compute_physics(
         &self,
         state: &ContextValue,
@@ -226,17 +264,12 @@ impl PhysicalModel for LangmuirMulti {
         let c = state.as_vector_field()?;
         let n_points = c.nrows();
         let n_species = self.n_species();
-        let t = ctx.time();
 
-        // Interior gradients, one per species, via the generalized
-        // FDGradientCalculator (component: Some(i)) -- row 0 is
-        // recomputed below with the injection-aware ghost value instead;
-        // the calculator's own (non-injection-aware) value there is
-        // simply not read.
-        let mut gradients: Vec<DVector<f64>> = Vec::with_capacity(n_species);
+        // One gradient per species, the feed included at the inlet node.
+        let mut gradients: Vec<&DVector<f64>> = Vec::with_capacity(n_species);
         for i in 0..n_species {
             let var = ContextVariable::partial_of(Operand::component(i), 0);
-            gradients.push(ctx.external(var)?.as_scalar_field()?.clone());
+            gradients.push(ctx.external(var)?.as_scalar_field()?);
         }
 
         let fe = self.fe();
@@ -253,16 +286,7 @@ impl PhysicalModel for LangmuirMulti {
             let m = self.jacobian(&c_row);
             let lhs: DMatrix<f64> = &identity + m.scale(fe);
 
-            let mut rhs = DVector::zeros(n_species);
-            for (j, species) in self.species.iter().enumerate() {
-                let grad = if row == 0 {
-                    let injected = species.injection.evaluate(t);
-                    (c[(0, j)] - injected) / self.dz
-                } else {
-                    gradients[j][row]
-                };
-                rhs[j] = ue * grad;
-            }
+            let rhs = DVector::from_fn(n_species, |j, _| ue * gradients[j][row]);
 
             // Falls back to the identity propagation (dC/dt = -ue*dC/dz,
             // pure advection) if (I + Fe*M) is singular -- same posture
@@ -303,7 +327,7 @@ impl PhysicalModel for LangmuirMulti {
 
     fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
         // The column starts empty at t=0 -- concentration enters only
-        // through the inlet injection profile as time advances.
+        // through the inlet condition as time advances.
         ContextValue::VectorField(DMatrix::zeros(mesh.n_dof(), self.n_species()))
     }
 
@@ -312,44 +336,24 @@ impl PhysicalModel for LangmuirMulti {
     }
 }
 
-/// The `ascorbic_erythorbic` reference case: two species, rectangular
-/// injection of 0.001 mol/L over `[0, 0.4]` s, shared by every consumer so
-/// that the example, the test and the benchmark run the same column.
-// Not used by `competitive_frontal_analysis`, which feeds the same column
-// through `ascorbic_erythorbic`: unused in that one target.
-#[allow(dead_code)]
-pub(crate) fn make_model(dz: f64) -> LangmuirMulti {
-    ascorbic_erythorbic(
-        dz,
-        TemporalInjection::Rectangle {
-            start: 0.0,
-            end: 0.4,
-            concentration: 0.001,
-        },
-    )
-}
-
-/// The `ascorbic_erythorbic` column and isotherm, with both species fed
-/// through the same inlet profile `injection`.
-pub(crate) fn ascorbic_erythorbic(dz: f64, injection: TemporalInjection) -> LangmuirMulti {
+/// The `ascorbic_erythorbic` column and isotherm, two species, shared by
+/// every consumer.
+pub(crate) fn make_model() -> LangmuirMulti {
     LangmuirMulti {
         species: vec![
             SpeciesParams {
                 lambda: 1.0,
                 langmuir_k: 1.1,
                 port_number: 2.0,
-                injection: injection.clone(),
             },
             SpeciesParams {
                 lambda: 1.0,
                 langmuir_k: 1.7,
                 port_number: 2.0,
-                injection,
             },
         ],
         porosity: 0.4,
         velocity: 0.001,
-        dz,
         #[cfg(feature = "parallel")]
         parallel_threshold: default_parallel_threshold(),
     }

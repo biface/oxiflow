@@ -296,6 +296,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     a field of rank `Vector`, a `VectorField` with one column in 1D
   - `gray_scott_1d` ([#247](https://github.com/biface/oxiflow/issues/247)):
     the ring is a periodic grid, and the model no longer closes it itself
+  - `competitive_frontal_analysis`, and `langmuir_multi`, which shares its
+    model ([#248](https://github.com/biface/oxiflow/issues/248)): the feed is
+    an `InjectionInlet` on the domain, no longer a parameter of the model
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 

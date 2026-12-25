@@ -40,7 +40,7 @@ use oxiflow::{
 use crate::langmuir_multi_model;
 
 use langmuir_multi_model::{
-    column_grid, column_spacing, gradient_calculators, make_model, reference_time, N_POINTS,
+    column_domain, gradient_calculators, make_model, reference_feed, reference_time, N_POINTS,
 };
 #[cfg(feature = "parallel")]
 use langmuir_multi_model::{N_STEPS, TOTAL_TIME};
@@ -50,9 +50,8 @@ use langmuir_multi_model::{N_STEPS, TOTAL_TIME};
 pub fn full_run(c: &mut Criterion) {
     c.bench_function("langmuir_multi_full_run", |b| {
         b.iter(|| {
-            let model = make_model(column_spacing(N_POINTS));
+            let model = make_model();
             let n_species = model.n_species();
-            let mesh = column_grid(N_POINTS).unwrap();
 
             let mut config = SolverConfiguration::new(reference_time(), IntegratorKind::Euler);
             for calculator in gradient_calculators(
@@ -66,7 +65,8 @@ pub fn full_run(c: &mut Criterion) {
                 config = config.with_calculator(calculator);
             }
 
-            let scenario = Scenario::single(Box::new(model), Box::new(mesh));
+            let column = column_domain("column", model, N_POINTS, reference_feed()).unwrap();
+            let scenario = Scenario::multi(vec![column]).unwrap();
             let result = ForwardEulerSolver.solve(&scenario, &config).unwrap();
             black_box(result)
         })
@@ -81,8 +81,7 @@ pub fn full_run(c: &mut Criterion) {
 /// the timed code is the model itself and follows any change made to it.
 /// The gradients the model reads are inserted into the `ComputeContext`
 /// once, outside the timed loop; what is timed is one full
-/// `compute_physics` call, gradient copies and column-major assembly
-/// included. This is the actual calibration target for this model (see
+/// `compute_physics` call, column-major assembly included. This is the actual calibration target for this model (see
 /// the module docs for why the calculator-dispatch pattern used by
 /// diffusion_1d/viscous_burgers doesn't apply here). Only exists when the
 /// crate is built with the `parallel` feature -- there is nothing to
@@ -91,15 +90,13 @@ pub fn full_run(c: &mut Criterion) {
 pub fn row_dispatch_diagnostic(c: &mut Criterion) {
     let mut group = crate::log_scaled_group(c, "langmuir_multi_row_dispatch");
     for &n_points in &[100usize, 1_000, 10_000, 100_000] {
-        let mut model = make_model(column_spacing(N_POINTS));
+        let mut model = make_model();
         let n_species = model.n_species();
 
         // Representative concentrations -- comparable order of magnitude
         // to the reference scenario's own dilute regime (~1e-6 mol/L),
         // not the exact simulated field: only the dispatch mechanism is
-        // being measured here, not the physics. t = 0 lies inside the
-        // injection window, so row 0 takes its injection branch as in a
-        // real run.
+        // being measured here, not the physics.
         let state = ContextValue::VectorField(DMatrix::from_element(n_points, n_species, 1e-6));
         let mut ctx = ComputeContext::new(0.0, TOTAL_TIME / N_STEPS as f64);
         for i in 0..n_species {
@@ -207,7 +204,7 @@ const NEWTON_BUDGET: usize = 2;
 #[cfg(feature = "parallel")]
 fn one_backward_euler_step(n_points: usize) -> (Scenario, SolverConfiguration, usize) {
     let dt = TOTAL_TIME / N_STEPS as f64;
-    let mut model = make_model(column_spacing(n_points));
+    let mut model = make_model();
     model.parallel_threshold = usize::MAX;
     let n_species = model.n_species();
 
@@ -219,7 +216,7 @@ fn one_backward_euler_step(n_points: usize) -> (Scenario, SolverConfiguration, u
         config = config.with_calculator(calculator);
     }
 
-    let mesh = column_grid(n_points).unwrap();
-    let scenario = Scenario::single(Box::new(model), Box::new(mesh));
+    let column = column_domain("column", model, n_points, reference_feed()).unwrap();
+    let scenario = Scenario::multi(vec![column]).unwrap();
     (scenario, config, 2 * n_species - 1)
 }

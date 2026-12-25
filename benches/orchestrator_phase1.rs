@@ -189,10 +189,7 @@ pub fn langmuir_multi_domains(c: &mut Criterion) {
                 configured_group(c, "langmuir_multi", &integrator.label(), internal_label);
             for k in DOMAIN_COUNTS {
                 for n_points in LANGMUIR_NODES {
-                    let n_species = langmuir_multi_model::make_model(
-                        langmuir_multi_model::column_spacing(n_points),
-                    )
-                    .n_species();
+                    let n_species = langmuir_multi_model::make_model().n_species();
                     let total_nodes = k * langmuir_multi_model::column_grid(n_points)
                         .expect("Langmuir grid")
                         .n_dof();
@@ -229,7 +226,7 @@ fn langmuir_scenario(
     internal: Option<usize>,
 ) -> Result<(Scenario, OrchestratorConfig), OxiflowError> {
     use langmuir_multi_model::{
-        column_grid, column_spacing, gradient_calculators, make_model, N_POINTS, N_STEPS,
+        column_domain, gradient_calculators, make_model, reference_feed, N_POINTS, N_STEPS,
         TOTAL_TIME,
     };
 
@@ -237,16 +234,17 @@ fn langmuir_scenario(
     let mut n_species = 0;
     let mut domains = Vec::with_capacity(k);
     for i in 0..k {
-        let mut model = make_model(column_spacing(n_points));
+        let mut model = make_model();
         n_species = model.n_species();
         if let Some(threshold) = internal {
             model.parallel_threshold = threshold;
         }
-        domains.push(Domain::new(
+        domains.push(column_domain(
             domain_id(i),
-            Box::new(model),
-            Box::new(column_grid(n_points)?),
-        ));
+            model,
+            n_points,
+            reference_feed(),
+        )?);
     }
 
     let mut config = OrchestratorConfig::new(measured_time(0.0, dt));
