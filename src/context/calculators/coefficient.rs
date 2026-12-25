@@ -52,7 +52,8 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
-use crate::mesh::Mesh;
+use crate::discretization::FieldSupports;
+use crate::mesh::{Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
@@ -442,6 +443,30 @@ impl ContextCalculator for CoefficientField {
                 Ok(field)
             }
         }
+    }
+
+    /// The nodes must be those of a mesh of the domain: the coefficient is a
+    /// function of the position.
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        let bound = SPACING_TOLERANCE * self.mesh.characteristic_length();
+        let suits = |other: &Arc<dyn Mesh>| {
+            let mesh = &self.mesh;
+            Arc::ptr_eq(mesh, other)
+                || other.spatial_dimension() == mesh.spatial_dimension()
+                    && other.n_dof() == mesh.n_dof()
+                    && (0..mesh.n_dof()).all(|i| {
+                        let mut axes = mesh.coordinates(i).iter().zip(other.coordinates(i));
+                        axes.all(|(x, y)| (x - y).abs() <= bound)
+                    })
+        };
+        if supports.any_mesh(suits) {
+            return Ok(());
+        }
+        Err(OxiflowError::InvalidDomain(format!(
+            "it was evaluated on a mesh of {} nodes, which are not those of the domain ({} nodes)",
+            self.mesh.n_dof(),
+            supports.mesh().n_dof()
+        )))
     }
 
     fn name(&self) -> &str {

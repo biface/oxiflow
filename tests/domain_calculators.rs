@@ -5,12 +5,15 @@ use std::sync::{Arc, Mutex};
 
 use nalgebra::DVector;
 use oxiflow::boundary::Dirichlet;
-use oxiflow::context::calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme};
+use oxiflow::context::calculators::{
+    CoefficientField, FDGradientCalculator, FDLaplacianCalculator, FDScheme, TrapezoidalIntegral,
+};
 use oxiflow::context::{
     ComputeContext, ContextCalculator, ContextValue, ContextVariable, MultiDomainState,
     OxiflowError, PhysicalQuantity,
 };
 use oxiflow::coupling::{CouplingContext, CouplingOperator, Interface};
+use oxiflow::discretization::{Discretization, FieldSupport, FieldSupports};
 use oxiflow::mesh::{Mesh, UniformGrid1D};
 use oxiflow::model::{PhysicalModel, RequiresContext};
 use oxiflow::solver::methods::{BDF2Solver, RK4Solver, SteppableSolver};
@@ -315,4 +318,91 @@ fn what_a_coupling_requires_is_provided_on_both_sides() {
         error.contains("domain 'fine'") && error.contains("SpatialGradient"),
         "{error}"
     );
+}
+
+// ── A calculator built on another mesh ───────────────────────────────────────
+
+#[test]
+fn a_shared_calculator_is_refused_on_a_domain_of_another_spacing() {
+    // Without the check, the laplacian of the fine bar would be nine times
+    // too small.
+    let config = OrchestratorConfig::new(time(0.01)).with_calculator(COARSE.laplacian());
+    let error = run(&bars(), &config).unwrap_err().to_string();
+    for part in ["domain 'fine'", "External(laplacian)", "spacing 0.2"] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn a_calculator_only_a_coupling_reads_is_checked_as_well() {
+    let config = own_laplacians(0.01).with_calculator(COARSE.gradient());
+    let error = run(&contact().0, &config).unwrap_err().to_string();
+    assert!(
+        error.contains("domain 'fine'") && error.contains("SpatialGradient"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_run_of_a_single_domain_checks_its_calculators() {
+    let scenario = Scenario::multi(vec![FINE.domain()]).unwrap();
+    let config = SolverConfiguration::new(time(0.01), IntegratorKind::RK4)
+        .with_calculator(COARSE.laplacian());
+    let error = RK4Solver.solve(&scenario, &config).unwrap_err().to_string();
+    assert!(error.contains("domain 'fine'"), "{error}");
+}
+
+#[test]
+fn each_calculator_checks_what_it_reads_of_its_mesh() {
+    let grid = |n, start: f64, end| -> Arc<dyn Mesh> {
+        Arc::new(UniformGrid1D::new(n, start, end).unwrap())
+    };
+    let ring: Arc<dyn Mesh> = Arc::new(UniformGrid1D::periodic(5, 0.0, 1.25).unwrap());
+    let own = || grid(5, 0.0, 1.0);
+    let suits = |calculator: &dyn ContextCalculator, mesh: &Arc<dyn Mesh>| {
+        let supports = FieldSupports::new(Arc::clone(mesh));
+        calculator.check_supports(&supports).is_ok()
+    };
+    let laplacian = FDLaplacianCalculator::new(own(), laplacian());
+    let integral = TrapezoidalIntegral::new(own(), external("mass"));
+    let coefficient = CoefficientField::of_x(own(), "porosity", |x| x[0]).unwrap();
+
+    // The mesh, then whether the laplacian, the integral and the coefficient
+    // suit it: spacing, intervals, positions.
+    for (mesh, expected) in [
+        (own(), [true, true, true]),
+        (grid(5, 3.0, 4.0), [true, true, false]),
+        (grid(9, 0.0, 2.0), [true, false, false]),
+        (grid(5, 0.0, 2.0), [false, false, false]),
+        (ring, [false, false, true]),
+    ] {
+        let calculators: [&dyn ContextCalculator; 3] = [&laplacian, &integral, &coefficient];
+        let got = calculators.map(|calculator| suits(calculator, &mesh));
+        assert_eq!(got, expected, "{} nodes", mesh.n_dof());
+    }
+
+    // The mesh of a field is one of the domain; a support that is not a mesh
+    // cannot be compared.
+    let staggered = FieldSupports::new(grid(9, 0.0, 9.0));
+    let on_its_field = staggered.clone().with("u", FieldSupport::Mesh(own()));
+    let general = staggered
+        .clone()
+        .with("u", FieldSupport::General(own_unknowns()));
+    assert!(coefficient.check_supports(&staggered).is_err());
+    assert!(coefficient.check_supports(&on_its_field).is_ok());
+    assert!(coefficient.check_supports(&general).is_ok());
+}
+
+/// Five unknowns without a position.
+fn own_unknowns() -> Arc<dyn Discretization> {
+    struct Modes;
+    impl Discretization for Modes {
+        fn n_dof(&self) -> usize {
+            5
+        }
+        fn spatial_dimension(&self) -> usize {
+            1
+        }
+    }
+    Arc::new(Modes)
 }

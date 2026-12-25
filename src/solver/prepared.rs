@@ -99,12 +99,14 @@ impl<'a> PreparedDomain<'a> {
     /// Those of [`DomainConditions::with_fields`], for a condition on a
     /// region or a field the domain does not have;
     /// `OxiflowError::InvalidDomain` if the model defines a field and a part
-    /// of the boundary has no condition for it.
+    /// of the boundary has no condition for it, or if a calculator the domain
+    /// reads does not suit its mesh
+    /// ([`ContextCalculator::check_supports`]).
     pub fn new(
         domain: &'a Domain,
         chain: &'a [&'a dyn ContextCalculator],
     ) -> Result<Self, OxiflowError> {
-        Ok(Self::build(domain, chain, domain_conditions(domain, &[])?))
+        Self::build(domain, chain, domain_conditions(domain, &[])?, vec![])
     }
 
     /// As [`new`](Self::new), for a domain that `scenario` couples to others:
@@ -115,7 +117,8 @@ impl<'a> PreparedDomain<'a> {
         chain: &'a [&'a dyn ContextCalculator],
     ) -> Result<Self, OxiflowError> {
         let conditions = domain_conditions(domain, &scenario.interface_regions(&domain.id))?;
-        Ok(Self::build(domain, chain, conditions))
+        let coupled = scenario.domain_requirements(&domain.id);
+        Self::build(domain, chain, conditions, coupled)
     }
 
     /// As [`new`](Self::new), for one operator of a split model: the boundary
@@ -128,27 +131,35 @@ impl<'a> PreparedDomain<'a> {
         let (fields, supports) = (domain.model.fields(), domain.supports());
         let conditions =
             DomainConditions::with_fields(&domain.boundary_conditions, &fields, &supports, &[])?;
-        Ok(Self::build(domain, chain, conditions))
+        Self::build(domain, chain, conditions, vec![])
     }
 
+    /// `coupled` holds the variables read outside the evaluations, by the
+    /// couplings: their calculators are checked with the others.
     fn build(
         domain: &'a Domain,
         chain: &'a [&'a dyn ContextCalculator],
         conditions: DomainConditions,
-    ) -> Self {
+        coupled: Vec<ContextVariable>,
+    ) -> Result<Self, OxiflowError> {
         let before_conditions = required_calculators(boundary_requirements(domain), chain);
         let mut after_conditions = required_calculators(read_by(domain.model.as_ref()), chain);
         for (after, before) in after_conditions.iter_mut().zip(&before_conditions) {
             *after &= !before;
         }
-        Self {
+        for (i, mark) in required_calculators(coupled, chain).into_iter().enumerate() {
+            if mark || before_conditions[i] || after_conditions[i] {
+                check_calculator(domain, chain[i])?;
+            }
+        }
+        Ok(Self {
             domain,
             chain,
             conditions: Arc::new(conditions),
             before_conditions,
             after_conditions,
             conditions_checked: AtomicBool::new(false),
-        }
+        })
     }
 
     /// The domain that was prepared.
@@ -293,6 +304,26 @@ pub(crate) fn domain_conditions(
                 OxiflowError::InvalidDomain(format!("domain '{}': {message}", domain.id))
             }
             other => other,
+        })
+}
+
+/// Checks that `calculator` suits the meshes of `domain`.
+fn check_calculator(
+    domain: &Domain,
+    calculator: &dyn ContextCalculator,
+) -> Result<(), OxiflowError> {
+    calculator
+        .check_supports(&domain.supports())
+        .map_err(|error| {
+            let reason = match error {
+                OxiflowError::InvalidDomain(message) => message,
+                other => other.to_string(),
+            };
+            OxiflowError::InvalidDomain(format!(
+                "domain '{}': the calculator of {} does not suit it: {reason}",
+                domain.id,
+                calculator.provides()
+            ))
         })
 }
 

@@ -37,6 +37,7 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
+use crate::discretization::FieldSupports;
 use crate::mesh::{uniform_spacing, Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 use crate::operators::fd::{
@@ -93,6 +94,39 @@ fn grid_step(mesh: &dyn Mesh) -> Result<f64, String> {
 fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64, OxiflowError> {
     step.clone()
         .map_err(|message| OxiflowError::PreconditionFailed { context, message })
+}
+
+/// Checks that a mesh of the domain has the `step` of the calculator and is
+/// closed into a ring as its `mesh` is. The nodes need not be the same: the
+/// stencils read the spacing only, and serve grids shifted from one another
+/// or of different lengths.
+fn check_step(
+    step: &Result<f64, String>,
+    mesh: &Arc<dyn Mesh>,
+    supports: &FieldSupports,
+) -> Result<(), OxiflowError> {
+    // An unsupported mesh is reported by `compute()`.
+    let Ok(step) = step else { return Ok(()) };
+    let suits = |other: &Arc<dyn Mesh>| {
+        Arc::ptr_eq(mesh, other)
+            || mesh.period(0).is_some() == other.period(0).is_some()
+                && uniform_spacing(other.as_ref())
+                    .is_some_and(|other| (other - step).abs() <= SPACING_TOLERANCE * step)
+    };
+    if supports.any_mesh(suits) {
+        return Ok(());
+    }
+    let domain = supports.mesh();
+    let kind = |mesh: &Arc<dyn Mesh>| match mesh.period(0) {
+        Some(_) => "periodic grid",
+        None => "grid",
+    };
+    Err(OxiflowError::InvalidDomain(format!(
+        "it was built on a {} of spacing {step}, the domain has a {} of spacing {}",
+        kind(mesh),
+        kind(domain),
+        domain.characteristic_length()
+    )))
 }
 
 // ── FDGradientCalculator ──────────────────────────────────────────────────────
@@ -349,6 +383,10 @@ impl ContextCalculator for FDGradientCalculator {
         Ok(ContextValue::ScalarField(grad))
     }
 
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        check_step(&self.step, &self.mesh, supports)
+    }
+
     fn name(&self) -> &str {
         "fd_gradient (built-in)"
     }
@@ -565,6 +603,10 @@ impl ContextCalculator for FDLaplacianCalculator {
         let lap = lap.map_err(|e| translate_domain_error(e, "FDLaplacianCalculator"))?;
 
         Ok(ContextValue::ScalarField(lap))
+    }
+
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        check_step(&self.step, &self.mesh, supports)
     }
 
     fn name(&self) -> &str {

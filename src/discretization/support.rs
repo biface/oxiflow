@@ -236,6 +236,21 @@ impl FieldSupports {
         &self.mesh
     }
 
+    /// Whether the mesh of the domain or that of one of its fields
+    /// satisfies `accepts`. A support that is not a mesh cannot be compared
+    /// with one, and is taken to satisfy it.
+    pub(crate) fn any_mesh(&self, accepts: impl Fn(&Arc<dyn Mesh>) -> bool) -> bool {
+        accepts(&self.mesh)
+            || self
+                .bound
+                .as_slice()
+                .iter()
+                .any(|(_, support)| match support {
+                    FieldSupport::Mesh(mesh) => accepts(mesh),
+                    _ => true,
+                })
+    }
+
     /// The support of the field `name`: the one bound to it, the mesh of the
     /// domain otherwise.
     ///

@@ -168,6 +168,10 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   calculator built on its own; on its domain it replaces the shared
   calculators of the same variable, added with `with_calculator`. Each side
   of a coupling reads the calculators of its domain.
+- `ContextCalculator::check_supports` lets a calculator check, once per run
+  and before the first step, that it suits the meshes of the domain that
+  reads it ([#210](https://github.com/biface/oxiflow/issues/210)). The
+  default accepts every domain.
 
 ### Changed
 
@@ -193,6 +197,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cycle: the error is an `OxiflowError::InvalidDomain`, no longer a
   `MissingCalculator` or a `CircularDependency`
   ([#210](https://github.com/biface/oxiflow/issues/210)).
+- A calculator built on another mesh than that of its domain is refused at
+  the start of a run, in the orchestrator as in the single-domain solvers
+  ([#210](https://github.com/biface/oxiflow/issues/210)); its values were
+  wrong without any error. `FDGradientCalculator` and `FDLaplacianCalculator`
+  compare the spacing and the periodicity, `TrapezoidalIntegral` the
+  intervals, `CoefficientField` the positions of the nodes.
 - **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
   `spatial_dimension`
   ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of

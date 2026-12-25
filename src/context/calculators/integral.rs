@@ -9,7 +9,8 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
-use crate::mesh::Mesh;
+use crate::discretization::FieldSupports;
+use crate::mesh::{Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 
 // ── TrapezoidalIntegral ───────────────────────────────────────────────────────
@@ -134,6 +135,33 @@ impl ContextCalculator for TrapezoidalIntegral {
         }
 
         Ok(ContextValue::Scalar(integral))
+    }
+
+    /// The intervals must be those of a mesh of the domain; the positions
+    /// may be shifted.
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        let interval =
+            |mesh: &Arc<dyn Mesh>, i: usize| mesh.coordinates(i + 1)[0] - mesh.coordinates(i)[0];
+        let suits = |other: &Arc<dyn Mesh>| {
+            let mesh = &self.mesh;
+            Arc::ptr_eq(mesh, other)
+                || other.spatial_dimension() == mesh.spatial_dimension()
+                    && other.n_dof() == mesh.n_dof()
+                    && mesh.period(0).is_some() == other.period(0).is_some()
+                    && (1..mesh.n_dof()).all(|i| {
+                        let [own, other] = [mesh, other].map(|mesh| interval(mesh, i - 1));
+                        (own - other).abs() <= SPACING_TOLERANCE * own.abs()
+                    })
+        };
+        if supports.any_mesh(suits) {
+            return Ok(());
+        }
+        Err(OxiflowError::InvalidDomain(format!(
+            "it was built on a mesh of {} nodes with other intervals than that of the domain, \
+             which has {} nodes",
+            self.mesh.n_dof(),
+            supports.mesh().n_dof()
+        )))
     }
 
     fn name(&self) -> &str {
