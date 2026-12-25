@@ -39,10 +39,23 @@
 //! B0 = 0.1 T. The plate is L = 3 cm thick, on 121 nodes (dx = 0.25 mm).
 //!
 //! The model is a single context value: the FD Laplacian of the field
-//! (`FDLaplacianCalculator`, second order in space), scaled by eta. The
-//! surface and the far face are held by `boundary::Dirichlet` conditions
-//! on the two faces of the grid; the saved states carry the prescribed
-//! values, the initial state included.
+//! (`FDLaplacianCalculator`, second order in space), scaled by eta.
+//!
+//! ## Field and boundary conditions
+//!
+//! The model defines one field, the component of B parallel to the surface:
+//! one value per node (`FieldRank::Scalar`), evolutive, and transported,
+//! since its equation has spatial derivatives. A transported field needs a
+//! condition on every region of the boundary, or the run is refused before
+//! its first step.
+//!
+//! | Region | Condition | Meaning |
+//! |---|---|---|
+//! | `x_min` | `Dirichlet`, B0 | surface, in the applied field |
+//! | `x_max` | `Dirichlet`, 0 T | far face, held field-free |
+//!
+//! The regions are designated by the names the grid gives to its two ends.
+//! The saved states carry the prescribed values, the initial state included.
 //!
 //! ## Exact solution: half-space
 //!

@@ -280,6 +280,7 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [DA-075](https://github.com/biface/oxiflow/issues/234)). Their results are
   unchanged, bit for bit:
   - `consolidation_1d` ([#243](https://github.com/biface/oxiflow/issues/243))
+  - `magnetic_diffusion_1d` ([#244](https://github.com/biface/oxiflow/issues/244))
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 
