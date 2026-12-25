@@ -20,6 +20,7 @@ use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::context::ContextCalculator;
 use crate::mesh::BoundaryRegion;
+use crate::model::traits::RequiresContext;
 use crate::solver::scenario::{Domain, Scenario};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -79,6 +80,9 @@ pub struct PreparedDomain<'a> {
     conditions: Arc<DomainConditions>,
     /// For each calculator of `chain`, whether it runs before the conditions.
     before_conditions: Vec<bool>,
+    /// For each calculator of `chain`, whether it runs after the conditions,
+    /// for the model. One that nothing in the domain reads runs in neither.
+    after_conditions: Vec<bool>,
     /// Whether every condition was found to take effect, see
     /// `DomainConditions::check_applied`.
     conditions_checked: AtomicBool,
@@ -132,11 +136,17 @@ impl<'a> PreparedDomain<'a> {
         chain: &'a [&'a dyn ContextCalculator],
         conditions: DomainConditions,
     ) -> Self {
+        let before_conditions = required_calculators(boundary_requirements(domain), chain);
+        let mut after_conditions = required_calculators(read_by(domain.model.as_ref()), chain);
+        for (after, before) in after_conditions.iter_mut().zip(&before_conditions) {
+            *after &= !before;
+        }
         Self {
             domain,
             chain,
             conditions: Arc::new(conditions),
-            before_conditions: required_calculators(boundary_requirements(domain), chain),
+            before_conditions,
+            after_conditions,
             conditions_checked: AtomicBool::new(false),
         }
     }
@@ -169,7 +179,7 @@ impl<'a> PreparedDomain<'a> {
     ) -> Result<ComputeContext, OxiflowError> {
         let mut ctx = self.empty_context(t, dt);
         let marked = required_calculators(requirements, self.chain);
-        self.run_marked(&marked, true, state, &mut ctx)?;
+        self.run_marked(&marked, state, &mut ctx)?;
         Ok(ctx)
     }
 
@@ -191,7 +201,7 @@ impl<'a> PreparedDomain<'a> {
             return Ok(());
         }
         let mut ctx = self.empty_context(t, dt);
-        self.run_marked(&self.before_conditions, true, state, &mut ctx)?;
+        self.run_marked(&self.before_conditions, state, &mut ctx)?;
         self.conditions.apply(state, &ctx)
     }
 
@@ -201,14 +211,16 @@ impl<'a> PreparedDomain<'a> {
     /// 1. the calculators providing the variables the boundary conditions
     ///    require (with their dependencies);
     /// 2. the boundary conditions, applied to `state`;
-    /// 3. the other calculators, which therefore see the constrained state;
+    /// 3. the other calculators providing the variables the model reads,
+    ///    which therefore see the constrained state;
     /// 4. `compute_physics`;
     /// 5. the derivative set to zero at the nodes the conditions declare.
     ///
     /// The first evaluation also checks that every condition takes effect.
     ///
-    /// Without boundary conditions, this is the calculator chain followed by
-    /// `compute_physics`.
+    /// A calculator that neither the conditions nor the model read, directly
+    /// or through another calculator, does not run (INV-9): it may serve
+    /// another domain, a coupling, or another operator of a split model.
     ///
     /// `state` is changed in place by the conditions. Callers pass either
     /// the persisted solution state (single-stage methods) or a transient
@@ -223,10 +235,10 @@ impl<'a> PreparedDomain<'a> {
     ) -> Result<(ContextValue, ComputeContext), OxiflowError> {
         let mut ctx = self.empty_context(t, dt);
         if !self.conditions.is_empty() {
-            self.run_marked(&self.before_conditions, true, state, &mut ctx)?;
+            self.run_marked(&self.before_conditions, state, &mut ctx)?;
             self.conditions.apply(state, &ctx)?;
         }
-        self.run_marked(&self.before_conditions, false, state, &mut ctx)?;
+        self.run_marked(&self.after_conditions, state, &mut ctx)?;
         let mut derivative = self.domain.model.compute_physics(state, &ctx)?;
         if !self.conditions_checked.load(Ordering::Relaxed) {
             self.conditions.check_applied(&ctx)?;
@@ -242,18 +254,17 @@ impl<'a> PreparedDomain<'a> {
             .with_boundary_conditions(Arc::clone(&self.conditions))
     }
 
-    /// Runs the calculators whose mark is `wanted`, in the order of the chain.
+    /// Runs the marked calculators, in the order of the chain.
     fn run_marked(
         &self,
         marked: &[bool],
-        wanted: bool,
         state: &ContextValue,
         ctx: &mut ComputeContext,
     ) -> Result<(), OxiflowError> {
         self.chain
             .iter()
             .zip(marked)
-            .filter(|(_, &mark)| mark == wanted)
+            .filter(|(_, &mark)| mark)
             .try_for_each(|(calculator, _)| run_calculator(*calculator, state, ctx))
     }
 
@@ -304,8 +315,16 @@ fn run_calculator(
     Ok(())
 }
 
+/// The variables `component` reads: those it requires, and those it uses if
+/// a calculator provides them.
+fn read_by<R: RequiresContext + ?Sized>(component: &R) -> Vec<ContextVariable> {
+    let mut variables = component.required_variables();
+    variables.extend(component.optional_variables());
+    variables
+}
+
 /// Marks the calculators of `chain` that provide a variable of `needed`,
-/// and, through `depends_on()`, the calculators these depend on.
+/// and those that provide what these read or depend on.
 ///
 /// `chain` is in execution order, so a calculator's dependencies come
 /// before it; scanning it backwards collects them transitively in one pass.
@@ -320,17 +339,18 @@ fn required_calculators(
         if needed.contains(&calc.provides()) {
             marked[i] = true;
             needed.extend(calc.depends_on());
+            needed.extend(read_by(*calc));
         }
     }
     marked
 }
 
-/// The variables the boundary conditions of `domain` require.
+/// The variables the boundary conditions of `domain` read.
 fn boundary_requirements(domain: &Domain) -> Vec<ContextVariable> {
     domain
         .boundary_conditions
         .iter()
-        .flat_map(|bc| bc.required_variables())
+        .flat_map(|bc| read_by(bc.as_ref()))
         .collect()
 }
 
@@ -341,9 +361,9 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use crate::boundary::Dirichlet;
+    use crate::boundary::{DanckwertsInlet, Dirichlet};
     use crate::mesh::{BoundaryRegion, Discretization, FaceSide, Mesh, UniformGrid1D};
-    use crate::model::traits::{PhysicalModel, RequiresContext};
+    use crate::model::traits::PhysicalModel;
     use crate::solver::methods::{BDF2Solver, DoPri45Solver, RK4Solver};
     use crate::solver::{
         IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl, TimeConfiguration,
@@ -457,5 +477,113 @@ mod tests {
             Err(OxiflowError::PreconditionFailed { .. })
         ));
         assert_eq!(evaluations.load(Ordering::Relaxed), 0);
+    }
+
+    // ── Calculators nothing reads ─────────────────────────────────────────────
+
+    fn external(name: &'static str) -> ContextVariable {
+        ContextVariable::External { name: name.into() }
+    }
+
+    /// Provides `name` as one more than the variable it requires, zero
+    /// without one, and counts its evaluations.
+    #[derive(Debug)]
+    struct Successor {
+        name: &'static str,
+        requires: Option<&'static str>,
+        evaluations: Arc<AtomicUsize>,
+    }
+
+    impl RequiresContext for Successor {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            self.requires.map(external).into_iter().collect()
+        }
+    }
+
+    impl ContextCalculator for Successor {
+        fn provides(&self) -> ContextVariable {
+            external(self.name)
+        }
+        fn compute(
+            &self,
+            _state: &ContextValue,
+            ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            self.evaluations.fetch_add(1, Ordering::Relaxed);
+            let previous = self.requires.map(|name| ctx.scalar(external(name)));
+            Ok(ContextValue::Scalar(
+                previous.transpose()?.unwrap_or(-1.0) + 1.0,
+            ))
+        }
+    }
+
+    /// Requires `rate` and adds `source` to it when a calculator gives one.
+    struct Fed;
+
+    impl RequiresContext for Fed {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![external("rate")]
+        }
+        fn optional_variables(&self) -> Vec<ContextVariable> {
+            vec![external("source")]
+        }
+    }
+
+    impl PhysicalModel for Fed {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            let source = ctx.try_get(external("source"));
+            let source = source.map_or(Ok(0.0), ContextValue::as_scalar)?;
+            let rate = ctx.scalar(external("rate"))? + source;
+            let n = state.as_scalar_field()?.len();
+            Ok(ContextValue::ScalarField(DVector::from_element(n, rate)))
+        }
+        fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
+            ContextValue::ScalarField(DVector::zeros(mesh.n_dof()))
+        }
+        fn name(&self) -> &str {
+            "fed"
+        }
+    }
+
+    #[test]
+    fn an_evaluation_runs_the_calculators_the_domain_reads_and_no_other() {
+        let counts: [Arc<AtomicUsize>; 4] = Default::default();
+        let calculator = |i: usize, name, requires| Successor {
+            name,
+            requires,
+            evaluations: Arc::clone(&counts[i]),
+        };
+        // `rate` reads `base` without declaring an order; `source` is
+        // optional; nothing reads `unread`.
+        let calculators = [
+            calculator(0, "base", None),
+            calculator(1, "rate", Some("base")),
+            calculator(2, "source", None),
+            calculator(3, "unread", None),
+        ];
+        let chain: Vec<&dyn ContextCalculator> = calculators.iter().map(|c| c as _).collect();
+        let inlet = DanckwertsInlet::new(0.1, 1.0, external("rate"));
+
+        // Then with a condition that reads what the model reads as well: the
+        // calculators it needs run before it, and not again after.
+        for conditions in [vec![], vec![Box::new(inlet) as _]] {
+            let grid = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+            let domain = Domain::new("bar", Box::new(Fed), Box::new(grid))
+                .with_boundary_conditions(conditions);
+            let prepared = PreparedDomain::new(&domain, &chain).unwrap();
+
+            let mut state = domain.model.initial_state(domain.mesh.as_ref());
+            let (derivative, ctx) = prepared.evaluate(&mut state, 0.0, 0.1).unwrap();
+            assert_eq!(derivative.as_scalar_field().unwrap()[1], 1.0);
+            assert!(ctx.try_get(external("unread")).is_none());
+            let ran = counts
+                .each_ref()
+                .map(|count| count.swap(0, Ordering::Relaxed));
+            assert_eq!(ran, [1, 1, 1, 0]);
+        }
     }
 }

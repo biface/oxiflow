@@ -19,11 +19,14 @@
 //!    `ComputeContext` with the variables the conditions require (with their
 //!    dependencies), in chain order
 //! 2. **Boundary conditions** — apply to state using `ctx` (J2)
-//! 3. **Other calculators** — complete `ComputeContext` from the constrained
-//!    state, in chain order
+//! 3. **Calculators the model reads** — complete `ComputeContext` from the
+//!    constrained state, in chain order
 //! 4. **`compute_physics`** — compute `du/dt` from state + context, then set
 //!    it to zero at the nodes the conditions declare
 //! 5. **Integrate** — advance state by `dt`
+//!
+//! A calculator that neither the conditions nor the model declare to read,
+//! directly or through another one, does not run.
 //!
 //! The boundary conditions are also applied to the initial state and to the
 //! state at the end of each step, before it is checked and saved.

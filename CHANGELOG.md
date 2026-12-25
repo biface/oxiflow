@@ -175,6 +175,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Scenario::validate` refuses a boundary condition on a region its mesh does
   not have, and two conditions on the rest of the boundary
   ([#239](https://github.com/biface/oxiflow/issues/239)).
+- An evaluation runs the calculators that the model and the boundary
+  conditions of the domain declare to read, in `required_variables` or
+  `optional_variables`, with those they depend on, and no longer every
+  registered calculator
+  ([#210](https://github.com/biface/oxiflow/issues/210)). A model that reads
+  a variable it does not declare no longer finds it in its context.
 - **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
   `spatial_dimension`
   ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of

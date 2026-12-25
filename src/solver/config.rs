@@ -240,7 +240,8 @@ pub struct SolverConfiguration {
     /// Context variable calculators provided by the user.
     ///
     /// The solver chains these in topological order to populate `ComputeContext`
-    /// at each time step. Built-in calculators (Time, TimeStep) are always added
+    /// at each time step, and runs those that the model and the boundary
+    /// conditions declare to read, directly or through another one. Built-in calculators (Time, TimeStep) are always added
     /// automatically; only derived quantities need user-supplied calculators.
     pub calculators: Vec<Box<dyn ContextCalculator>>,
     // No `external_data` or `parallel_threshold` field: external data arrives
