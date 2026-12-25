@@ -48,9 +48,10 @@
 //! `_2`, `_3`…; the names are checked against that limit when they are
 //! built.
 //!
-//! The orchestrator holds one calculator chain for all its domains, built
-//! on one grid ([#210](https://github.com/biface/oxiflow/issues/210)): the K domains of a scenario share the same
-//! grid, and the two grids of the lake scenario the same spacing.
+//! The K domains of a scenario are on the same grid and share its
+//! calculators; the two domains of the lake scenario have their own, on
+//! grids of the same spacing
+//! ([#210](https://github.com/biface/oxiflow/issues/210)).
 //!
 //! The measurements depend on the host: the number of Rayon threads is
 //! printed before the first case that runs. Command:
@@ -430,8 +431,7 @@ fn lake_start_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowErr
     let scenario = lahar_outfall::scenario(dx, &channel0, &lake0, None)?;
     let mut time = TimeConfiguration::new(LAKE_START, StepControl::Fixed { dt });
     time.save_every = Some((LAKE_START / dt).round() as usize);
-    let config = OrchestratorConfig::new(time)
-        .with_calculator(Box::new(lahar_outfall::bed_gradient(dx, None)?));
+    let config = lahar_outfall::with_bed_gradients(OrchestratorConfig::new(time), dx, None)?;
     let result = lahar_outfall::orchestrator().run(&scenario, &config)?;
     let last = result
         .states
@@ -452,8 +452,8 @@ fn lake_scenario(
     internal: Option<usize>,
 ) -> Result<(Scenario, OrchestratorConfig), OxiflowError> {
     let scenario = lahar_outfall::scenario(dx, channel, lake, internal)?.with_t_start(LAKE_START);
-    let config = OrchestratorConfig::new(measured_time(LAKE_START, LAKE_DT_PER_DX * dx))
-        .with_calculator(Box::new(lahar_outfall::bed_gradient(dx, internal)?));
+    let config = OrchestratorConfig::new(measured_time(LAKE_START, LAKE_DT_PER_DX * dx));
+    let config = lahar_outfall::with_bed_gradients(config, dx, internal)?;
     Ok((scenario, config))
 }
 

@@ -52,8 +52,24 @@
 //!    [`CouplingContext`] ([DA-011](https://github.com/biface/oxiflow/issues/11)
 //!    amendment 1, [#231](https://github.com/biface/oxiflow/issues/231)): an
 //!    operator sees the values of the state the previous one returned. The
-//!    calculators are those of the shared chain.
+//!    calculators of a side are those of its domain.
 //! 3. **Guard against divergence** across all domains.
+//!
+//! ## Calculators of a domain
+//!
+//! A calculator that keeps a mesh, such as a finite-difference gradient,
+//! serves the domains on that mesh. [`OrchestratorConfig`] therefore takes
+//! calculators of two kinds
+//! ([#210](https://github.com/biface/oxiflow/issues/210)):
+//!
+//! - [`with_calculator`](OrchestratorConfig::with_calculator): shared by
+//!   every domain that reads its variable;
+//! - [`with_domain_calculator`](OrchestratorConfig::with_domain_calculator):
+//!   for one domain, where it takes the place of the shared calculators of
+//!   the same variable.
+//!
+//! Each domain has its own chain, built once per run from what its model,
+//! its boundary conditions and the couplings on its interfaces require.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -65,7 +81,7 @@ use crate::context::quantity::PhysicalQuantity;
 use crate::context::state::MultiDomainState;
 use crate::context::{ContextCalculator, ContextValue};
 use crate::coupling::{CouplingContext, CouplingOperator, Interface};
-use crate::solver::chain::build_calculator_chain;
+use crate::solver::chain::order_calculators;
 use crate::solver::config::{StepControl, TimeConfiguration};
 use crate::solver::initialisation::initial_state;
 use crate::solver::methods::{check_finite, SteppableSolver};
@@ -157,16 +173,41 @@ pub(crate) fn default_parallel_threshold() -> usize {
 /// Mirrors [`SolverConfiguration`](crate::solver::config::SolverConfiguration)
 /// minus `integrator` — integrator choice is per-domain here, via
 /// [`MultiDomainOrchestrator::with_domain`].
+///
+/// # Examples
+///
+/// Two domains that read the same gradient, each on its own grid:
+///
+/// ```rust
+/// use std::sync::Arc;
+/// use oxiflow::context::calculators::{FDGradientCalculator, FDScheme};
+/// use oxiflow::mesh::UniformGrid1D;
+/// use oxiflow::solver::orchestrator::OrchestratorConfig;
+/// use oxiflow::solver::{StepControl, TimeConfiguration};
+///
+/// let gradient = |n, x_end| -> Result<_, oxiflow::context::OxiflowError> {
+///     let grid = Arc::new(UniformGrid1D::new(n, 0.0, x_end)?);
+///     Ok(Box::new(FDGradientCalculator::new(grid, 0, None, FDScheme::Central)))
+/// };
+/// let time = TimeConfiguration::new(1.0, StepControl::Fixed { dt: 0.1 });
+/// let config = OrchestratorConfig::new(time)
+///     .with_domain_calculator("channel", gradient(101, 10.0)?)
+///     .with_domain_calculator("lake", gradient(21, 50.0)?);
+/// assert_eq!(config.domain_calculators.len(), 2);
+/// # Ok::<(), oxiflow::context::OxiflowError>(())
+/// ```
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct OrchestratorConfig {
     /// Temporal parameters — t_end, step control, save frequency. Only
     /// `StepControl::Fixed` is supported ([DA-031](https://github.com/biface/oxiflow/issues/82) v1: synchronised `dt`).
     pub time: TimeConfiguration,
-    /// Context variable calculators, shared across all domains — built
-    /// once from `scenario.context_requirements()`, which already
-    /// aggregates every domain's needs.
+    /// Context variable calculators shared by the domains: each serves every
+    /// domain that reads its variable and has no calculator of its own for
+    /// it.
     pub calculators: Vec<Box<dyn ContextCalculator>>,
+    /// Context variable calculators of one domain, in registration order.
+    pub domain_calculators: HashMap<DomainId, Vec<Box<dyn ContextCalculator>>>,
 }
 
 impl OrchestratorConfig {
@@ -175,13 +216,54 @@ impl OrchestratorConfig {
         Self {
             time,
             calculators: Vec::new(),
+            domain_calculators: HashMap::new(),
         }
     }
 
-    /// Adds a context calculator (builder pattern).
+    /// Adds a context calculator shared by the domains (builder pattern).
+    ///
+    /// One that keeps a mesh is right only on the domains with that mesh:
+    /// see [`with_domain_calculator`](Self::with_domain_calculator).
     pub fn with_calculator(mut self, calc: Box<dyn ContextCalculator>) -> Self {
         self.calculators.push(calc);
         self
+    }
+
+    /// Adds a context calculator for the domain `domain_id` only (builder
+    /// pattern).
+    ///
+    /// On that domain it replaces the shared calculators that provide the
+    /// same variable, which do not run there.
+    pub fn with_domain_calculator(
+        mut self,
+        domain_id: impl Into<DomainId>,
+        calc: Box<dyn ContextCalculator>,
+    ) -> Self {
+        self.domain_calculators
+            .entry(domain_id.into())
+            .or_default()
+            .push(calc);
+        self
+    }
+
+    /// The calculators of `domain`, in execution order.
+    fn chain(
+        &self,
+        scenario: &Scenario,
+        domain: &Domain,
+    ) -> Result<Vec<&dyn ContextCalculator>, OxiflowError> {
+        let own = self.domain_calculators.get(&domain.id);
+        let own = own.map_or(&[][..], Vec::as_slice);
+        let calculators = self
+            .calculators
+            .iter()
+            .filter(|shared| own.iter().all(|calc| calc.provides() != shared.provides()))
+            .chain(own)
+            .map(|calc| calc.as_ref())
+            .collect();
+        order_calculators(&scenario.domain_requirements(&domain.id), calculators).map_err(|error| {
+            OxiflowError::InvalidDomain(format!("domain '{}': {error}", domain.id))
+        })
     }
 }
 
@@ -375,6 +457,10 @@ impl MultiDomainOrchestrator {
     ///   field, or if one registered through
     ///   [`with_domain`](Self::with_domain) has a model that defines several,
     ///   or one of another quantity.
+    /// - `OxiflowError::InvalidDomain`, naming the domain, if no calculator
+    ///   shared or its own provides a variable it requires, if its
+    ///   calculators depend on each other in a cycle, or if `config` holds
+    ///   calculators for a domain `scenario` does not have.
     /// - `OxiflowError::InvalidDomain` if `config.time.step_control` is not
     ///   `StepControl::Fixed` ([DA-031](https://github.com/biface/oxiflow/issues/82) v1 scope).
     pub fn run(
@@ -429,11 +515,17 @@ impl MultiDomainOrchestrator {
             ));
         }
 
-        // One shared calculator chain, built from the aggregated
-        // requirements of every domain + coupling — same convention
-        // `Solver::solve()` uses for the single-domain case.
-        let requirements = scenario.context_requirements();
-        let chain = build_calculator_chain(&requirements, &config.calculators)?;
+        let holds = |id: &DomainId| scenario.domains().iter().any(|domain| domain.id == *id);
+        if let Some(id) = config.domain_calculators.keys().find(|id| !holds(id)) {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "a calculator is registered for domain '{id}', which the scenario does not hold"
+            )));
+        }
+        let chains = scenario
+            .domains()
+            .iter()
+            .map(|domain| config.chain(scenario, domain))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let n_steps = ((t_end - t_start) / dt).round() as usize;
         let save_every = config.time.save_every.unwrap_or(1);
@@ -442,10 +534,10 @@ impl MultiDomainOrchestrator {
         // ── Initial state — one entry per domain ────────────────────────────
         let mut multi_state = MultiDomainState::new();
         let mut prepared: Vec<PreparedDomain<'_>> = Vec::with_capacity(scenario.n_domains());
-        for domain in scenario.domains() {
+        for (domain, chain) in scenario.domains().iter().zip(&chains) {
             let mut initial = initial_state(domain, t_start)?;
             self.solvers[&domain.id].complete_initial_state(domain, &mut initial, t_start)?;
-            let ready = PreparedDomain::in_scenario(scenario, domain, &chain)?;
+            let ready = PreparedDomain::in_scenario(scenario, domain, chain)?;
             ready.enforce_boundary_conditions(&mut initial, t_start, dt)?;
             keys[&domain.id].store(&mut multi_state, &domain.id, initial)?;
             prepared.push(ready);

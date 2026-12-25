@@ -112,6 +112,18 @@ pub fn build_calculator_chain<'a>(
     requirements: &[ContextVariable],
     calculators: &'a [Box<dyn ContextCalculator>],
 ) -> Result<Vec<&'a dyn ContextCalculator>, OxiflowError> {
+    order_calculators(
+        requirements,
+        calculators.iter().map(|c| c.as_ref()).collect(),
+    )
+}
+
+/// As [`build_calculator_chain`], on calculators gathered from several
+/// places: those the domains of a run share and those of one domain.
+pub(crate) fn order_calculators<'a>(
+    requirements: &[ContextVariable],
+    calculators: Vec<&'a dyn ContextCalculator>,
+) -> Result<Vec<&'a dyn ContextCalculator>, OxiflowError> {
     // Validate: every non-builtin requirement must have a provider.
     for req in requirements {
         if is_builtin(req) {
@@ -126,19 +138,16 @@ pub fn build_calculator_chain<'a>(
     // Select ordering path based on whether any calculator declares dependencies.
     let has_deps = calculators.iter().any(|c| !c.depends_on().is_empty());
     if has_deps {
-        build_kahn_chain(calculators)
+        build_kahn_chain(&calculators)
     } else {
-        build_priority_chain(calculators)
+        Ok(build_priority_chain(calculators))
     }
 }
 
 /// Fast path — no `depends_on()` declared. Stable sort by ascending priority.
-fn build_priority_chain(
-    calculators: &[Box<dyn ContextCalculator>],
-) -> Result<Vec<&dyn ContextCalculator>, OxiflowError> {
-    let mut chain: Vec<&dyn ContextCalculator> = calculators.iter().map(|c| c.as_ref()).collect();
+fn build_priority_chain(mut chain: Vec<&dyn ContextCalculator>) -> Vec<&dyn ContextCalculator> {
     chain.sort_by_key(|c| c.priority());
-    Ok(chain)
+    chain
 }
 
 /// Kahn path — topological sort with priority as tiebreaker within each tier.
@@ -147,9 +156,9 @@ fn build_priority_chain(
 /// every calculator providing X to C. Built-in variables are excluded from the
 /// graph. A cycle returns `CircularDependency` naming the first `depends_on`
 /// variable of the first blocked calculator found.
-fn build_kahn_chain(
-    calculators: &[Box<dyn ContextCalculator>],
-) -> Result<Vec<&dyn ContextCalculator>, OxiflowError> {
+fn build_kahn_chain<'a>(
+    calculators: &[&'a dyn ContextCalculator],
+) -> Result<Vec<&'a dyn ContextCalculator>, OxiflowError> {
     let n = calculators.len();
 
     // Build adjacency list and in-degree table.
@@ -180,7 +189,7 @@ fn build_kahn_chain(
     while !queue.is_empty() {
         // Emit the first element (lowest priority in current tier).
         let i = queue.remove(0);
-        result.push(calculators[i].as_ref());
+        result.push(calculators[i]);
 
         // Decrement in-degree of successors; collect newly unblocked nodes.
         let mut newly_free: Vec<usize> = Vec::new();

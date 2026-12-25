@@ -359,25 +359,25 @@ pub(crate) fn orchestrator() -> MultiDomainOrchestrator {
         .with_domain(lake_id(), Box::new(ForwardEulerSolver), layer())
 }
 
-/// Gradient of the bed, built on the channel grid and shared by both
-/// domains: the orchestrator holds one calculator chain, and the two grids
-/// have the same spacing.
-pub(crate) fn bed_gradient(
+/// `config` with the gradient of the bed for each domain, on its own grid.
+pub(crate) fn with_bed_gradients(
+    config: OrchestratorConfig,
     dx: f64,
     #[cfg(feature = "parallel")] internal_threshold: Option<usize>,
-) -> Result<FDGradientCalculator, OxiflowError> {
-    let calculator = FDGradientCalculator::new(
-        Arc::new(channel_grid(dx)?),
-        0,
-        Some(COL_B),
-        FDScheme::Central,
-    );
-    #[cfg(feature = "parallel")]
-    let calculator = match internal_threshold {
-        Some(threshold) => calculator.with_parallel_threshold(threshold),
-        None => calculator,
+) -> Result<OrchestratorConfig, OxiflowError> {
+    let gradient = |grid: UniformGrid1D| {
+        let calculator =
+            FDGradientCalculator::new(Arc::new(grid), 0, Some(COL_B), FDScheme::Central);
+        #[cfg(feature = "parallel")]
+        let calculator = match internal_threshold {
+            Some(threshold) => calculator.with_parallel_threshold(threshold),
+            None => calculator,
+        };
+        Box::new(calculator)
     };
-    Ok(calculator)
+    Ok(config
+        .with_domain_calculator(channel_id(), gradient(channel_grid(dx)?))
+        .with_domain_calculator(lake_id(), gradient(lake_grid(dx)?)))
 }
 
 // ── Reference run ─────────────────────────────────────────────────────────
@@ -406,7 +406,7 @@ pub(crate) const REFERENCE_RUN: RunSettings = RunSettings {
 };
 
 /// Runs the scenario with `settings`, from `channel0` and `lake0`, with
-/// explicit Euler on both domains and the shared bed gradient.
+/// explicit Euler on both domains and the bed gradient of each.
 #[allow(dead_code)]
 pub(crate) fn run(
     settings: &RunSettings,
@@ -420,15 +420,15 @@ pub(crate) fn run(
         #[cfg(feature = "parallel")]
         None,
     )?;
-    let config = OrchestratorConfig::new(
-        TimeConfiguration::new(settings.end_time, StepControl::Fixed { dt: settings.dt })
-            .saving_every(settings.save_every),
-    )
-    .with_calculator(Box::new(bed_gradient(
+    let config = with_bed_gradients(
+        OrchestratorConfig::new(
+            TimeConfiguration::new(settings.end_time, StepControl::Fixed { dt: settings.dt })
+                .saving_every(settings.save_every),
+        ),
         settings.dx,
         #[cfg(feature = "parallel")]
         None,
-    )?));
+    )?;
     orchestrator().run(&scenario, &config)
 }
 

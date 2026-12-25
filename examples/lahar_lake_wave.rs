@@ -76,9 +76,9 @@
 //! lower than the flow through the lip by dt * F / dx (0.4 m of depth at
 //! dt = 0.1 s): the example reads the outflow at the node before it.
 //!
-//! The orchestrator builds a single calculator chain for every domain, and
-//! the bed-slope gradient is computed with one spacing: both grids therefore
-//! share dx = 5 m.
+//! Each domain computes the bed-slope gradient on its own grid. Both grids
+//! have the same spacing, dx = 5 m, for the exchange: the operators take one
+//! cell width for what the channel loses and what the lake gains.
 //!
 //! ## Grid and integrator
 //!

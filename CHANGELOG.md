@@ -161,6 +161,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Scenario::shared_unknowns` lists the unknowns that several conditions
   hold, such as the corner of two walls; the condition declared last prevails
   ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `OrchestratorConfig::with_domain_calculator` registers a context calculator
+  for one domain of a coupled run
+  ([#210](https://github.com/biface/oxiflow/issues/210)). Domains that read
+  the same variable can now be on grids of different spacings, each with a
+  calculator built on its own; on its domain it replaces the shared
+  calculators of the same variable, added with `with_calculator`. Each side
+  of a coupling reads the calculators of its domain.
 
 ### Changed
 
@@ -181,6 +188,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   registered calculator
   ([#210](https://github.com/biface/oxiflow/issues/210)). A model that reads
   a variable it does not declare no longer finds it in its context.
+- `MultiDomainOrchestrator` names the domain when no calculator provides a
+  variable it requires, or when its calculators depend on each other in a
+  cycle: the error is an `OxiflowError::InvalidDomain`, no longer a
+  `MissingCalculator` or a `CircularDependency`
+  ([#210](https://github.com/biface/oxiflow/issues/210)).
 - **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
   `spatial_dimension`
   ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of

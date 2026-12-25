@@ -633,26 +633,34 @@ impl Scenario {
     /// Collects the requirements of the models, of the boundary conditions
     /// and of the coupling operators, sorted and deduplicated.
     pub fn context_requirements(&self) -> Vec<ContextVariable> {
-        let mut requirements: Vec<ContextVariable> = self
-            .domains
-            .iter()
-            .flat_map(|d| d.model.required_variables())
-            .collect();
+        self.requirements_where(|_| true)
+    }
 
-        // J2: extend with BC requirements
-        self.domains.iter().for_each(|d| {
-            requirements.extend(
-                d.boundary_conditions
-                    .iter()
-                    .flat_map(|bc| bc.required_variables()),
-            );
-        });
+    /// The variables required on the domain `id`: by its model, by its
+    /// boundary conditions, and by the coupling operators whose interface
+    /// has it on one side, since an operator reads its requirements on both
+    /// ([`CouplingContext`](crate::coupling::CouplingContext)). Sorted and
+    /// deduplicated.
+    pub(crate) fn domain_requirements(&self, id: &DomainId) -> Vec<ContextVariable> {
+        self.requirements_where(|domain| domain == id)
+    }
 
-        // J3: extend with coupling operator requirements
-        self.couplings.iter().for_each(|c| {
-            requirements.extend(c.required_variables());
-        });
-
+    /// The requirements of the domains `wanted` and of the couplings with
+    /// one of them on a side, sorted and deduplicated.
+    fn requirements_where(&self, wanted: impl Fn(&DomainId) -> bool) -> Vec<ContextVariable> {
+        let mut requirements = Vec::new();
+        for domain in self.domains.iter().filter(|domain| wanted(&domain.id)) {
+            requirements.extend(domain.model.required_variables());
+            for condition in &domain.boundary_conditions {
+                requirements.extend(condition.required_variables());
+            }
+        }
+        for coupling in &self.couplings {
+            let interface = coupling.interface();
+            if wanted(interface.source()) || wanted(interface.target()) {
+                requirements.extend(coupling.required_variables());
+            }
+        }
         requirements.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         requirements.dedup();
         requirements
