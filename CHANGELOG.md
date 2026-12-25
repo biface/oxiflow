@@ -289,6 +289,8 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `burgers_boundary_layer`, and `viscous_burgers`, which shares its model
     ([#246](https://github.com/biface/oxiflow/issues/246)): the velocity is
     a field of rank `Vector`, a `VectorField` with one column in 1D
+  - `gray_scott_1d` ([#247](https://github.com/biface/oxiflow/issues/247)):
+    the ring is a periodic grid, and the model no longer closes it itself
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 
