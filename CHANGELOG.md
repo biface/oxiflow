@@ -274,6 +274,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ContextVariable::partial(0)`, and `component: Some(k)` becomes
   `ContextVariable::partial_of(Operand::component(k), 0)`. A key written to a
   file with `serde` changes in the same way.
+- Reference examples define the fields of their model and designate their
+  boundary conditions by region name
+  ([DA-074](https://github.com/biface/oxiflow/issues/233),
+  [DA-075](https://github.com/biface/oxiflow/issues/234)). Their results are
+  unchanged, bit for bit:
+  - `consolidation_1d` ([#243](https://github.com/biface/oxiflow/issues/243))
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 

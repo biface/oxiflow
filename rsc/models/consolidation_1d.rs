@@ -17,10 +17,13 @@ use oxiflow::{
     boundary::{BoundaryCondition, Dirichlet},
     context::{
         calculators::FDLaplacianCalculator, compute::ComputeContext, error::OxiflowError,
-        value::ContextValue, variable::ContextVariable,
+        quantity::PhysicalQuantity, value::ContextValue, variable::ContextVariable,
     },
-    mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D},
-    model::traits::{PhysicalModel, RequiresContext},
+    mesh::{Mesh, UniformGrid1D},
+    model::{
+        traits::{PhysicalModel, RequiresContext},
+        FieldDefinition, FieldRank,
+    },
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::BDF2Solver,
@@ -32,11 +35,7 @@ use oxiflow::{
 // ── Model ─────────────────────────────────────────────────────────────────
 
 /// Context slot of the FD Laplacian of the pressure.
-fn laplacian_variable() -> ContextVariable {
-    ContextVariable::External {
-        name: "laplacian".into(),
-    }
-}
+const LAPLACIAN: ContextVariable = ContextVariable::laplacian();
 
 /// `du/dt = cv * d2u/dz2`, from the FD Laplacian of the excess pore
 /// pressure.
@@ -49,17 +48,26 @@ struct Consolidation1D {
 
 impl RequiresContext for Consolidation1D {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![laplacian_variable()]
+        vec![LAPLACIAN]
     }
 }
 
 impl PhysicalModel for Consolidation1D {
+    /// One field, the excess pore pressure.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![FieldDefinition::new(
+            "pressure",
+            PhysicalQuantity::pressure(),
+            FieldRank::Scalar,
+        )]
+    }
+
     fn compute_physics(
         &self,
         _state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
-        let laplacian = ctx.external(laplacian_variable())?.as_scalar_field()?;
+        let laplacian = ctx.external(&LAPLACIAN)?.as_scalar_field()?;
         Ok(ContextValue::ScalarField(laplacian.map(|v| self.cv * v)))
     }
 
@@ -105,34 +113,27 @@ pub(crate) fn positions(mesh: &dyn Mesh) -> Vec<f64> {
     (0..mesh.n_dof()).map(|i| mesh.coordinates(i)[0]).collect()
 }
 
-fn face(side: FaceSide) -> BoundaryRegion {
-    BoundaryRegion::Face { axis: 0, side }
-}
-
 /// Solves the dissipation of the excess pore pressure, saving one state
 /// every `save_every` steps ([`SAVE_EVERY`] for the reference run).
 pub(crate) fn solve(save_every: usize) -> Result<SimulationResult, OxiflowError> {
+    let grid = Arc::new(layer()?);
     let conditions: Vec<Box<dyn BoundaryCondition>> = vec![
-        Box::new(Dirichlet::constant(face(FaceSide::Lower), 0.0)),
-        Box::new(Dirichlet::constant(face(FaceSide::Upper), 0.0)),
+        Box::new(Dirichlet::constant(grid.region("x_min")?, 0.0)),
+        Box::new(Dirichlet::constant(grid.region("x_max")?, 0.0)),
     ];
     let model = Consolidation1D {
         cv: CV,
         initial_pressure: LOAD,
     };
-    let domain = Domain::new("clay", Box::new(model), Box::new(layer()?))
+    let domain = Domain::new("clay", Box::new(model), Box::new(Arc::clone(&grid)))
         .with_boundary_conditions(conditions);
     let scenario = Scenario::multi(vec![domain])?;
 
-    let mesh: Arc<dyn Mesh> = Arc::new(layer()?);
     let config = SolverConfiguration::new(
         TimeConfiguration::new(END_TIME, StepControl::Fixed { dt: DT }).saving_every(save_every),
         IntegratorKind::BDF2,
     )
-    .with_calculator(Box::new(FDLaplacianCalculator::new(
-        mesh,
-        laplacian_variable(),
-    )));
+    .with_calculator(Box::new(FDLaplacianCalculator::new(grid, LAPLACIAN)));
     BDF2Solver::new().solve(&scenario, &config)
 }
 

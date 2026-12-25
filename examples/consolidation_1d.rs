@@ -30,10 +30,24 @@
 //! layer is 4 m thick, on 101 nodes (dz = 4 cm).
 //!
 //! The model is a single context value: the FD Laplacian of the pressure
-//! (`FDLaplacianCalculator`, second order in space), scaled by cv. Both
-//! faces are held by `boundary::Dirichlet` conditions on the two faces of
-//! the grid; the saved states carry the prescribed values, the initial
-//! state included.
+//! (`FDLaplacianCalculator`, second order in space), scaled by cv.
+//!
+//! ## Field and boundary conditions
+//!
+//! The model defines one field, the excess pore pressure: one value per
+//! node (`FieldRank::Scalar`), evolutive, and transported, since its
+//! equation has spatial derivatives. A transported field needs a condition
+//! on every region of the boundary, or the run is refused before its first
+//! step.
+//!
+//! | Region | Condition | Meaning |
+//! |---|---|---|
+//! | `x_min` | `Dirichlet`, 0 kPa | drained top face |
+//! | `x_max` | `Dirichlet`, 0 kPa | drained base |
+//!
+//! The regions are designated by the names the grid gives to its two ends;
+//! its coordinate x is here the depth z. The saved states carry the
+//! prescribed values, the initial state included.
 //!
 //! ## Drained and undrained base
 //!
@@ -48,10 +62,11 @@
 //! z = H_dr, so no water crosses the mid-plane, which therefore acts as an
 //! impermeable base. On the grid, the mid-plane node has symmetric
 //! neighbours, which is the second-order mirror form of a zero-flux
-//! condition. This avoids a zero-flux boundary condition, which the crate
-//! does not provide on boundary regions yet. The example prints the
-//! largest departure from symmetry, reported, not checked: at most
-//! 4.3e-7 kPa when the example was written.
+//! condition. A `boundary::Neumann` condition of zero flux would state the
+//! impermeable base on a 2 m grid; the whole layer is kept here because one
+//! run then serves both readings. The example prints the largest departure
+//! from symmetry, reported, not checked: at most 4.3e-7 kPa when the
+//! example was written.
 //!
 //! ## Terzaghi's series solution
 //!
