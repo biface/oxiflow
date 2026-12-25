@@ -49,9 +49,21 @@
 //! is a material property. This follows from where coefficient fields were
 //! placed ([DD-066](https://github.com/biface/oxiflow/issues/181)), next to `ExternalTabulated`.
 //!
-//! Both ends are held by `boundary::Dirichlet` conditions on the two faces
-//! of the grid. The solvers hold the constrained nodes exactly, and the
-//! saved states carry the prescribed values, the initial state included.
+//! ## Field and boundary conditions
+//!
+//! The model defines one field, the temperature: one value per node
+//! (`FieldRank::Scalar`), evolutive, and transported, since its equation
+//! has spatial derivatives. A transported field needs a condition on every
+//! region of the boundary, or the run is refused before its first step.
+//!
+//! | Region | Condition | Case (a) | Case (b) |
+//! |---|---|---|---|
+//! | `x_min` | `Dirichlet`, T_lower | 20 °C | 100 °C |
+//! | `x_max` | `Dirichlet`, T_upper | 20 °C | 20 °C |
+//!
+//! The regions are designated by the names the grid gives to its two ends.
+//! The solvers hold the constrained nodes exactly, and the saved states
+//! carry the prescribed values, the initial state included.
 //!
 //! ## (a) Cooling of a homogeneous bar: Fourier series
 //!
