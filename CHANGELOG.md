@@ -192,6 +192,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the variable by value or by reference
   ([#268](https://github.com/biface/oxiflow/issues/268)): a model can keep its
   keys instead of building them at every evaluation.
+- `FDGradientCalculator` and `FDLaplacianCalculator` read the value that a
+  condition gives upstream of an end node, as `InjectionInlet` does
+  ([#248](https://github.com/biface/oxiflow/issues/248)). A finite-difference
+  model can now declare its feed on its domain; the condition was refused
+  there, since nothing read it.
 
 ### Changed
 

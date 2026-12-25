@@ -76,7 +76,7 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::mesh::structured::UniformGrid1D;
-use crate::mesh::{BoundaryRegion, FaceSide, Mesh};
+use crate::mesh::{BoundaryNode, BoundaryRegion, FaceSide, Mesh};
 use crate::operators::DiscreteOperator;
 
 /// Default Rayon dispatch threshold for the `compute_from_dx` functions in
@@ -98,23 +98,34 @@ pub(crate) fn default_parallel_threshold() -> usize {
 /// What the stencils read beyond the first and the last node of a 1D grid
 /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
 ///
-/// `lower` and `upper` are the outward derivatives $\partial u/\partial n$
-/// that the boundary conditions impose there; `None` at an end without a
-/// condition on the flux, where the stencils are one-sided. With a
-/// derivative `g`, the stencils read the node that is missing outside
-/// at distance `dx`, `u[1] + 2·dx·g` at the lower end. The Laplacian of the
-/// end node is then the balance of its half cell,
-/// `2·(u[1] − u[0])/dx² + 2·g/dx`: second order, and no quantity is gained
-/// or lost at the boundary.
+/// `None` at an end whose condition states neither a flux nor a value
+/// outside: the stencils are one-sided there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum GridEnds {
-    /// Two ends, each with the derivative imposed there.
+    /// Two ends, each with what its boundary condition imposes.
     Open {
-        lower: Option<f64>,
-        upper: Option<f64>,
+        lower: Option<Beyond>,
+        upper: Option<Beyond>,
     },
     /// None: the first node follows the last one.
     Periodic,
+}
+
+/// What a boundary condition imposes beyond an end node that it does not
+/// hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Beyond {
+    /// The outward derivative `g`, $\partial u/\partial n$. The stencils read
+    /// the node that is missing outside at distance `dx`, `u[1] + 2·dx·g` at
+    /// the lower end. The Laplacian of the end node is then the balance of
+    /// its half cell, `2·(u[1] − u[0])/dx² + 2·g/dx`: second order, and no
+    /// quantity is gained or lost at the boundary.
+    Slope(f64),
+    /// The value at that missing node, given by a condition that overrides
+    /// [`BoundaryCondition::ghost_value`](crate::boundary::BoundaryCondition::ghost_value):
+    /// the state of the fluid that enters. The end node is then a node like
+    /// the others.
+    Value(f64),
 }
 
 impl GridEnds {
@@ -136,10 +147,16 @@ impl GridEnds {
         let n = u.len();
         match *self {
             Self::Open { lower, upper } => (
-                lower.map_or((u[1] - u[0]) / dx, |g| (u[0] - u[1]) / dx - 2.0 * g),
-                upper.map_or((u[n - 1] - u[n - 2]) / dx, |g| {
-                    (u[n - 2] - u[n - 1]) / dx + 2.0 * g
-                }),
+                match lower {
+                    None => (u[1] - u[0]) / dx,
+                    Some(Beyond::Slope(g)) => (u[0] - u[1]) / dx - 2.0 * g,
+                    Some(Beyond::Value(v)) => (u[0] - v) / dx,
+                },
+                match upper {
+                    None => (u[n - 1] - u[n - 2]) / dx,
+                    Some(Beyond::Slope(g)) => (u[n - 2] - u[n - 1]) / dx + 2.0 * g,
+                    Some(Beyond::Value(v)) => (v - u[n - 1]) / dx,
+                },
             ),
             Self::Periodic => {
                 let closing = (u[0] - u[n - 1]) / dx;
@@ -149,13 +166,22 @@ impl GridEnds {
     }
 
     /// The centered gradient at the two end nodes: the imposed derivative
-    /// along the axis, or a 1st-order one-sided difference.
+    /// along the axis, the centered difference with the value outside, or a
+    /// 1st-order one-sided difference.
     fn centered(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
         let n = u.len();
         match *self {
             Self::Open { lower, upper } => (
-                lower.map_or((u[1] - u[0]) / dx, |g| -g),
-                upper.unwrap_or((u[n - 1] - u[n - 2]) / dx),
+                match lower {
+                    None => (u[1] - u[0]) / dx,
+                    Some(Beyond::Slope(g)) => -g,
+                    Some(Beyond::Value(v)) => (u[1] - v) / (2.0 * dx),
+                },
+                match upper {
+                    None => (u[n - 1] - u[n - 2]) / dx,
+                    Some(Beyond::Slope(g)) => g,
+                    Some(Beyond::Value(v)) => (v - u[n - 2]) / (2.0 * dx),
+                },
             ),
             Self::Periodic => (
                 (u[1] - u[n - 1]) / (2.0 * dx),
@@ -165,17 +191,20 @@ impl GridEnds {
     }
 
     /// The Laplacian at the two end nodes: balance of the half cell with an
-    /// imposed derivative, one-sided stencil on three nodes otherwise.
+    /// imposed derivative, centered stencil with the value outside, one-sided
+    /// stencil on three nodes otherwise.
     fn laplacian(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
         let (n, dx2) = (u.len(), dx * dx);
         match *self {
             Self::Open { lower, upper } => (
                 match lower {
-                    Some(g) => 2.0 * (u[1] - u[0]) / dx2 + 2.0 * g / dx,
+                    Some(Beyond::Slope(g)) => 2.0 * (u[1] - u[0]) / dx2 + 2.0 * g / dx,
+                    Some(Beyond::Value(v)) => (v - 2.0 * u[0] + u[1]) / dx2,
                     None => (u[0] - 2.0 * u[1] + u[2]) / dx2,
                 },
                 match upper {
-                    Some(g) => 2.0 * (u[n - 2] - u[n - 1]) / dx2 + 2.0 * g / dx,
+                    Some(Beyond::Slope(g)) => 2.0 * (u[n - 2] - u[n - 1]) / dx2 + 2.0 * g / dx,
+                    Some(Beyond::Value(v)) => (u[n - 2] - 2.0 * u[n - 1] + v) / dx2,
                     None => (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2,
                 },
             ),
@@ -186,12 +215,14 @@ impl GridEnds {
         }
     }
 
-    /// Those of `mesh`, with the derivatives the conditions of `ctx` impose
-    /// on `u`, component `component` of the field `field`; `None` designates
-    /// the only field of the domain.
+    /// Those of `mesh`, with what the conditions of `ctx` impose on `u`,
+    /// component `component` of the field `field`; `None` designates the
+    /// only field of the domain.
     ///
-    /// A condition that holds its node, or that states a value, imposes no
-    /// derivative. A context without conditions, outside the engine, has none
+    /// The value a condition gives outside comes first, as for the schemes
+    /// with ghost cells, then the derivative that follows from its data. A
+    /// condition that holds its node imposes nothing here, nor does one that
+    /// only states a value: the grid does not say where it is. A context without conditions, outside the engine, has none
     /// either.
     ///
     /// # Errors
@@ -210,33 +241,43 @@ impl GridEnds {
         let (Self::Open { .. }, Ok(conditions)) = (free, ctx.boundary_conditions()) else {
             return Ok(free);
         };
-        let at = |side, u_end: Option<&f64>| -> Result<Option<f64>, OxiflowError> {
+        let last = u.len().saturating_sub(1);
+        let at = |side, end: usize, inner: usize| -> Result<Option<Beyond>, OxiflowError> {
             let region = BoundaryRegion::Face { axis: 0, side };
-            let (Some(sited), Some(&u_end)) = (conditions.find(&region, field, component), u_end)
-            else {
+            let (Some(sited), Some(&u_end)) = (
+                conditions.find(&region, field, component),
+                u.as_slice().get(end),
+            ) else {
                 return Ok(None);
             };
             if !sited.constrained_nodes().is_empty() {
                 return Ok(None);
+            }
+            let node = BoundaryNode::new(end, inner, mesh.characteristic_length());
+            let sign = sited.sign();
+            if let Some(value) = sited.condition().ghost_value(1, sign * u_end, &node, ctx) {
+                sited.mark_read(component);
+                return Ok(Some(Beyond::Value(sign * value)));
             }
             let data = match sited.data(ctx)? {
                 Some(data @ (BoundaryData::Flux(_) | BoundaryData::Robin { .. })) => data,
                 _ => return Ok(None),
             };
             sited.mark_read(component);
-            data.outward_derivative(u_end).map(Some).ok_or_else(|| {
-                OxiflowError::PreconditionFailed {
+            let slope = data.outward_derivative(u_end).map(Beyond::Slope);
+            slope
+                .map(Some)
+                .ok_or_else(|| OxiflowError::PreconditionFailed {
                     context: "finite-difference operator",
                     message: format!(
                         "{data:?} on {region} sets no derivative; a condition on the value \
                          alone is a Dirichlet condition"
                     ),
-                }
-            })
+                })
         };
         Ok(Self::Open {
-            lower: at(FaceSide::Lower, u.as_slice().first())?,
-            upper: at(FaceSide::Upper, u.as_slice().last())?,
+            lower: at(FaceSide::Lower, 0, 1)?,
+            upper: at(FaceSide::Upper, last, last.saturating_sub(1))?,
         })
     }
 }
@@ -639,8 +680,8 @@ mod tests {
             }),
         );
         let ends = GridEnds::Open {
-            lower: Some(1.0),
-            upper: Some(11.0),
+            lower: Some(Beyond::Slope(1.0)),
+            upper: Some(Beyond::Slope(11.0)),
         };
         #[cfg(feature = "parallel")]
         let (laplacian, central) = (
@@ -661,8 +702,8 @@ mod tests {
         // The decentred differences are exact on a linear field.
         let u = DVector::from_iterator(9, (0..9).map(|i| 1.0 - 2.0 * i as f64 * dx));
         let ends = GridEnds::Open {
-            lower: Some(2.0),
-            upper: Some(-2.0),
+            lower: Some(Beyond::Slope(2.0)),
+            upper: Some(Beyond::Slope(-2.0)),
         };
         for direction in [Direction::Forward, Direction::Backward] {
             #[cfg(feature = "parallel")]
@@ -674,6 +715,29 @@ mod tests {
                 "{direction:?}: {g}"
             );
         }
+    }
+
+    #[test]
+    fn a_value_outside_makes_the_ends_ordinary_nodes() {
+        // u = 3x² - x on nodes 0.5 to 1.5, known one node further out.
+        let (dx, u) = (0.125, |i: f64| {
+            let x = 0.5 + 0.125 * i;
+            3.0 * x * x - x
+        });
+        let field = DVector::from_iterator(9, (0..9).map(|i| u(i as f64)));
+        let ends = GridEnds::Open {
+            lower: Some(Beyond::Value(u(-1.0))),
+            upper: Some(Beyond::Value(u(9.0))),
+        };
+        let at = |i: f64| 0.5 + 0.125 * i;
+        let (backward, forward) = ends.one_sided(&field, dx);
+        assert!((backward - (3.0 * (at(0.0) + at(-1.0)) - 1.0)).abs() < 1e-12);
+        assert!((forward - (3.0 * (at(9.0) + at(8.0)) - 1.0)).abs() < 1e-12);
+        let (first, last) = ends.centered(&field, dx);
+        assert!((first - (6.0 * at(0.0) - 1.0)).abs() < 1e-12);
+        assert!((last - (6.0 * at(8.0) - 1.0)).abs() < 1e-12);
+        let (first, last) = ends.laplacian(&field, dx);
+        assert!((first - 6.0).abs() < 1e-11 && (last - 6.0).abs() < 1e-11);
     }
 
     /// A threshold no test field ever reaches — forces the sequential path

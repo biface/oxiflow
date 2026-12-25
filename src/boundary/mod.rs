@@ -467,7 +467,8 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
     /// boundary ([`BoundaryData::mirror`]), which suits a condition on the
     /// value or on the gradient. Override this method for another meaning:
     /// [`InjectionInlet`] gives the state of the fluid that enters, whatever
-    /// the interior holds.
+    /// the interior holds. The finite-difference calculators read it too, at
+    /// `depth` 1, as the value one spacing beyond the end node.
     ///
     /// # Parameters
     ///

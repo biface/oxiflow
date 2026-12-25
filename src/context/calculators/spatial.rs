@@ -182,7 +182,10 @@ fn check_step(
 /// At an end where the domain has a [`Neumann`](crate::boundary::Neumann) or
 /// a [`Robin`](crate::boundary::Robin) condition, the derivative it imposes
 /// gives the value beyond the end, and the interior formula applies; the
-/// central gradient there is the imposed derivative.
+/// central gradient there is the imposed derivative. A condition that gives
+/// that value itself, as [`InjectionInlet`](crate::boundary::InjectionInlet),
+/// makes the end a node like the others: the fluid enters from upstream, and
+/// the end node stays an unknown.
 ///
 /// On a periodic mesh ([`Mesh::period`]), the interior formula applies at
 /// every node and wraps around.
@@ -467,7 +470,10 @@ impl ContextCalculator for FDGradientCalculator {
 /// At an end where the domain has a [`Neumann`](crate::boundary::Neumann) or
 /// a [`Robin`](crate::boundary::Robin) condition, the balance of the half cell
 /// with the outward derivative `g` it imposes, of second order and
-/// conservative: `2(u[1] − u[0]) / dx² + 2g / dx` at `i = 0`.
+/// conservative: `2(u[1] − u[0]) / dx² + 2g / dx` at `i = 0`. With a condition
+/// that gives the value beyond the end itself, as
+/// [`InjectionInlet`](crate::boundary::InjectionInlet), the interior formula
+/// applies.
 ///
 /// On a periodic mesh ([`Mesh::period`]), the interior formula applies at
 /// every node and wraps around.

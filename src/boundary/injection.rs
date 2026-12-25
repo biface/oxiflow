@@ -5,7 +5,8 @@
 //! [`InjectionInlet`]. Motivated by [#138](https://github.com/biface/oxiflow/issues/138) (competitive-adsorption
 //! chromatography): the inlet concentration is a genuine function of time
 //! (a pulse, a ramp, a sustained feed), read at the time of the context by
-//! [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value).
+//! [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value). The flux
+//! schemes and the finite-difference calculators read it.
 //!
 //! ## Dirac is deliberately not one of these profiles
 //!
