@@ -330,8 +330,7 @@ impl ContextValue {
     /// measurements ([#53](https://github.com/biface/oxiflow/issues/53)) -- close to doubling each of them). Only the
     /// `VectorField` column-extraction case actually copies, since
     /// `compute_from_dx` and friends take `&DVector<f64>` specifically,
-    /// not a generic matrix view, and a matrix column isn't stored the
-    /// same way a standalone vector is.
+    /// not a slice. The column is contiguous, so it is copied as one block.
     ///
     /// # Errors
     ///
@@ -364,7 +363,11 @@ impl ContextValue {
                         ),
                     });
                 }
-                Ok(Cow::Owned(m.column(c).into_owned()))
+                // Column-major storage: the column is one slice, copied as a
+                // block. `into_owned` would go through it value by value.
+                Ok(Cow::Owned(DVector::from_column_slice(
+                    m.column(c).as_slice(),
+                )))
             }
             (Self::VectorField(_), None) => Err(OxiflowError::PreconditionFailed {
                 context: "ContextValue::scalar_component",
@@ -767,6 +770,17 @@ mod tests {
         let vf = vector_field();
         let inner = vf.as_vector_field().unwrap();
         assert_eq!(inner.shape(), (3, 2));
+    }
+
+    #[test]
+    fn scalar_component_gives_the_designated_column() {
+        let columns = [vec![1.0, 2.0, 3.0], vec![-4.0, 5.0, 0.1]];
+        let state = ContextValue::VectorField(DMatrix::from_vec(3, 2, columns.concat()));
+        for (component, expected) in columns.into_iter().enumerate() {
+            let read = state.scalar_component(Some(component)).unwrap();
+            assert_eq!(read.into_owned(), DVector::from_vec(expected));
+        }
+        assert!(state.scalar_component(Some(2)).is_err());
     }
 
     #[test]
