@@ -55,10 +55,7 @@ fn laplacian() -> ContextVariable {
 }
 
 fn gradient() -> ContextVariable {
-    ContextVariable::SpatialGradient {
-        dimension: 0,
-        component: None,
-    }
+    ContextVariable::partial(0)
 }
 
 /// du/dt = -v du/dx + D d²u/dx².

@@ -81,7 +81,7 @@ use crate::context::quantity::PhysicalQuantity;
 use crate::context::state::MultiDomainState;
 use crate::context::{ContextCalculator, ContextValue};
 use crate::coupling::{CouplingContext, CouplingOperator, Interface};
-use crate::solver::chain::order_calculators;
+use crate::solver::chain::{domain_chain, only_field};
 use crate::solver::config::{StepControl, TimeConfiguration};
 use crate::solver::initialisation::initial_state;
 use crate::solver::methods::{check_finite, SteppableSolver};
@@ -254,14 +254,20 @@ impl OrchestratorConfig {
     ) -> Result<Vec<&dyn ContextCalculator>, OxiflowError> {
         let own = self.domain_calculators.get(&domain.id);
         let own = own.map_or(&[][..], Vec::as_slice);
+        let fields = domain.model.fields();
+        let key = |calc: &dyn ContextCalculator| calc.provides().unnamed(only_field(&fields));
         let calculators = self
             .calculators
             .iter()
-            .filter(|shared| own.iter().all(|calc| calc.provides() != shared.provides()))
+            .filter(|shared| {
+                let shared = key(shared.as_ref());
+                own.iter().all(|calc| key(calc.as_ref()) != shared)
+            })
             .chain(own)
             .map(|calc| calc.as_ref())
             .collect();
-        order_calculators(&scenario.domain_requirements(&domain.id), calculators).map_err(|error| {
+        let requirements = scenario.domain_requirements(&domain.id);
+        domain_chain(domain, &requirements, calculators).map_err(|error| {
             OxiflowError::InvalidDomain(format!("domain '{}': {error}", domain.id))
         })
     }
@@ -1112,10 +1118,7 @@ mod tests {
 
     impl RequiresContext for SlopeProbe {
         fn required_variables(&self) -> Vec<ContextVariable> {
-            vec![ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            }]
+            vec![ContextVariable::partial(0)]
         }
     }
 

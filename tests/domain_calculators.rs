@@ -34,10 +34,7 @@ fn laplacian() -> ContextVariable {
 }
 
 fn gradient() -> ContextVariable {
-    ContextVariable::SpatialGradient {
-        dimension: 0,
-        component: None,
-    }
+    ContextVariable::partial(0)
 }
 
 /// `du/dt = d²u/dx²`, from `u = 0`.
@@ -315,7 +312,7 @@ fn what_a_coupling_requires_is_provided_on_both_sides() {
     let config = own_laplacians(0.01).with_domain_calculator(COARSE.id, COARSE.gradient());
     let error = run(&contact().0, &config).unwrap_err().to_string();
     assert!(
-        error.contains("domain 'fine'") && error.contains("SpatialGradient"),
+        error.contains("domain 'fine'") && error.contains("Partial(axis=0"),
         "{error}"
     );
 }
@@ -338,7 +335,7 @@ fn a_calculator_only_a_coupling_reads_is_checked_as_well() {
     let config = own_laplacians(0.01).with_calculator(COARSE.gradient());
     let error = run(&contact().0, &config).unwrap_err().to_string();
     assert!(
-        error.contains("domain 'fine'") && error.contains("SpatialGradient"),
+        error.contains("domain 'fine'") && error.contains("Partial(axis=0"),
         "{error}"
     );
 }

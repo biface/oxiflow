@@ -47,7 +47,7 @@ use crate::context::variable::ContextVariable;
 #[derive(Debug, thiserror::Error)]
 pub enum OxiflowError {
     /// No calculator registered for the required variable.
-    #[error("missing calculator for variable: {0}")]
+    #[error("missing calculator for variable: {0}{note}", note = .0.missing_note())]
     MissingCalculator(ContextVariable),
 
     /// A calculator returned an error while computing a variable.
@@ -194,6 +194,26 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_calculator_says_when_the_crate_has_none() {
+        use crate::context::derivation::{Derivation, Operand, Operator};
+        let message = |v: ContextVariable| OxiflowError::MissingCalculator(v).to_string();
+        let divergence = Derivation::new(Operator::Divergence, "velocity");
+        let tau = Operand::Variable { name: "tau".into() };
+        for variable in [
+            divergence.clone().into(),
+            ContextVariable::partial_of(tau, 0),
+        ] {
+            assert!(message(variable).contains("no built-in calculator"));
+        }
+        for variable in [
+            ContextVariable::partial(0),
+            ContextVariable::laplacian_of("u"),
+        ] {
+            assert!(!message(variable).contains("no built-in calculator"));
+        }
+    }
+
+    #[test]
     fn missing_calculator_display_contains_variable() {
         let err = OxiflowError::MissingCalculator(ContextVariable::TimeStep);
         assert!(err.to_string().contains("TimeStep"));
@@ -204,10 +224,7 @@ mod tests {
         let source: Box<dyn std::error::Error + Send + Sync> =
             Box::new(std::io::Error::other("calculator error"));
         let err = OxiflowError::ComputationFailed {
-            variable: ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
+            variable: ContextVariable::partial(0),
             source,
         };
         assert!(matches!(err, OxiflowError::ComputationFailed { .. }));
@@ -218,14 +235,11 @@ mod tests {
         let source: Box<dyn std::error::Error + Send + Sync> =
             Box::new(std::io::Error::other("overflow"));
         let err = OxiflowError::ComputationFailed {
-            variable: ContextVariable::SpatialGradient {
-                dimension: 1,
-                component: None,
-            },
+            variable: ContextVariable::partial(1),
             source,
         };
         let msg = err.to_string();
-        assert!(msg.contains("SpatialGradient"));
+        assert!(msg.contains("Partial(axis=1"));
         assert!(msg.contains("overflow"));
     }
 

@@ -111,10 +111,10 @@ enum Source {
 /// A non-finite value (NaN or infinity) is an [`OxiflowError::ExternalData`]
 /// naming the first such node (lowest index), its coordinates and, for
 /// c(x, t), the time: at construction for c(x) ([`Self::of_x`] returns a
-/// `Result`), at evaluation for c(x, t). A state that is not a `ScalarField`
-/// or `VectorField` is a [`OxiflowError::TypeMismatch`]; one whose node
-/// count differs from the mesh's `n_dof()` is a
-/// [`OxiflowError::PreconditionFailed`].
+/// `Result`), at evaluation for c(x, t).
+///
+/// The state is not read, whatever its shape: the positions of the nodes are
+/// checked once, at the start of a run ([`ContextCalculator::check_supports`]).
 ///
 /// # GPU
 ///
@@ -268,32 +268,6 @@ impl CoefficientField {
             false
         }
     }
-
-    /// Checks that `state` is a field with one row per mesh node.
-    fn check_state(&self, state: &ContextValue) -> Result<(), OxiflowError> {
-        let nodes = match state {
-            ContextValue::ScalarField(v) => v.len(),
-            ContextValue::VectorField(m) => m.nrows(),
-            other => {
-                return Err(OxiflowError::TypeMismatch {
-                    expected: "ScalarField or VectorField",
-                    actual: other.variant_name(),
-                })
-            }
-        };
-        let n_dof = self.mesh.n_dof();
-        if nodes != n_dof {
-            return Err(OxiflowError::PreconditionFailed {
-                context: "CoefficientField",
-                message: format!(
-                    "coefficient field '{}': the state has {nodes} nodes, the mesh has \
-                     n_dof() = {n_dof}",
-                    self.name
-                ),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// Evaluates `f` on every node of `mesh` and checks that every value is
@@ -413,10 +387,9 @@ impl ContextCalculator for CoefficientField {
     /// same time (compared bit for bit), otherwise a new one, which is kept.
     fn compute_shared(
         &self,
-        state: &ContextValue,
+        _state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<Arc<ContextValue>, OxiflowError> {
-        self.check_state(state)?;
         match &self.source {
             Source::Space(field) => Ok(Arc::clone(field)),
             Source::SpaceTime { function, last } => {
@@ -599,38 +572,14 @@ mod tests {
     }
 
     #[test]
-    fn state_with_another_node_count_is_rejected() {
-        let calc = CoefficientField::of_x(grid(5), "k", |_| 1.0).unwrap();
+    fn a_state_of_any_shape_gives_the_same_values() {
+        let calc = CoefficientField::of_x(grid(5), "k", |x| x[0]).unwrap();
         let ctx = ComputeContext::new(0.0, 0.1);
-        for state in [
-            scalar_state(4),
-            ContextValue::VectorField(DMatrix::zeros(6, 2)),
-        ] {
-            let result = calc.compute_shared(&state, &ctx);
-            assert!(
-                matches!(
-                    result,
-                    Err(OxiflowError::PreconditionFailed {
-                        context: "CoefficientField",
-                        ..
-                    })
-                ),
-                "{result:?}"
-            );
+        let expected = calc.compute(&scalar_state(5), &ctx).unwrap();
+        let pair = ContextValue::Fields(vec![scalar_state(5), scalar_state(4)]);
+        for state in [pair, ContextValue::Scalar(1.0)] {
+            assert_eq!(calc.compute(&state, &ctx).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn state_that_is_not_a_field_is_rejected() {
-        let calc = CoefficientField::of_x_t(grid(5), "q", |_, _| 1.0);
-        let result = calc.compute(&ContextValue::Scalar(1.0), &ComputeContext::new(0.0, 0.1));
-        assert!(matches!(
-            result,
-            Err(OxiflowError::TypeMismatch {
-                actual: "Scalar",
-                ..
-            })
-        ));
     }
 
     // ── Sharing and caching ───────────────────────────────────────────────────

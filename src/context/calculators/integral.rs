@@ -2,6 +2,7 @@
 //!
 //! Spatial quadrature calculator using the trapezoidal rule.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::context::calculator::ContextCalculator;
@@ -9,7 +10,7 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
-use crate::discretization::FieldSupports;
+use crate::discretization::{FieldSupport, FieldSupports};
 use crate::mesh::{Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 
@@ -58,6 +59,8 @@ use crate::model::traits::RequiresContext;
 pub struct TrapezoidalIntegral {
     mesh: Arc<dyn Mesh>,
     variable: ContextVariable,
+    /// Field to integrate; `None` for the only one of the state.
+    field: Option<Cow<'static, str>>,
 }
 
 impl TrapezoidalIntegral {
@@ -69,7 +72,19 @@ impl TrapezoidalIntegral {
     /// - `variable` — the `ContextVariable` under which the integral is stored,
     ///   typically `ContextVariable::External { name: "total_mass".into() }`.
     pub fn new(mesh: Arc<dyn Mesh>, variable: ContextVariable) -> Self {
-        Self { mesh, variable }
+        Self {
+            mesh,
+            variable,
+            field: None,
+        }
+    }
+
+    /// Designates the field to integrate, by the name the model gives it
+    /// (builder style). The mesh of the calculator is then that of this
+    /// field.
+    pub fn with_field(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        self.field = Some(name.into());
+        self
     }
 }
 
@@ -77,6 +92,7 @@ impl std::fmt::Debug for TrapezoidalIntegral {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrapezoidalIntegral")
             .field("variable", &self.variable)
+            .field("field", &self.field)
             .field("mesh_n_dof", &self.mesh.n_dof())
             .finish()
     }
@@ -100,7 +116,7 @@ impl ContextCalculator for TrapezoidalIntegral {
     fn compute(
         &self,
         state: &ContextValue,
-        _ctx: &ComputeContext,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         if self.mesh.spatial_dimension() != 1 {
             return Err(OxiflowError::PreconditionFailed {
@@ -112,7 +128,8 @@ impl ContextCalculator for TrapezoidalIntegral {
             });
         }
 
-        let u = state.as_scalar_field()?;
+        let field = ctx.field_of(state, self.field.as_deref())?;
+        let u = field.as_scalar_field()?;
         let n = u.len();
 
         if n < 2 {
@@ -137,9 +154,13 @@ impl ContextCalculator for TrapezoidalIntegral {
         Ok(ContextValue::Scalar(integral))
     }
 
-    /// The intervals must be those of a mesh of the domain; the positions
+    /// The intervals must be those of the mesh of the field; the positions
     /// may be shifted.
     fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        // A support that is not a mesh cannot be compared with one.
+        let FieldSupport::Mesh(domain) = &supports.designated(self.field.as_deref()) else {
+            return Ok(());
+        };
         let interval =
             |mesh: &Arc<dyn Mesh>, i: usize| mesh.coordinates(i + 1)[0] - mesh.coordinates(i)[0];
         let suits = |other: &Arc<dyn Mesh>| {
@@ -153,14 +174,14 @@ impl ContextCalculator for TrapezoidalIntegral {
                         (own - other).abs() <= SPACING_TOLERANCE * own.abs()
                     })
         };
-        if supports.any_mesh(suits) {
+        if suits(domain) {
             return Ok(());
         }
         Err(OxiflowError::InvalidDomain(format!(
-            "it was built on a mesh of {} nodes with other intervals than that of the domain, \
+            "it was built on a mesh of {} nodes with other intervals than that of its field, \
              which has {} nodes",
             self.mesh.n_dof(),
-            supports.mesh().n_dof()
+            domain.n_dof()
         )))
     }
 
@@ -173,8 +194,6 @@ impl ContextCalculator for TrapezoidalIntegral {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use nalgebra::DVector;
 
     use super::*;

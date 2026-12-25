@@ -37,7 +37,7 @@ use oxiflow::solver::{
 };
 #[cfg(feature = "parallel")]
 use oxiflow::{
-    context::{compute::ComputeContext, value::ContextValue, variable::ContextVariable},
+    context::{compute::ComputeContext, value::ContextValue, variable::ContextVariable, Operand},
     mesh::UniformGrid1D,
     model::PhysicalModel,
     operators::{limiters::Limiter, FluxDivergenceOperator},
@@ -162,10 +162,7 @@ pub fn source_dispatch_diagnostic(c: &mut Criterion) {
         let state = ContextValue::VectorField(state);
         let mut ctx = ComputeContext::new(0.0, 5.0e-4);
         ctx.insert(
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: Some(COL_B),
-            },
+            ContextVariable::partial_of(Operand::component(COL_B), 0),
             ContextValue::ScalarField(DVector::from_element(n, 0.01)),
         );
 

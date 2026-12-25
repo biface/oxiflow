@@ -46,12 +46,7 @@ fn laplacian_variable() -> ContextVariable {
 }
 
 /// Context slot of the centred FD gradient of the temperature.
-fn gradient_variable() -> ContextVariable {
-    ContextVariable::SpatialGradient {
-        dimension: 0,
-        component: None,
-    }
-}
+const GRADIENT: ContextVariable = ContextVariable::partial(0);
 
 /// Name of the conductivity coefficient field lambda(x).
 const CONDUCTIVITY: &str = "conductivity";
@@ -78,7 +73,7 @@ impl RequiresContext for HeatConduction1D {
     fn required_variables(&self) -> Vec<ContextVariable> {
         vec![
             laplacian_variable(),
-            gradient_variable(),
+            GRADIENT,
             coefficient_variable(CONDUCTIVITY),
             coefficient_variable(CONDUCTIVITY_SLOPE),
         ]

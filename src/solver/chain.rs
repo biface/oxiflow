@@ -41,6 +41,8 @@
 use crate::context::calculator::ContextCalculator;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
+use crate::model::FieldDefinition;
+use crate::solver::scenario::Domain;
 
 /// Built-in variables provided directly by the solver — no calculator needed.
 ///
@@ -74,6 +76,9 @@ const BUILTIN_VARIABLES: &[ContextVariable] = &[ContextVariable::Time, ContextVa
 /// in `depends_on()` declarations are ignored when building the graph.
 ///
 /// # Errors
+///
+/// The keys are compared as they are written. The solvers also accept the only
+/// field of a state named on one side and not on the other.
 ///
 /// - [`OxiflowError::MissingCalculator`] — first uncovered non-builtin requirement.
 /// - [`OxiflowError::CircularDependency`] — cycle detected in the dependency graph
@@ -115,22 +120,46 @@ pub fn build_calculator_chain<'a>(
     order_calculators(
         requirements,
         calculators.iter().map(|c| c.as_ref()).collect(),
+        None,
     )
 }
 
-/// As [`build_calculator_chain`], on calculators gathered from several
-/// places: those the domains of a run share and those of one domain.
-pub(crate) fn order_calculators<'a>(
+/// As [`build_calculator_chain`], for the model of `domain`: a derived
+/// quantity of its only field is the same whether it names the field or not.
+pub(crate) fn domain_chain<'a>(
+    domain: &Domain,
     requirements: &[ContextVariable],
     calculators: Vec<&'a dyn ContextCalculator>,
 ) -> Result<Vec<&'a dyn ContextCalculator>, OxiflowError> {
+    let fields = domain.model.fields();
+    order_calculators(requirements, calculators, only_field(&fields))
+}
+
+/// The name of the field, if there is exactly one.
+pub(crate) fn only_field(fields: &[FieldDefinition]) -> Option<&str> {
+    match fields {
+        [only] => Some(&only.name),
+        _ => None,
+    }
+}
+
+/// Where `only` names the only field of the state, the keys are compared
+/// without that name.
+fn order_calculators<'a>(
+    requirements: &[ContextVariable],
+    calculators: Vec<&'a dyn ContextCalculator>,
+    only: Option<&str>,
+) -> Result<Vec<&'a dyn ContextCalculator>, OxiflowError> {
+    let provided: Vec<_> = calculators
+        .iter()
+        .map(|c| c.provides().unnamed(only))
+        .collect();
     // Validate: every non-builtin requirement must have a provider.
     for req in requirements {
         if is_builtin(req) {
             continue;
         }
-        let covered = calculators.iter().any(|c| &c.provides() == req);
-        if !covered {
+        if !provided.contains(&req.clone().unnamed(only)) {
             return Err(OxiflowError::MissingCalculator(req.clone()));
         }
     }
@@ -138,7 +167,7 @@ pub(crate) fn order_calculators<'a>(
     // Select ordering path based on whether any calculator declares dependencies.
     let has_deps = calculators.iter().any(|c| !c.depends_on().is_empty());
     if has_deps {
-        build_kahn_chain(&calculators)
+        build_kahn_chain(&calculators, &provided, only)
     } else {
         Ok(build_priority_chain(calculators))
     }
@@ -158,6 +187,8 @@ fn build_priority_chain(mut chain: Vec<&dyn ContextCalculator>) -> Vec<&dyn Cont
 /// variable of the first blocked calculator found.
 fn build_kahn_chain<'a>(
     calculators: &[&'a dyn ContextCalculator],
+    provided: &[ContextVariable],
+    only: Option<&str>,
 ) -> Result<Vec<&'a dyn ContextCalculator>, OxiflowError> {
     let n = calculators.len();
 
@@ -171,8 +202,9 @@ fn build_kahn_chain<'a>(
             if is_builtin(&dep_var) {
                 continue;
             }
-            for (j, provider) in calculators.iter().enumerate() {
-                if provider.provides() == dep_var {
+            let dep_var = dep_var.unnamed(only);
+            for (j, variable) in provided.iter().enumerate() {
+                if *variable == dep_var {
                     successors[j].push(i);
                     in_degree[i] += 1;
                 }
@@ -323,10 +355,7 @@ mod tests {
 
     #[test]
     fn missing_calculator_error_names_the_variable() {
-        let v = ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: None,
-        };
+        let v = ContextVariable::partial(0);
         let requirements = vec![v.clone()];
         let err = build_calculator_chain(&requirements, &[]).unwrap_err();
         assert!(matches!(err, OxiflowError::MissingCalculator(x) if x == v));

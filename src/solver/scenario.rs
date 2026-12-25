@@ -767,7 +767,18 @@ impl Scenario {
         }
         check_unique_ids(&self.domains)?;
         self.check_interfaces()?;
-        self.domains.iter().try_for_each(check_mesh)
+        self.domains.iter().try_for_each(check_mesh)?;
+        self.check_derived_quantities()
+    }
+
+    /// Checks that every derived quantity required on a domain exists there:
+    /// its field, its axis and the rank its operator applies to
+    /// ([DA-079](https://github.com/biface/oxiflow/issues/267)).
+    fn check_derived_quantities(&self) -> Result<(), OxiflowError> {
+        self.domains.iter().try_for_each(|domain| {
+            let required = self.domain_requirements(&domain.id);
+            check_derived(domain, &required)
+        })
     }
 
     /// Checks that every coupling interface names two domains of the
@@ -806,6 +817,30 @@ fn check_unique_ids(domains: &[Domain]) -> Result<(), OxiflowError> {
         }
     }
     Ok(())
+}
+
+/// Checks that the derived quantities among `variables` exist for the model of
+/// `domain`.
+pub(crate) fn check_derived(
+    domain: &Domain,
+    variables: &[ContextVariable],
+) -> Result<(), OxiflowError> {
+    let mut derived = variables
+        .iter()
+        .filter_map(|variable| match variable {
+            ContextVariable::Derived(derivation) => Some(derivation),
+            _ => None,
+        })
+        .peekable();
+    if derived.peek().is_none() {
+        return Ok(());
+    }
+    let (fields, dimension) = (domain.model.fields(), domain.mesh.spatial_dimension());
+    derived.try_for_each(|derivation| {
+        derivation.check(&fields, dimension).map_err(|reason| {
+            OxiflowError::InvalidDomain(format!("domain '{}': {derivation}: {reason}", domain.id))
+        })
+    })
 }
 
 /// Checks that `domain` has a non-empty mesh.
@@ -859,10 +894,7 @@ mod tests {
     struct NeedsGradient;
     impl RequiresContext for NeedsGradient {
         fn required_variables(&self) -> Vec<ContextVariable> {
-            vec![ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            }]
+            vec![ContextVariable::partial(0)]
         }
     }
     impl PhysicalModel for NeedsGradient {
@@ -1010,10 +1042,7 @@ mod tests {
         let s = Scenario::multi(vec![d1, d2]).unwrap();
         let reqs = s.context_requirements();
         assert!(reqs.contains(&ContextVariable::Time));
-        assert!(reqs.contains(&ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: None
-        }));
+        assert!(reqs.contains(&ContextVariable::partial(0)));
     }
 
     // ── validate ──────────────────────────────────────────────────────────────
@@ -1195,12 +1224,9 @@ mod tests {
             .with_boundary_conditions(vec![bc]);
         let scenario = Scenario::multi(vec![domain]).unwrap();
         let reqs = scenario.context_requirements();
-        // NeedsGradient requires SpatialGradient; TimeDependentBC requires Time.
+        // NeedsGradient requires a derivative; TimeDependentBC requires Time.
         assert!(reqs.contains(&ContextVariable::Time));
-        assert!(reqs.contains(&ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: None
-        }));
+        assert!(reqs.contains(&ContextVariable::partial(0)));
     }
 
     #[test]

@@ -35,6 +35,7 @@
 //! conditions of the domain with the nodes they act on, for an operator that
 //! needs to know what holds at the boundary.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -60,7 +61,7 @@ use crate::discretization::FieldSupports;
 /// use oxiflow::context::value::ContextValue;
 ///
 /// let mut ctx = ComputeContext::new(1.5, 0.01);
-/// ctx.insert(ContextVariable::SpatialGradient { dimension: 0, component: None },
+/// ctx.insert(ContextVariable::partial(0),
 ///            ContextValue::ScalarField(nalgebra::DVector::from_vec(vec![0.1, 0.2, 0.3])));
 ///
 /// assert_eq!(ctx.time(), 1.5);
@@ -125,6 +126,7 @@ impl ComputeContext {
     /// [`ContextCalculator::compute_shared`](crate::context::calculator::ContextCalculator::compute_shared).
     /// Overwrites any previous value for the same key.
     pub(crate) fn insert_shared(&mut self, var: ContextVariable, value: Arc<ContextValue>) {
+        let var = var.unnamed(self.only_field());
         self.variables.insert(var, value);
     }
 
@@ -196,6 +198,9 @@ impl ComputeContext {
             })
     }
 
+    // The accessors take the key by value or by reference: a model that reads
+    // a variable at every evaluation keeps its key and lends it.
+
     // ── Typed accessors ───────────────────────────────────────────────────────
 
     /// Returns the scalar value of a `Scalar` context variable.
@@ -204,8 +209,8 @@ impl ComputeContext {
     ///
     /// - `OxiflowError::MissingCalculator` if the variable is not in the context.
     /// - `OxiflowError::TypeMismatch` if the variable is present but not a `Scalar`.
-    pub fn scalar(&self, var: ContextVariable) -> Result<f64, OxiflowError> {
-        self.get_value(&var)?.as_scalar()
+    pub fn scalar(&self, var: impl Borrow<ContextVariable>) -> Result<f64, OxiflowError> {
+        self.get_value(var.borrow())?.as_scalar()
     }
 
     /// Borrows the `DVector` of a `Vector` context variable.
@@ -214,8 +219,8 @@ impl ComputeContext {
     ///
     /// - `OxiflowError::MissingCalculator` if the variable is not in the context.
     /// - `OxiflowError::TypeMismatch` if the variable is present but not a `Vector`.
-    pub fn vector(&self, var: ContextVariable) -> Result<&DVector<f64>, OxiflowError> {
-        self.get_value(&var)?.as_vector()
+    pub fn vector(&self, var: impl Borrow<ContextVariable>) -> Result<&DVector<f64>, OxiflowError> {
+        self.get_value(var.borrow())?.as_vector()
     }
 
     /// Borrows the `DMatrix` of a `Matrix` context variable.
@@ -224,14 +229,17 @@ impl ComputeContext {
     ///
     /// - `OxiflowError::MissingCalculator` if the variable is not in the context.
     /// - `OxiflowError::TypeMismatch` if the variable is present but not a `Matrix`.
-    pub fn matrix(&self, var: ContextVariable) -> Result<&DMatrix<f64>, OxiflowError> {
-        self.get_value(&var)?.as_matrix()
+    pub fn matrix(&self, var: impl Borrow<ContextVariable>) -> Result<&DMatrix<f64>, OxiflowError> {
+        self.get_value(var.borrow())?.as_matrix()
     }
 
-    /// Borrows the full nodal gradient field for spatial dimension `dim`.
+    /// Borrows the derivative of the only field of the state along axis `dim`,
+    /// at every node.
     ///
     /// Returns the `DVector` of `ContextValue::ScalarField` stored under
-    /// `ContextVariable::SpatialGradient { dimension: dim, component: None }`.
+    /// [`ContextVariable::partial(dim)`](ContextVariable::partial). For one of
+    /// several fields, read [`ContextVariable::partial_of`] with
+    /// [`external`](Self::external).
     /// The model indexes the node it needs from the returned slice.
     ///
     /// # Errors
@@ -240,11 +248,8 @@ impl ComputeContext {
     ///   for `dim`.
     /// - `OxiflowError::TypeMismatch` if the value is not a `ScalarField`.
     pub fn gradient(&self, dim: usize) -> Result<&DVector<f64>, OxiflowError> {
-        let var = ContextVariable::SpatialGradient {
-            dimension: dim,
-            component: None,
-        };
-        self.get_value(&var)?.as_scalar_field()
+        self.get_value(&ContextVariable::partial(dim))?
+            .as_scalar_field()
     }
 
     /// Borrows any context variable by typed key, returning the raw `ContextValue`.
@@ -255,23 +260,72 @@ impl ComputeContext {
     /// # Errors
     ///
     /// - `OxiflowError::MissingCalculator` if the variable is not in the context.
-    pub fn external(&self, var: ContextVariable) -> Result<&ContextValue, OxiflowError> {
-        self.get_value(&var)
+    pub fn external(
+        &self,
+        var: impl Borrow<ContextVariable>,
+    ) -> Result<&ContextValue, OxiflowError> {
+        self.get_value(var.borrow())
     }
 
     /// Returns a reference to a context variable if present, or `None` if absent.
     ///
     /// Non-failing alternative to the typed accessors — use for optional variables.
-    pub fn try_get(&self, var: ContextVariable) -> Option<&ContextValue> {
-        self.variables.get(&var).map(Arc::as_ref)
+    pub fn try_get(&self, var: impl Borrow<ContextVariable>) -> Option<&ContextValue> {
+        self.find(var.borrow())
     }
 
     // ── Internal helper ───────────────────────────────────────────────────────
 
+    /// The name of the field, if the domain has only one and names it.
+    fn only_field(&self) -> Option<&str> {
+        self.conditions.as_deref()?.only_field()
+    }
+
+    /// Looks `var` up as it is, then with the only field left unnamed, as
+    /// [`insert`](Self::insert) stores it.
+    fn find(&self, var: &ContextVariable) -> Option<&ContextValue> {
+        let stored = self.variables.get(var).or_else(|| {
+            let only = self.only_field()?;
+            self.variables.get(&var.clone().unnamed(Some(only)))
+        });
+        stored.map(Arc::as_ref)
+    }
+
+    /// The field `name` of `state`, or its only field without a name.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if the field is not named and the
+    /// state has several, if the domain has no field of this name, or if a
+    /// field is named in a context built outside the engine without
+    /// [`with_boundary_conditions`](Self::with_boundary_conditions): a state
+    /// does not hold the names of its fields.
+    pub(crate) fn field_of<'s>(
+        &self,
+        state: &'s ContextValue,
+        name: Option<&str>,
+    ) -> Result<&'s ContextValue, OxiflowError> {
+        let index = match name {
+            Some(name) => self.boundary_conditions()?.field_index(name),
+            None => Some(0),
+        };
+        let field = match (state, index) {
+            (ContextValue::Fields(fields), _) if name.is_none() && fields.len() != 1 => None,
+            (ContextValue::Fields(fields), Some(i)) => fields.get(i),
+            (only, Some(0)) => Some(only),
+            _ => None,
+        };
+        field.ok_or_else(|| OxiflowError::PreconditionFailed {
+            context: "ComputeContext::field_of",
+            message: match name {
+                Some(name) => format!("the state has no field '{name}'"),
+                None => "the state has several fields: name the one to read".to_string(),
+            },
+        })
+    }
+
     fn get_value(&self, var: &ContextVariable) -> Result<&ContextValue, OxiflowError> {
-        self.variables
-            .get(var)
-            .map(Arc::as_ref)
+        self.find(var)
             .ok_or_else(|| OxiflowError::MissingCalculator(var.clone()))
     }
 }
@@ -310,10 +364,7 @@ mod tests {
             ContextValue::Matrix(DMatrix::from_element(2, 2, 5.0)),
         );
         ctx.insert(
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
+            ContextVariable::partial(0),
             ContextValue::ScalarField(DVector::from_vec(vec![0.1, 0.2, 0.3])),
         );
         ctx.insert(
@@ -467,13 +518,7 @@ mod tests {
     fn gradient_with_wrong_type_returns_type_mismatch() {
         let mut ctx = ComputeContext::new(0.0, 0.01);
         // Stored as Scalar instead of ScalarField — misconfigured calculator
-        ctx.insert(
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
-            ContextValue::Scalar(1.0),
-        );
+        ctx.insert(ContextVariable::partial(0), ContextValue::Scalar(1.0));
         let err = ctx.gradient(0).unwrap_err();
         assert!(matches!(
             err,
@@ -525,10 +570,7 @@ mod tests {
     #[test]
     fn try_get_returns_some_when_present() {
         let ctx = ctx_with_all_variants();
-        let val = ctx.try_get(ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: None,
-        });
+        let val = ctx.try_get(ContextVariable::partial(0));
         assert!(val.is_some());
         assert!(val.unwrap().is_scalar_field());
     }

@@ -50,13 +50,7 @@ impl ViscousBurgers {
 
 impl RequiresContext for ViscousBurgers {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
-            laplacian_variable(),
-        ]
+        vec![ContextVariable::partial(0), laplacian_variable()]
     }
 }
 

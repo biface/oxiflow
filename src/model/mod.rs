@@ -82,13 +82,7 @@ pub(crate) struct FullModel;
 #[cfg(test)]
 impl RequiresContext for FullModel {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![
-            ContextVariable::Time,
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
-        ]
+        vec![ContextVariable::Time, ContextVariable::partial(0)]
     }
 
     fn optional_variables(&self) -> Vec<ContextVariable> {

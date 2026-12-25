@@ -251,6 +251,16 @@ impl FieldSupports {
                 })
     }
 
+    /// The support of the field a calculator designates: `None` for the only
+    /// field of the domain.
+    pub(crate) fn designated(&self, name: Option<&str>) -> FieldSupport {
+        match (name, self.bound.as_slice()) {
+            (Some(name), _) => self.of(name),
+            (None, [(only, _), ..]) => self.of(only),
+            (None, []) => FieldSupport::Mesh(Arc::clone(&self.mesh)),
+        }
+    }
+
     /// The support of the field `name`: the one bound to it, the mesh of the
     /// domain otherwise.
     ///

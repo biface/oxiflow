@@ -32,7 +32,7 @@ use oxiflow::{
         error::OxiflowError,
         value::ContextValue,
         variable::ContextVariable,
-        ContextCalculator,
+        ContextCalculator, Operand,
     },
     mesh::{Mesh, UniformGrid1D},
     model::traits::{PhysicalModel, RequiresContext},
@@ -81,7 +81,7 @@ pub(crate) fn column_spacing(n_points: usize) -> f64 {
 }
 
 /// One backward-difference gradient calculator per species, on the column
-/// grid of `n_points` nodes: the `SpatialGradient` of each component that
+/// grid of `n_points` nodes: the derivative of each component that
 /// `LangmuirMulti` requires.
 pub(crate) fn gradient_calculators(
     n_points: usize,
@@ -212,10 +212,7 @@ impl LangmuirMulti {
 impl RequiresContext for LangmuirMulti {
     fn required_variables(&self) -> Vec<ContextVariable> {
         (0..self.n_species())
-            .map(|i| ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: Some(i),
-            })
+            .map(|i| ContextVariable::partial_of(Operand::component(i), 0))
             .collect()
     }
 }
@@ -238,10 +235,7 @@ impl PhysicalModel for LangmuirMulti {
         // simply not read.
         let mut gradients: Vec<DVector<f64>> = Vec::with_capacity(n_species);
         for i in 0..n_species {
-            let var = ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: Some(i),
-            };
+            let var = ContextVariable::partial_of(Operand::component(i), 0);
             gradients.push(ctx.external(var)?.as_scalar_field()?.clone());
         }
 

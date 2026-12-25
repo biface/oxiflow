@@ -172,6 +172,26 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and before the first step, that it suits the meshes of the domain that
   reads it ([#210](https://github.com/biface/oxiflow/issues/210)). The
   default accepts every domain.
+- `ContextVariable::Derived` designates a derived quantity by an `Operator`
+  (`Partial`, `Gradient`, `Divergence`, `Curl`, `Laplacian`) and an
+  `Operand`: a field, one of its components, a named variable or another
+  derived quantity ([DA-079](https://github.com/biface/oxiflow/issues/267),
+  [#268](https://github.com/biface/oxiflow/issues/268)). The constructors
+  `partial`, `partial_of`, `laplacian` and `laplacian_of` cover the common
+  ones. The solvers and `Scenario::validate` refuse a quantity that does not
+  exist: an unknown field, a field left unnamed among several, an axis the
+  mesh does not have, the divergence of a scalar. The calculators of the crate
+  provide the partial derivatives and the Laplacian, in 1D; the others need a
+  calculator of the user.
+- `FDGradientCalculator`, `FDLaplacianCalculator` and `TrapezoidalIntegral`
+  read one field of a state that has several, designated by `with_field`, on
+  the mesh of that field; the first two also read its boundary conditions
+  ([#268](https://github.com/biface/oxiflow/issues/268)). The only field of a
+  state gives the same quantity whether it is named or not.
+- `ComputeContext::external`, `scalar`, `vector`, `matrix` and `try_get` take
+  the variable by value or by reference
+  ([#268](https://github.com/biface/oxiflow/issues/268)): a model can keep its
+  keys instead of building them at every evaluation.
 
 ### Changed
 
@@ -241,6 +261,19 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for a run, with `PreparedDomain::new(&domain, &chain)`, and holds what the
   solver worked out about the domain: the nodes of its boundary conditions
   and the calculators that run before them.
+- `CoefficientField` accepts a state of any shape, which it does not read
+  ([#268](https://github.com/biface/oxiflow/issues/268)). Its nodes are
+  compared with those of the domain once, at the start of a run.
+- `FDGradientCalculator`, `FDLaplacianCalculator` and `TrapezoidalIntegral`
+  are compared with the mesh of the field they read, and no longer with any
+  mesh of the domain ([#268](https://github.com/biface/oxiflow/issues/268)).
+- **Breaking:** `ContextVariable::SpatialGradient` is removed
+  ([DA-079](https://github.com/biface/oxiflow/issues/267),
+  [#268](https://github.com/biface/oxiflow/issues/268)).
+  `SpatialGradient { dimension: 0, component: None }` becomes
+  `ContextVariable::partial(0)`, and `component: Some(k)` becomes
+  `ContextVariable::partial_of(Operand::component(k), 0)`. A key written to a
+  file with `serde` changes in the same way.
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 

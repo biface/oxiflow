@@ -32,7 +32,7 @@ use oxiflow::solver::{
 };
 #[cfg(feature = "parallel")]
 use oxiflow::{
-    context::{compute::ComputeContext, value::ContextValue, variable::ContextVariable},
+    context::{compute::ComputeContext, value::ContextValue, variable::ContextVariable, Operand},
     model::traits::PhysicalModel,
     solver::config::{StepControl, TimeConfiguration},
 };
@@ -104,10 +104,7 @@ pub fn row_dispatch_diagnostic(c: &mut Criterion) {
         let mut ctx = ComputeContext::new(0.0, TOTAL_TIME / N_STEPS as f64);
         for i in 0..n_species {
             ctx.insert(
-                ContextVariable::SpatialGradient {
-                    dimension: 0,
-                    component: Some(i),
-                },
+                ContextVariable::partial_of(Operand::component(i), 0),
                 ContextValue::ScalarField(DVector::from_element(n_points, 1e-8)),
             );
         }

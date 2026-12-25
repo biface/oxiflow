@@ -187,7 +187,8 @@ impl GridEnds {
     }
 
     /// Those of `mesh`, with the derivatives the conditions of `ctx` impose
-    /// on the field `u`.
+    /// on `u`, component `component` of the field `field`; `None` designates
+    /// the only field of the domain.
     ///
     /// A condition that holds its node, or that states a value, imposes no
     /// derivative. A context without conditions, outside the engine, has none
@@ -200,6 +201,7 @@ impl GridEnds {
     /// [`BoundaryCondition::data`](crate::boundary::BoundaryCondition::data).
     pub(crate) fn with_conditions(
         mesh: &dyn Mesh,
+        field: Option<&str>,
         component: usize,
         u: &DVector<f64>,
         ctx: &ComputeContext,
@@ -210,7 +212,7 @@ impl GridEnds {
         };
         let at = |side, u_end: Option<&f64>| -> Result<Option<f64>, OxiflowError> {
             let region = BoundaryRegion::Face { axis: 0, side };
-            let (Some(sited), Some(&u_end)) = (conditions.find(&region, None, component), u_end)
+            let (Some(sited), Some(&u_end)) = (conditions.find(&region, field, component), u_end)
             else {
                 return Ok(None);
             };

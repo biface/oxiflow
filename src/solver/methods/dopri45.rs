@@ -92,7 +92,7 @@ use std::collections::HashMap;
 
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::solver::chain::build_calculator_chain;
+use crate::solver::chain::domain_chain;
 use crate::solver::config::StepControl;
 use crate::solver::initialisation::initial_state;
 use crate::solver::methods::step_control::StepSizeController;
@@ -207,7 +207,8 @@ impl Solver for DoPri45Solver {
         }
 
         let requirements = scenario.context_requirements();
-        let chain = build_calculator_chain(&requirements, &config.calculators)?;
+        let calculators = config.calculators.iter().map(|c| c.as_ref()).collect();
+        let chain = domain_chain(domain, &requirements, calculators)?;
 
         self.complete_initial_state(domain, &mut u, t_start)?;
         let prepared = PreparedDomain::new(domain, &chain)?;

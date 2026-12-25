@@ -21,7 +21,7 @@ use crate::context::variable::ContextVariable;
 use crate::context::ContextCalculator;
 use crate::mesh::BoundaryRegion;
 use crate::model::traits::RequiresContext;
-use crate::solver::scenario::{Domain, Scenario};
+use crate::solver::scenario::{check_derived, Domain, Scenario};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -142,12 +142,14 @@ impl<'a> PreparedDomain<'a> {
         conditions: DomainConditions,
         coupled: Vec<ContextVariable>,
     ) -> Result<Self, OxiflowError> {
-        let before_conditions = required_calculators(boundary_requirements(domain), chain);
-        let mut after_conditions = required_calculators(read_by(domain.model.as_ref()), chain);
+        let only = conditions.only_field();
+        let marked = |needed| required_calculators(needed, chain, only);
+        let before_conditions = marked(boundary_requirements(domain));
+        let mut after_conditions = marked(read_by(domain.model.as_ref()));
         for (after, before) in after_conditions.iter_mut().zip(&before_conditions) {
             *after &= !before;
         }
-        for (i, mark) in required_calculators(coupled, chain).into_iter().enumerate() {
+        for (i, mark) in marked(coupled).into_iter().enumerate() {
             if mark || before_conditions[i] || after_conditions[i] {
                 check_calculator(domain, chain[i])?;
             }
@@ -189,7 +191,7 @@ impl<'a> PreparedDomain<'a> {
         dt: f64,
     ) -> Result<ComputeContext, OxiflowError> {
         let mut ctx = self.empty_context(t, dt);
-        let marked = required_calculators(requirements, self.chain);
+        let marked = required_calculators(requirements, self.chain, self.conditions.only_field());
         self.run_marked(&marked, state, &mut ctx)?;
         Ok(ctx)
     }
@@ -307,11 +309,16 @@ pub(crate) fn domain_conditions(
         })
 }
 
-/// Checks that `calculator` suits the meshes of `domain`.
+/// Checks that `calculator` suits the meshes of `domain`, and that the derived
+/// quantities it provides and reads exist there.
 fn check_calculator(
     domain: &Domain,
     calculator: &dyn ContextCalculator,
 ) -> Result<(), OxiflowError> {
+    let mut variables = calculator.required_variables();
+    variables.extend(calculator.depends_on());
+    variables.push(calculator.provides());
+    check_derived(domain, &variables)?;
     calculator
         .check_supports(&domain.supports())
         .map_err(|error| {
@@ -360,17 +367,21 @@ fn read_by<R: RequiresContext + ?Sized>(component: &R) -> Vec<ContextVariable> {
 /// `chain` is in execution order, so a calculator's dependencies come
 /// before it; scanning it backwards collects them transitively in one pass.
 /// Built-in variables (`Time`, `TimeStep`) have no calculator and mark
-/// nothing.
+/// nothing. Where `only` names the only field of the state, the keys are
+/// compared without that name.
 fn required_calculators(
-    mut needed: Vec<ContextVariable>,
+    needed: Vec<ContextVariable>,
     chain: &[&dyn ContextCalculator],
+    only: Option<&str>,
 ) -> Vec<bool> {
+    let keys = |variables: Vec<ContextVariable>| variables.into_iter().map(|v| v.unnamed(only));
+    let mut needed: Vec<_> = keys(needed).collect();
     let mut marked = vec![false; chain.len()];
     for (i, calc) in chain.iter().enumerate().rev() {
-        if needed.contains(&calc.provides()) {
+        if needed.contains(&calc.provides().unnamed(only)) {
             marked[i] = true;
-            needed.extend(calc.depends_on());
-            needed.extend(read_by(*calc));
+            needed.extend(keys(calc.depends_on()));
+            needed.extend(keys(read_by(*calc)));
         }
     }
     marked

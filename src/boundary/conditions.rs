@@ -326,7 +326,7 @@ impl DomainConditions {
         component: usize,
     ) -> Option<&SitedCondition> {
         let field = match field {
-            Some(name) => self.fields.iter().position(|f| f == name)?,
+            Some(name) => self.field_index(name)?,
             None if self.fields.len() > 1 => return None,
             None => 0,
         };
@@ -342,6 +342,19 @@ impl DomainConditions {
     /// that of its first state.
     pub(crate) fn is_scalar(&self) -> bool {
         self.fields.len() <= 1 && self.components.get().is_none_or(|c| c.as_slice() == [1])
+    }
+
+    /// The name of the field, if the model defines exactly one.
+    pub(crate) fn only_field(&self) -> Option<&str> {
+        match self.fields.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    /// Position of the field `name` in the state.
+    pub(crate) fn field_index(&self, name: &str) -> Option<usize> {
+        self.fields.iter().position(|field| field == name)
     }
 
     /// Whether the model of the domain defines its fields.

@@ -23,7 +23,7 @@ use nalgebra::DMatrix;
 use oxiflow::{
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
-        variable::ContextVariable,
+        variable::ContextVariable, Operand,
     },
     mesh::{Discretization, Mesh, UniformGrid1D},
     model::{PhysicalModel, RequiresContext},
@@ -122,12 +122,14 @@ impl LaharSource {
     }
 }
 
+/// Bed slope db/dx, a derivative of a column of the state.
+fn bed_slope() -> ContextVariable {
+    ContextVariable::partial_of(Operand::component(COL_B), 0)
+}
+
 impl RequiresContext for LaharSource {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: Some(COL_B),
-        }]
+        vec![bed_slope()]
     }
 }
 
@@ -141,13 +143,7 @@ impl PhysicalModel for LaharSource {
         let n = s.nrows();
         let dt = ctx.time_step();
 
-        let db_dx = ctx
-            .external(ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: Some(COL_B),
-            })?
-            .as_scalar_field()?
-            .clone();
+        let db_dx = ctx.external(bed_slope())?.as_scalar_field()?.clone();
 
         // Diagnostic h/u/psi per node -- h feeds a local dh/dx (Fr~0
         // branch only), computed here since h is derived from (m, s),

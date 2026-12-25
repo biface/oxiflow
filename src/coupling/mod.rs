@@ -203,7 +203,7 @@ impl std::fmt::Display for Interface {
 /// use oxiflow::context::{ContextValue, ContextVariable};
 /// use oxiflow::coupling::CouplingContext;
 ///
-/// let slope = ContextVariable::SpatialGradient { dimension: 0, component: None };
+/// let slope = ContextVariable::partial(0);
 /// let mut ctx = CouplingContext::new(2.0, 0.1);
 /// ctx.source_mut().insert(
 ///     slope.clone(),
