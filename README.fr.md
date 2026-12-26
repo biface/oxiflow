@@ -267,7 +267,7 @@ Voir [DEVELOPPEMENT.md](DEVELOPPEMENT.md) pour la spécification architecturale 
 | *(défaut)* | Moteur cœur, exécution séquentielle                        | v0.2             |
 | `serde`    | Sérialisation des états et scénarios                       | v0.6             |
 | `hdf5`     | Import/export HDF5 pour données tabulées externes          | v0.6             |
-| `vtk`      | Export VTK (`.vtu`) de `SimulationResult`                  | v0.6             |
+| `vtk`      | Export VTK (`.vtu`, `.vtm`) de `SimulationResult`          | v0.6             |
 | `sparse`   | Solveur linéaire creux `faer` pour intégrateurs implicites | v0.6             |
 | `parallel` | Parallélisme Rayon pour les calculateurs indépendants      | v0.9             |
 | `gpu`      | Accélération GPU via `wgpu` (Vulkan/Metal/DX12)            | v0.8             |

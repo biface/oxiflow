@@ -166,7 +166,9 @@ impl SimulationResult {
     /// ([#257](https://github.com/biface/oxiflow/issues/257)).
     ///
     /// The state is written as point data, one scalar `Float64` array per
-    /// component. A result holds values only, hence generic names:
+    /// component. A result holds values only, hence generic names;
+    /// [`write_vtk_fields`](Self::write_vtk_fields) reads the names, the ranks
+    /// and the supports of the fields on their domain:
     ///
     /// | Final state | Point-data arrays |
     /// |---|---|
@@ -211,6 +213,153 @@ impl SimulationResult {
         path: &std::path::Path,
     ) -> Result<(), OxiflowError> {
         vtk::write_nodal_state(self.states.last(), mesh, path)
+    }
+
+    /// Writes the **final** saved state for ParaView/VisIt, each field of
+    /// `domain` where its unknowns are, under its name, and returns the file to
+    /// open ([DT-027](https://github.com/biface/oxiflow/issues/75),
+    /// [#238](https://github.com/biface/oxiflow/issues/238)).
+    ///
+    /// `domain` is the one the run solved. The result holds values only; the
+    /// names, the ranks and the supports of the fields are on the domain.
+    ///
+    /// # Where a field is written
+    ///
+    /// | Unknowns of the field | Written as | Why |
+    /// |---|---|---|
+    /// | the nodes of the domain mesh | point data | a node is a VTK point: ParaView interpolates between points, as a nodal field does |
+    /// | one at the centre of each cell | cell data, same file | one value per cell is what VTK expects there, without interpolation |
+    /// | other positions | a dataset of its own: the mesh of the field, or a cloud of points | a VTK dataset has one geometry; interpolating to it would change the computed values |
+    /// | no position (a modal basis) | refused | there is no point to write a value at, and an invented one would be wrong |
+    ///
+    /// The place of a field is read from the positions of its unknowns,
+    /// whatever its support: they are the nodes, or the centres of the cells,
+    /// if they are the same points in the same order, up to 10⁻⁶ of the
+    /// [characteristic length](crate::mesh::Mesh::characteristic_length) of the
+    /// mesh. ParaView draws cell data as a constant over each cell: the jumps
+    /// from one cell to the next are in the display, not in the field.
+    ///
+    /// The segment that closes a periodic grid is not drawn, so a field at the
+    /// centres of all its intervals is written as a cloud of points.
+    ///
+    /// # Which files
+    ///
+    /// One dataset makes one `.vtu`. Several make a `.vtm`, which lists them,
+    /// and one `.vtu` per block in a directory of the same name:
+    ///
+    /// | `path` | One dataset | Several |
+    /// |---|---|---|
+    /// | `run`, `run.vtu` or `run.vtm` | `run.vtu` | `run.vtm`, `run/run_0.vtu`, `run/run_1.vtu`, … |
+    /// | `run.0.5` | `run.0.5.vtu` | `run.0.5.vtm`, `run.0.5/run.0.5_0.vtu`, … |
+    ///
+    /// The fields and their supports decide, not the values: every run of a
+    /// domain gives the same files. Existing ones are replaced. A `.vtm` moves
+    /// with its directory.
+    ///
+    /// # Names of the arrays
+    ///
+    /// | Rank | Arrays |
+    /// |---|---|
+    /// | `Scalar` | one, under the name of the field |
+    /// | `Vector` | one array of vectors, under the name of the field |
+    /// | `Components(n)` | `name_0`, …, `name_{n-1}` |
+    ///
+    /// A `Vector` is a vector of space: ParaView draws its arrows and its
+    /// magnitude. VTK gives it three components, the missing ones being written
+    /// as zeros. The `n` components of a mixture are not a vector of space, and
+    /// each keeps its own array, as in [`write_vtk`](Self::write_vtk).
+    ///
+    /// A model that defines no field gives the arrays of `write_vtk`.
+    ///
+    /// # Limits
+    ///
+    /// The final state only, and one domain: a
+    /// [`MultiDomainSimulationResult`](orchestrator::MultiDomainSimulationResult)
+    /// has no export. Two fields on the same support of their own are written
+    /// in two blocks, each with its geometry.
+    ///
+    /// Requires the `vtk` feature.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OxiflowError::Persistence`], before any file is created, if:
+    ///
+    /// - `states` is empty, or the state does not have the fields, the
+    ///   components and the unknowns that `domain` gives them;
+    /// - a field is on unknowns without a position;
+    /// - a mesh to write is refused by `write_vtk`;
+    /// - two arrays would have the same name on the same points or cells;
+    /// - `path` does not end with a file name in UTF-8.
+    ///
+    /// The same error if a file cannot be created or written.
+    ///
+    /// # Examples
+    ///
+    /// A pressure on the nodes of a pipe and a velocity at the middle of its
+    /// intervals, the centres of the cells: one file holds both.
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::discretization::FieldSupport;
+    /// use oxiflow::mesh::UniformGrid1D;
+    /// use oxiflow::solver::methods::ForwardEulerSolver;
+    /// use oxiflow::solver::{Domain, IntegratorKind, Scenario, Solver, SolverConfiguration,
+    ///                       StepControl, TimeConfiguration};
+    /// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity};
+    /// # use oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, PointwiseField, RequiresContext, Transport};
+    /// # struct Damped;
+    /// # impl RequiresContext for Damped {
+    /// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+    /// # }
+    /// # impl PhysicalModel for Damped {
+    /// #     fn compute_physics(&self, state: &ContextValue, _: &ComputeContext)
+    /// #         -> Result<ContextValue, OxiflowError> {
+    /// #         let fields = state.as_fields()?;
+    /// #         Ok(ContextValue::Fields(vec![
+    /// #             ContextValue::ScalarField(-fields[0].as_scalar_field()?.clone()),
+    /// #             ContextValue::VectorField(-fields[1].as_vector_field()?.clone()),
+    /// #         ]))
+    /// #     }
+    /// #     fn fields(&self) -> Vec<FieldDefinition> {
+    /// #         vec![
+    /// #             FieldDefinition::new("pressure", PhysicalQuantity::pressure(), FieldRank::Scalar)
+    /// #                 .with_transport(Transport::Local),
+    /// #             FieldDefinition::new("velocity", PhysicalQuantity::velocity(), FieldRank::Vector)
+    /// #                 .with_transport(Transport::Local),
+    /// #         ]
+    /// #     }
+    /// #     fn initial_condition(&self, _: &FieldDefinition) -> Option<PointwiseField<'_>> {
+    /// #         Some(Box::new(|x, _t, out| out[0] = x[0]))
+    /// #     }
+    /// #     fn name(&self) -> &str { "damped" }
+    /// # }
+    /// // `Damped` is a model that defines the fields "pressure" and "velocity".
+    /// let pipe = Domain::new("pipe", Box::new(Damped), Box::new(UniformGrid1D::new(5, 0.0, 1.0)?))
+    ///     .with_field_support(
+    ///         "velocity",
+    ///         FieldSupport::Mesh(Arc::new(UniformGrid1D::new(4, 0.125, 0.875)?)),
+    ///     );
+    /// let scenario = Scenario::multi(vec![pipe])?;
+    /// let config = SolverConfiguration::new(
+    ///     TimeConfiguration::new(1.0, StepControl::Fixed { dt: 0.1 }),
+    ///     IntegratorKind::Euler,
+    /// );
+    /// let result = ForwardEulerSolver.solve(&scenario, &config)?;
+    ///
+    /// let directory = std::env::temp_dir().join("oxiflow_write_vtk_fields");
+    /// # std::fs::create_dir_all(&directory).unwrap();
+    /// let file = result.write_vtk_fields(&scenario.domains()[0], &directory.join("pipe"))?;
+    /// assert_eq!(file, directory.join("pipe.vtu"));
+    /// # std::fs::remove_dir_all(&directory).ok();
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    #[cfg(feature = "vtk")]
+    pub fn write_vtk_fields(
+        &self,
+        domain: &Domain,
+        path: &std::path::Path,
+    ) -> Result<std::path::PathBuf, OxiflowError> {
+        vtk::write_domain_state(self.states.last(), domain, path)
     }
 }
 

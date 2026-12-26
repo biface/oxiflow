@@ -263,7 +263,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for the full architectural specification.
 | *(default)* | Engine core, serial execution                        | v0.2           |
 | `serde`     | Serialisation of states and scenarios                | v0.6           |
 | `hdf5`      | HDF5 import/export for tabulated external data       | v0.6           |
-| `vtk`       | VTK (`.vtu`) export of `SimulationResult`            | v0.6           |
+| `vtk`       | VTK (`.vtu`, `.vtm`) export of `SimulationResult`    | v0.6           |
 | `sparse`    | `faer` sparse linear solver for implicit integrators | v0.6           |
 | `parallel`  | Rayon parallelism for independent calculators        | v0.9           |
 | `gpu`       | GPU acceleration via `wgpu` (Vulkan/Metal/DX12)      | v0.8           |

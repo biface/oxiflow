@@ -199,6 +199,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and states of several fields when all of them are on the nodes of the mesh
   ([#238](https://github.com/biface/oxiflow/issues/238)). The files of a
   `ScalarField` or `VectorField` state in 1D are unchanged, byte for byte.
+- `SimulationResult::write_vtk_fields` writes each field of a domain where its
+  unknowns are, under its name, and returns the file to open
+  ([#238](https://github.com/biface/oxiflow/issues/238)): point data on the
+  nodes, cell data at the centres of the cells, and a block of its own
+  elsewhere, in a `.vtm` that is written only when there are several. A field
+  of rank `Vector` is a vector for ParaView; the components of a mixture stay
+  separate arrays.
 - `Mesh::as_finite_elements` gives the elements of a mesh held as a
   `dyn Mesh`, `None` by default
   ([#238](https://github.com/biface/oxiflow/issues/238)). A

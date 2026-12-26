@@ -144,7 +144,7 @@ serde    = ["dep:serde", "nalgebra/serde-serialize", "dep:serde_json", "dep:binc
 # commentaire sur la dépendance ci-dessus.
 hdf5     = ["dep:hdf5"]
 
-# Export XML VTK (`.vtu`) de `SimulationResult::write_vtk()` — DT-027 (issue
+# Export XML VTK (`.vtu`, `.vtm`) de `SimulationResult` — DT-027 (issue
 # #75, décision ; issue #78, implémentation). Écriture interne, sans dépendance
 # (#191) : `vtkio 0.6.3` tirait trois avis RUSTSEC (`lz4_flex`, `quick-xml`)
 # qu'aucune version publiée ne corrige. La feature reste, vide, pour garder
