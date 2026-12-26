@@ -148,7 +148,8 @@ hdf5     = ["dep:hdf5"]
 # #75, décision ; issue #78, implémentation). Écriture interne, sans dépendance
 # (#191) : `vtkio 0.6.3` tirait trois avis RUSTSEC (`lz4_flex`, `quick-xml`)
 # qu'aucune version publiée ne corrige. La feature reste, vide, pour garder
-# l'API et les checks CI `vtk` ; la généralisation 2D/3D vient à v0.11.0.
+# l'API et les checks CI `vtk`. Maillages de triangles et de tétraèdres, états à
+# plusieurs champs : issue #238 ; grille structurée nD : issue #257 (v0.11.5).
 vtk      = []
 
 # Solveur linéaire creux (faer) — DT-013 (issue #13) / DA-043 (issue #50,

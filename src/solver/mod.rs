@@ -150,20 +150,29 @@ impl SimulationResult {
     /// Writes the **final** saved state to an XML VTK unstructured grid
     /// (`.vtu`), for visualisation in ParaView/VisIt ([DT-027](https://github.com/biface/oxiflow/issues/75), issue [#78](https://github.com/biface/oxiflow/issues/78)).
     ///
-    /// Node coordinates come from `mesh`; nodes are connected by `Line`
-    /// cells in `Mesh` node order (`n_dof() - 1` segments), matching the
-    /// only mesh currently implemented (`UniformGrid1D`). Only `mesh.
-    /// spatial_dimension() == 1` is supported for this first increment —
-    /// coordinates are padded with zeros to the 3 components VTK requires.
-    /// 2D/3D meshes are planned for v0.11.0.
+    /// The nodes of `mesh` are the points of the file, with zeros below 3D
+    /// for the three components VTK requires. Its cells follow the mesh:
+    ///
+    /// | Mesh | Cells |
+    /// |---|---|
+    /// | 1D | segments between consecutive nodes |
+    /// | [`UnstructuredMesh2D`](crate::mesh::UnstructuredMesh2D) | triangles |
+    /// | [`TetrahedralMesh3D`](crate::mesh::TetrahedralMesh3D) | tetrahedra |
+    ///
+    /// The mesh is a `dyn Mesh`: one implemented outside the crate gives its
+    /// elements through
+    /// [`Mesh::as_finite_elements`](crate::mesh::Mesh::as_finite_elements).
+    /// The structured grid in 2D and 3D comes with v0.11.5
+    /// ([#257](https://github.com/biface/oxiflow/issues/257)).
     ///
     /// The state is written as point data, one scalar `Float64` array per
-    /// component:
+    /// component. A result holds values only, hence generic names:
     ///
     /// | Final state | Point-data arrays |
     /// |---|---|
     /// | `ScalarField` (n values) | `field` |
     /// | `VectorField` (n × d) | `field_0`, `field_1`, …, `field_{d-1}` (column `c` → `field_c`) |
+    /// | `Fields` | those of each field `k`, with `field_k` in place of `field` |
     ///
     /// As a state, a `VectorField` holds d unknowns per node (several
     /// species, several physical fields), with d unrelated to the mesh
@@ -180,22 +189,21 @@ impl SimulationResult {
     /// itself, with no third-party VTK dependency ([#191](https://github.com/biface/oxiflow/issues/191)).
     ///
     /// Exports the last entry of `states` only — not the full time series.
-    /// A `.pvd` time-series collection is future work, not part of this
-    /// increment (see [#78](https://github.com/biface/oxiflow/issues/78)'s acceptance criteria, scoped to a single file).
     ///
     /// Requires the `vtk` feature.
     ///
     /// # Errors
     ///
-    /// Returns [`OxiflowError::Persistence`] if: `states` is empty; `mesh`
-    /// has `spatial_dimension() != 1` or zero degrees of freedom; the last
-    /// state is neither a [`crate::context::value::ContextValue::ScalarField`]
-    /// nor a [`crate::context::value::ContextValue::VectorField`] (a state of
-    /// several fields waits for
-    /// [#238](https://github.com/biface/oxiflow/issues/238)); a
-    /// `ScalarField` length or a `VectorField` row count doesn't match
-    /// `mesh.n_dof()`; a `VectorField` has no column; or the file cannot be
-    /// created or written.
+    /// Returns [`OxiflowError::Persistence`], before the file is created, if:
+    ///
+    /// - `states` is empty;
+    /// - `mesh` has no node, is in 2D or 3D and lists no element, or lists an
+    ///   element that is not a segment, a triangle or a tetrahedron of its
+    ///   nodes;
+    /// - a field is neither a `ScalarField` nor a `VectorField`, has no
+    ///   component, or does not have one row per node of `mesh`.
+    ///
+    /// The same error if the file cannot be created or written.
     #[cfg(feature = "vtk")]
     pub fn write_vtk(
         &self,

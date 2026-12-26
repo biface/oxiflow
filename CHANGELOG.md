@@ -114,10 +114,8 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each with its own number of unknowns
   ([#235](https://github.com/biface/oxiflow/issues/235)), read with
   `as_fields`. The integrators combine and check it field by field, and the
-  implicit ones assemble its Jacobian in dense form. Two refusals with an
-  explicit error: a Jacobian bandwidth, which has no meaning across fields,
-  and `SimulationResult::write_vtk`, until the field-wise export
-  ([#238](https://github.com/biface/oxiflow/issues/238)).
+  implicit ones assemble its Jacobian in dense form. A Jacobian bandwidth,
+  which has no meaning across fields, is refused with an explicit error.
 - The regions of a boundary have names on every mesh
   ([DA-075](https://github.com/biface/oxiflow/issues/234),
   [#239](https://github.com/biface/oxiflow/issues/239)): an automatic one,
@@ -197,6 +195,15 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#248](https://github.com/biface/oxiflow/issues/248)). A finite-difference
   model can now declare its feed on its domain; the condition was refused
   there, since nothing read it.
+- `SimulationResult::write_vtk` writes meshes of triangles and of tetrahedra,
+  and states of several fields when all of them are on the nodes of the mesh
+  ([#238](https://github.com/biface/oxiflow/issues/238)). The files of a
+  `ScalarField` or `VectorField` state in 1D are unchanged, byte for byte.
+- `Mesh::as_finite_elements` gives the elements of a mesh held as a
+  `dyn Mesh`, `None` by default
+  ([#238](https://github.com/biface/oxiflow/issues/238)). A
+  `FiniteElementMesh` implemented outside the crate overrides it to be
+  exported.
 
 ### Changed
 

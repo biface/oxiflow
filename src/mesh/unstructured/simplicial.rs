@@ -332,6 +332,10 @@ impl<const D: usize, const V: usize> Mesh for SimplicialMesh<D, V> {
         self.characteristic_length
     }
 
+    fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> {
+        Some(self)
+    }
+
     /// The vertices of the facets of a `Group`, increasing. A vertex shared
     /// by the facets of two regions is in both.
     ///

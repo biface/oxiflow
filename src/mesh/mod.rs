@@ -297,6 +297,31 @@ pub trait Mesh: Discretization {
         None
     }
 
+    /// This mesh as a list of elements; `None`, the default, for a mesh that
+    /// has no element to list, such as a structured grid.
+    ///
+    /// A domain holds its mesh as a `dyn Mesh`
+    /// ([`Domain::mesh`](crate::solver::Domain::mesh)): this is how code that
+    /// needs the connectivity, the VTK export for one, finds it there. An
+    /// implementor of [`FiniteElementMesh`] returns `Some(self)`; without it,
+    /// that code takes the mesh for one without elements.
+    ///
+    /// ```rust
+    /// use oxiflow::mesh::{Mesh, NodeCoordinates, UniformGrid1D, UnstructuredMesh2D};
+    ///
+    /// let nodes = NodeCoordinates::new([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    /// let square: Box<dyn Mesh> =
+    ///     Box::new(UnstructuredMesh2D::new(nodes, vec![[0, 1, 2], [0, 2, 3]])?);
+    /// let elements = square.as_finite_elements().expect("a mesh of triangles");
+    /// assert_eq!(elements.element_nodes(1), [0, 2, 3]);
+    ///
+    /// assert!(UniformGrid1D::new(3, 0.0, 1.0)?.as_finite_elements().is_none());
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> {
+        None
+    }
+
     /// Nodes of the boundary `region` ([DA-071](https://github.com/biface/oxiflow/issues/203)).
     ///
     /// The default implementation covers the two faces of a 1D mesh, normal
@@ -527,6 +552,10 @@ impl<M: Mesh + ?Sized> Mesh for std::sync::Arc<M> {
 
     fn period(&self, axis: usize) -> Option<f64> {
         (**self).period(axis)
+    }
+
+    fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> {
+        (**self).as_finite_elements()
     }
 
     fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {

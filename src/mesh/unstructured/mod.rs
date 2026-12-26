@@ -25,6 +25,10 @@ use crate::mesh::Mesh;
 /// A structured grid does not implement it: it has no element to list
 /// (INV-1).
 ///
+/// An implementor also overrides
+/// [`Mesh::as_finite_elements`], through which the elements are found behind a
+/// `dyn Mesh`.
+///
 /// # Object safety
 ///
 /// This trait is object-safe: it can be used as `Box<dyn FiniteElementMesh>`
@@ -50,6 +54,7 @@ use crate::mesh::Mesh;
 /// impl Mesh for Square {
 ///     fn coordinates(&self, i: usize) -> &[f64] { self.nodes.node(i) }
 ///     fn characteristic_length(&self) -> f64 { 1.0 }
+///     fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> { Some(self) }
 /// }
 ///
 /// impl FiniteElementMesh for Square {
@@ -120,6 +125,10 @@ impl Mesh for ElementCloud {
 
     fn characteristic_length(&self) -> f64 {
         1.0
+    }
+
+    fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> {
+        Some(self)
     }
 }
 
