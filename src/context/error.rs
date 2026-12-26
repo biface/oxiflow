@@ -183,10 +183,38 @@ pub enum OxiflowError {
     GpuUnavailable,
 
     /// An [`Expression`](crate::expression::Expression) has no value at the
-    /// point, or reads a coordinate the mesh does not have
+    /// point, or reads a coordinate the position does not have
     /// ([DD-072](https://github.com/biface/oxiflow/issues/215)).
-    #[error("expression error: {0}")]
-    Expression(ExpressionError),
+    #[error("expression error{}: {error}", in_place(.place))]
+    Expression {
+        /// What the expression was evaluated for: the condition and its
+        /// region, the node or the point, the time. `None` when it comes from
+        /// [`Expression::evaluate`](crate::expression::Expression::evaluate)
+        /// itself, whose caller knows the point.
+        place: Option<String>,
+        /// Why it has no value there.
+        error: ExpressionError,
+    },
+}
+
+fn in_place(place: &Option<String>) -> String {
+    place
+        .as_ref()
+        .map_or_else(String::new, |place| format!(" in {place}"))
+}
+
+impl OxiflowError {
+    /// Says what the expression was evaluated for, if this is the error of
+    /// one that does not say it yet. `place` is called in that case only.
+    pub(crate) fn evaluated_for(self, place: impl FnOnce() -> String) -> Self {
+        match self {
+            Self::Expression { place: None, error } => Self::Expression {
+                place: Some(place()),
+                error,
+            },
+            other => other,
+        }
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -194,6 +222,25 @@ pub enum OxiflowError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_place_given_to_an_expression_error_is_kept() {
+        let axis = OxiflowError::Expression {
+            place: None,
+            error: ExpressionError::UnknownAxis {
+                axis: 1,
+                dimension: 1,
+            },
+        };
+        let text = "the expression reads coordinate 1 in dimension 1";
+        assert_eq!(axis.to_string(), format!("expression error: {text}"));
+        let placed = axis.evaluated_for(|| "node 3".into());
+        let placed = placed.evaluated_for(|| "the domain".into());
+        assert_eq!(
+            placed.to_string(),
+            format!("expression error in node 3: {text}")
+        );
+    }
 
     #[test]
     fn missing_calculator_matches_variable() {

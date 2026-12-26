@@ -141,8 +141,10 @@ impl Expression {
     /// [`OxiflowError::Expression`], with the [`ExpressionError`] of the first
     /// operation that has no finite value, or of a term that cannot be read.
     pub fn evaluate(&self, x: &[f64], t: f64) -> Result<f64, OxiflowError> {
-        self.value(x, t)
-            .map_err(|error| OxiflowError::Expression(*error))
+        self.value(x, t).map_err(|error| OxiflowError::Expression {
+            place: None,
+            error: *error,
+        })
     }
 
     /// Whether the value depends on the time.
@@ -174,12 +176,10 @@ impl Expression {
     /// [`OxiflowError::Expression`] with [`ExpressionError::UnknownAxis`].
     pub fn check_dimension(&self, dimension: usize) -> Result<(), OxiflowError> {
         match self.highest_axis() {
-            Some(axis) if axis >= dimension => {
-                Err(OxiflowError::Expression(ExpressionError::UnknownAxis {
-                    axis,
-                    dimension,
-                }))
-            }
+            Some(axis) if axis >= dimension => Err(OxiflowError::Expression {
+                place: None,
+                error: ExpressionError::UnknownAxis { axis, dimension },
+            }),
             _ => Ok(()),
         }
     }
@@ -410,7 +410,7 @@ mod tests {
 
     fn error(e: Expression) -> ExpressionError {
         match e.evaluate(&[], 0.0) {
-            Err(OxiflowError::Expression(error)) => error,
+            Err(OxiflowError::Expression { error, .. }) => error,
             other => panic!("expected an expression error, got {other:?}"),
         }
     }
@@ -564,17 +564,23 @@ mod tests {
         assert!(constant.check_dimension(0).is_ok());
         assert!(matches!(
             e.check_dimension(2),
-            Err(OxiflowError::Expression(ExpressionError::UnknownAxis {
-                axis: 2,
-                dimension: 2
-            }))
+            Err(OxiflowError::Expression {
+                error: ExpressionError::UnknownAxis {
+                    axis: 2,
+                    dimension: 2
+                },
+                ..
+            })
         ));
         assert!(matches!(
             Coord(1).evaluate(&[0.0], 0.0),
-            Err(OxiflowError::Expression(ExpressionError::UnknownAxis {
-                axis: 1,
-                dimension: 1
-            }))
+            Err(OxiflowError::Expression {
+                error: ExpressionError::UnknownAxis {
+                    axis: 1,
+                    dimension: 1
+                },
+                ..
+            })
         ));
     }
 

@@ -16,7 +16,7 @@ use crate::context::error::OxiflowError;
 use crate::context::quantity::PhysicalQuantity;
 use crate::context::variable::ContextVariable;
 use crate::discretization::{Discretization, FieldSupports};
-use crate::mesh::{BoundaryNode, BoundaryRegion, FaceSide};
+use crate::mesh::{BoundaryNode, BoundaryRegion, FaceSide, Mesh};
 use crate::model::traits::RequiresContext;
 use crate::model::{FieldDefinition, FieldRank, Transport};
 
@@ -343,6 +343,10 @@ impl<C: BoundaryCondition> BoundaryCondition for Targeted<C> {
         site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
         self.condition.apply(values, ctx, site)
+    }
+
+    fn check_on(&self, mesh: &dyn Mesh) -> Result<(), OxiflowError> {
+        self.condition.check_on(mesh)
     }
 
     fn constrained_nodes(&self, site: &BoundarySite) -> Vec<usize> {

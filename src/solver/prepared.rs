@@ -21,7 +21,7 @@ use crate::context::variable::ContextVariable;
 use crate::context::ContextCalculator;
 use crate::mesh::BoundaryRegion;
 use crate::model::traits::RequiresContext;
-use crate::solver::scenario::{check_derived, Domain, Scenario};
+use crate::solver::scenario::{check_derived, in_domain, Domain, Scenario};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -301,12 +301,7 @@ pub(crate) fn domain_conditions(
             conditions.check_coverage(&fields, &supports, interfaces)?;
             Ok(conditions)
         })
-        .map_err(|error| match error {
-            OxiflowError::InvalidDomain(message) => {
-                OxiflowError::InvalidDomain(format!("domain '{}': {message}", domain.id))
-            }
-            other => other,
-        })
+        .map_err(|error| in_domain(&domain.id, error))
 }
 
 /// Checks that `calculator` suits the meshes of `domain`, and that the derived

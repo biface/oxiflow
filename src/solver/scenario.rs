@@ -370,6 +370,8 @@ impl TryFrom<DomainSpec> for Domain {
     ///   invalid (see [`UniformGrid1D::new`]);
     /// - `OxiflowError::ExternalData` if a tabulated value of a boundary
     ///   condition has fewer than two points or unordered times;
+    /// - `OxiflowError::InvalidDomain` if a boundary condition cannot act on
+    ///   the mesh ([`BoundaryCondition::check_on`]);
     /// - `OxiflowError::InvalidDomain` if the initial state does not have one
     ///   value per node of the mesh.
     fn try_from(spec: DomainSpec) -> Result<Self, OxiflowError> {
@@ -398,6 +400,11 @@ impl TryFrom<DomainSpec> for Domain {
             bound_supports: BoundSupports::default(),
         };
         check_mesh(&domain)?;
+        for condition in &domain.boundary_conditions {
+            condition
+                .check_on(domain.mesh.as_ref())
+                .map_err(|error| in_domain(&domain.id, error))?;
+        }
         initial_state(&domain, 0.0)?;
         Ok(domain)
     }
@@ -841,6 +848,16 @@ pub(crate) fn check_derived(
             OxiflowError::InvalidDomain(format!("domain '{}': {derivation}: {reason}", domain.id))
         })
     })
+}
+
+/// Names the domain an `InvalidDomain` error is about.
+pub(crate) fn in_domain(id: &DomainId, error: OxiflowError) -> OxiflowError {
+    match error {
+        OxiflowError::InvalidDomain(message) => {
+            OxiflowError::InvalidDomain(format!("domain '{id}': {message}"))
+        }
+        other => other,
+    }
 }
 
 /// Checks that `domain` has a non-empty mesh.

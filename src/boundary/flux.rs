@@ -4,8 +4,13 @@
 //! ([DA-075](https://github.com/biface/oxiflow/issues/234),
 //! [#239](https://github.com/biface/oxiflow/issues/239)).
 //!
-//! $$\frac{\partial u}{\partial n} = q(t) \qquad
-//!   \alpha u + \beta \frac{\partial u}{\partial n} = \gamma(t)$$
+//! $$\frac{\partial u}{\partial n} = q(x, t) \qquad
+//!   \alpha u + \beta \frac{\partial u}{\partial n} = \gamma(x, t)$$
+//!
+//! q and γ are constant, functions of time, or an [`Expression`] of position
+//! and time ([#276](https://github.com/biface/oxiflow/issues/276)); α and β are
+//! constants. No operator reads a flux on an unstructured mesh before v0.12.0:
+//! a run with one of these conditions there is refused.
 //!
 //! ∂/∂n is the derivative along the outward normal: a positive `q` makes $u$
 //! grow towards the outside. It is the gradient and not the physical flux,
@@ -37,8 +42,22 @@ use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryTyp
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::BoundaryRegion;
+use crate::expression::Expression;
+use crate::mesh::{BoundaryRegion, Mesh};
 use crate::model::traits::RequiresContext;
+
+/// The `datum` of a condition at the point `x`, refused if it is not finite.
+fn datum_at(
+    datum: &PrescribedValue,
+    what: &str,
+    region: BoundaryRegion,
+    x: &[f64],
+    t: f64,
+) -> Result<f64, OxiflowError> {
+    let place = || format!("{what} condition on {region}, point {x:?}, t = {t}");
+    let value = datum.at(x, t).map_err(|error| error.evaluated_for(place))?;
+    finite(value, what, region, t)
+}
 
 /// Refuses a datum that is not finite, naming the condition and the time.
 fn finite(value: f64, what: &str, region: BoundaryRegion, t: f64) -> Result<f64, OxiflowError> {
@@ -54,7 +73,8 @@ fn finite(value: f64, what: &str, region: BoundaryRegion, t: f64) -> Result<f64,
 // ── Neumann ───────────────────────────────────────────────────────────────────
 
 /// Neumann condition: $\partial u/\partial n = q$ on a region of the
-/// boundary, constant or a function of time.
+/// boundary, constant, a function of time or an expression of position and
+/// time.
 ///
 /// `q = 0` closes the region: nothing diffuses through it.
 ///
@@ -97,6 +117,15 @@ impl Neumann {
         Self::prescribed(region, PrescribedValue::OfTime(Arc::new(flux)))
     }
 
+    /// Creates a condition with the outward derivative `flux(x, t)`, `x`
+    /// being a position in the coordinates of the mesh.
+    ///
+    /// An expression that reads a coordinate the mesh does not have is refused
+    /// by [`check_on`](BoundaryCondition::check_on), before the run.
+    pub fn from_expression(region: BoundaryRegion, flux: impl Into<Expression>) -> Self {
+        Self::prescribed(region, flux.into().into())
+    }
+
     pub(crate) fn prescribed(region: BoundaryRegion, flux: PrescribedValue) -> Self {
         Self { region, flux }
     }
@@ -118,6 +147,10 @@ impl BoundaryCondition for Neumann {
         Some(self.region)
     }
 
+    fn check_on(&self, mesh: &dyn Mesh) -> Result<(), OxiflowError> {
+        self.flux.check_on(mesh, "Neumann", &self.region)
+    }
+
     /// Leaves the state as is: the operators apply the flux.
     fn apply(
         &self,
@@ -128,14 +161,15 @@ impl BoundaryCondition for Neumann {
         Ok(())
     }
 
-    /// The flux at the time of `ctx`.
+    /// The flux at the point `x` and the time of `ctx`.
     ///
     /// # Errors
     ///
-    /// `OxiflowError::ExternalData` if it is not finite.
-    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+    /// `OxiflowError::Expression` if it is an expression that has no value
+    /// there, `OxiflowError::ExternalData` if it is not finite otherwise.
+    fn data(&self, x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
         let t = ctx.time();
-        let flux = finite(self.flux.at(t), "Neumann", self.region, t)?;
+        let flux = datum_at(&self.flux, "Neumann", self.region, x, t)?;
         Ok(Some(BoundaryData::Flux(flux)))
     }
 }
@@ -143,7 +177,8 @@ impl BoundaryCondition for Neumann {
 // ── Robin ─────────────────────────────────────────────────────────────────────
 
 /// Robin condition: $\alpha u + \beta\,\partial u/\partial n = \gamma$ on a
-/// region of the boundary, $\gamma$ constant or a function of time.
+/// region of the boundary, $\gamma$ constant, a function of time or an
+/// expression of position and time.
 ///
 /// Convective exchange with a fluid at $u_\infty$, of coefficient $h$, through
 /// a wall of conductivity $k$: $\alpha = h$, $\beta = k$,
@@ -200,6 +235,20 @@ impl Robin {
         )
     }
 
+    /// Creates a condition with the right-hand side `gamma(x, t)`, `x` being
+    /// a position in the coordinates of the mesh.
+    ///
+    /// An expression that reads a coordinate the mesh does not have is refused
+    /// by [`check_on`](BoundaryCondition::check_on), before the run.
+    pub fn from_expression(
+        region: BoundaryRegion,
+        alpha: f64,
+        beta: f64,
+        gamma: impl Into<Expression>,
+    ) -> Self {
+        Self::prescribed(region, alpha, beta, gamma.into().into())
+    }
+
     pub(crate) fn prescribed(
         region: BoundaryRegion,
         alpha: f64,
@@ -231,6 +280,10 @@ impl BoundaryCondition for Robin {
         Some(self.region)
     }
 
+    fn check_on(&self, mesh: &dyn Mesh) -> Result<(), OxiflowError> {
+        self.gamma.check_on(mesh, "Robin", &self.region)
+    }
+
     /// Leaves the state as is: the operators apply the flux.
     fn apply(
         &self,
@@ -241,18 +294,20 @@ impl BoundaryCondition for Robin {
         Ok(())
     }
 
-    /// The three coefficients at the time of `ctx`.
+    /// The three coefficients at the point `x` and the time of `ctx`.
     ///
     /// # Errors
     ///
-    /// `OxiflowError::ExternalData` if one of them is not finite.
-    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+    /// `OxiflowError::Expression` if $\gamma$ is an expression that has no
+    /// value there, `OxiflowError::ExternalData` if one of the three is not
+    /// finite otherwise.
+    fn data(&self, x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
         let t = ctx.time();
         let checked = |value| finite(value, "Robin", self.region, t);
         Ok(Some(BoundaryData::Robin {
             alpha: checked(self.alpha)?,
             beta: checked(self.beta)?,
-            gamma: checked(self.gamma.at(t))?,
+            gamma: datum_at(&self.gamma, "Robin", self.region, x, t)?,
         }))
     }
 }
@@ -260,7 +315,7 @@ impl BoundaryCondition for Robin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::FaceSide;
+    use crate::mesh::{FaceSide, UniformGrid1D};
 
     const LOWER: BoundaryRegion = BoundaryRegion::Face {
         axis: 0,
@@ -299,5 +354,32 @@ mod tests {
                 gamma: 5.0
             })
         );
+    }
+
+    #[test]
+    fn an_expression_is_evaluated_at_the_point_asked_for() {
+        let (y, t) = (Expression::Coord(1), Expression::Time);
+        let side = BoundaryRegion::Group(3);
+        let neumann = Neumann::from_expression(side, t / y.clone());
+        let robin = Robin::from_expression(side, 2.0, 3.0, 10.0 * y);
+        let ctx = ComputeContext::new(0.5, 0.1);
+        let x = [7.0, 0.25];
+        assert_eq!(
+            neumann.data(&x, &ctx).unwrap(),
+            Some(BoundaryData::Flux(2.0))
+        );
+        let (alpha, beta, gamma) = (2.0, 3.0, 2.5);
+        assert_eq!(
+            robin.data(&x, &ctx).unwrap(),
+            Some(BoundaryData::Robin { alpha, beta, gamma })
+        );
+        let error = neumann.data(&[7.0, 0.0], &ctx).unwrap_err().to_string();
+        let place = "Neumann condition on group_3, point [7.0, 0.0], t = 0.5";
+        assert!(error.contains(place), "{error}");
+
+        let line = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+        for result in [neumann.check_on(&line), robin.check_on(&line)] {
+            assert!(matches!(result, Err(OxiflowError::InvalidDomain(_))));
+        }
     }
 }

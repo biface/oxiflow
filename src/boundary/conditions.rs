@@ -41,6 +41,10 @@ impl SitedCondition {
     /// What the condition states about a component it constrains, at the
     /// first node of its region; `None` without data, or without a region.
     ///
+    /// The end of a 1D grid is one node, and this is all there is to know. On
+    /// a region of several nodes a condition may vary along it: ask
+    /// [`BoundaryCondition::data`] at each point instead.
+    ///
     /// Read it here rather than from the condition: a condition on the normal
     /// component is about the outward direction, and this method gives what
     /// it says of the component along the axis.
@@ -227,7 +231,8 @@ impl DomainConditions {
     /// mesh does not have; `OxiflowError::InvalidDomain` for a
     /// [`Target`](crate::boundary::Target) the model does not have and for two
     /// conditions on the rest of the boundary of one component; those of
-    /// [`Mesh::boundary_regions`] for one.
+    /// [`Mesh::boundary_regions`] for one; those of
+    /// [`BoundaryCondition::check_on`].
     pub fn with_fields(
         conditions: &[Arc<dyn BoundaryCondition>],
         fields: &[FieldDefinition],
@@ -242,6 +247,7 @@ impl DomainConditions {
             Ok::<_, OxiflowError>(())
         };
         for (index, condition) in conditions.iter().enumerate() {
+            condition.check_on(supports.mesh().as_ref())?;
             let target = condition.target();
             let region = condition.region();
             if region != Some(BoundaryRegion::Rest) {

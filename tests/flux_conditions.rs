@@ -9,6 +9,7 @@ use nalgebra::DVector;
 use oxiflow::boundary::{BoundaryCondition, Dirichlet, Neumann, Robin};
 use oxiflow::context::calculators::FDLaplacianCalculator;
 use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError};
+use oxiflow::expression::Expression;
 use oxiflow::mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D};
 use oxiflow::model::{DiscretizedModel, PhysicalModel, PrescribedInitialState, RequiresContext};
 use oxiflow::operators::fv::FVCenteredFlux;
@@ -76,6 +77,18 @@ fn solve(
     initial: fn(f64) -> f64,
     conditions: Conditions,
 ) -> Result<DVector<f64>, OxiflowError> {
+    let states = saved_states(solver, kind, n, dt, initial, conditions)?;
+    states.last().unwrap().as_scalar_field().cloned()
+}
+
+fn saved_states(
+    solver: &dyn Solver,
+    kind: IntegratorKind,
+    n: usize,
+    dt: f64,
+    initial: fn(f64) -> f64,
+    conditions: Conditions,
+) -> Result<Vec<ContextValue>, OxiflowError> {
     let grid = UniformGrid1D::new(n, 0.0, 1.0)?;
     let mesh: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(n, 0.0, 1.0)?);
     let domain = Domain::new("bar", Box::new(Diffusion { initial }), Box::new(grid))
@@ -84,7 +97,7 @@ fn solve(
     let config = SolverConfiguration::new(time, kind)
         .with_calculator(Box::new(FDLaplacianCalculator::new(mesh, laplacian())));
     let result = solver.solve(&Scenario::multi(vec![domain])?, &config)?;
-    result.states.last().unwrap().as_scalar_field().cloned()
+    Ok(result.states)
 }
 
 // ── Order ─────────────────────────────────────────────────────────────────────
@@ -180,6 +193,53 @@ fn a_steady_wall_between_a_held_face_and_a_convective_one_is_exact() {
     .unwrap();
     for (i, u) in u.iter().enumerate() {
         assert!((u - (1.0 - 0.06 * i as f64)).abs() < 1e-13, "node {i}: {u}");
+    }
+}
+
+// ── Expressions ───────────────────────────────────────────────────────────────
+
+#[test]
+fn an_expression_of_time_runs_as_the_same_function() {
+    let g = |t: f64| 1.0 + 0.5 * (30.0 * t).sin();
+    let expression = || 1.0 + 0.5 * (30.0 * Expression::Time).sin();
+    let pairs: [(&str, Conditions, Conditions); 2] = [
+        (
+            "Dirichlet and Neumann",
+            vec![
+                Box::new(Dirichlet::of_t(LOWER, g)),
+                Box::new(Neumann::of_t(UPPER, g)),
+            ],
+            vec![
+                Box::new(Dirichlet::from_expression(LOWER, expression())),
+                Box::new(Neumann::from_expression(UPPER, expression())),
+            ],
+        ),
+        (
+            "Robin and Dirichlet",
+            vec![
+                Box::new(Robin::of_t(LOWER, 3.0, 0.5, g)),
+                Box::new(Dirichlet::of_t(UPPER, g)),
+            ],
+            // The upper face is at x = 1: reading it changes nothing.
+            vec![
+                Box::new(Robin::from_expression(LOWER, 3.0, 0.5, expression())),
+                Box::new(Dirichlet::from_expression(
+                    UPPER,
+                    expression() * Expression::Coord(0),
+                )),
+            ],
+        ),
+    ];
+    let bits = |solver: &dyn Solver, kind, dt, conditions| -> Vec<u64> {
+        let states = saved_states(solver, kind, 21, dt, |x| 1.0 + x, conditions).unwrap();
+        let fields = states.iter().map(|s| s.as_scalar_field().unwrap());
+        fields.flat_map(|u| u.iter().map(|v| v.to_bits())).collect()
+    };
+    for (name, functions, expressions) in pairs {
+        let expected = bits(&RK4Solver, IntegratorKind::RK4, 1e-3, functions);
+        assert_eq!(expected.len(), 101 * 21);
+        let found = bits(&RK4Solver, IntegratorKind::RK4, 1e-3, expressions);
+        assert!(expected == found, "{name}");
     }
 }
 

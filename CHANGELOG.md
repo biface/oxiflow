@@ -217,8 +217,19 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [#275](https://github.com/biface/oxiflow/issues/275)). It computes with the
   functions of `f64` and gives the bits of the equivalent closure. An
   operation without a finite value is an error that names it, and tells what
-  is not defined (1/0) from what exceeds an `f64` (exp 710). The boundary and
-  initial conditions do not take an expression yet.
+  is not defined (1/0) from what exceeds an `f64` (exp 710). The initial
+  conditions do not take an expression yet.
+- `Dirichlet::from_expression`, `Neumann::from_expression` and
+  `Robin::from_expression` take the value, the flux or the right-hand side as
+  an `Expression` of position and time, so that it can vary along a side of a
+  2D or 3D mesh ([#276](https://github.com/biface/oxiflow/issues/276)). An
+  expression that has no value at a point stops the run with an error that
+  names the region, the node or the point, and the time.
+- `BoundaryCondition::check_on` checks a condition against the mesh of its
+  domain before the run ([#276](https://github.com/biface/oxiflow/issues/276)):
+  an expression that reads a coordinate the mesh does not have is refused
+  there. It accepts every mesh by default; a condition that wraps another one
+  must forward it.
 
 ### Changed
 

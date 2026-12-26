@@ -9,10 +9,11 @@
 
 use std::sync::Arc;
 
-use oxiflow::boundary::{BoundaryCondition, Dirichlet, Outflow};
+use oxiflow::boundary::{BoundaryCondition, Dirichlet, Neumann, Outflow};
 use oxiflow::context::{
     ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity,
 };
+use oxiflow::expression::Expression;
 use oxiflow::mesh::{
     BoundaryRegion, FiniteElementMesh, Mesh, NodeCoordinates, TetrahedralMesh3D, UnstructuredMesh2D,
 };
@@ -127,6 +128,63 @@ fn a_condition_on_the_rest_holds_the_other_sides() {
     let state = run(domain).unwrap();
     let u = state.as_scalar_field().unwrap();
     assert_eq!((u[0], u[1], u[2], u[3]), (5.0, 0.5, 0.5, 5.0));
+}
+
+/// The plate with `condition` on its left side, nothing on the others.
+fn plate(condition: impl BoundaryCondition + 'static) -> Domain {
+    Domain::new("plate", Box::new(Relaxation), Box::new(square()))
+        .with_boundary_conditions(vec![open(), Box::new(condition)])
+}
+
+const LEFT: BoundaryRegion = BoundaryRegion::Group(1);
+const BOTTOM: BoundaryRegion = BoundaryRegion::Group(2);
+
+#[test]
+fn a_value_follows_the_position_along_each_side() {
+    let (x, y) = (Expression::Coord(0), Expression::Coord(1));
+    let left = Dirichlet::from_expression(LEFT, 5.0 + y.clone() * Expression::Time);
+    let bottom = Dirichlet::from_expression(BOTTOM, 7.0 - x.clone());
+    let rest = Dirichlet::from_expression(BoundaryRegion::Rest, 10.0 * x + y);
+    let domain = Domain::new("plate", Box::new(Relaxation), Box::new(square()))
+        .with_boundary_conditions(vec![Box::new(rest), Box::new(left), Box::new(bottom)]);
+    let state = run(domain).unwrap();
+    let u = state.as_scalar_field().unwrap();
+    // At t = 1. Node 0 is on both sides: the bottom is declared last. Node 2
+    // is on neither.
+    assert_eq!((u[0], u[1], u[2], u[3]), (7.0, 5.0, 22.0, 7.0));
+}
+
+#[test]
+fn an_expression_that_loses_its_value_during_a_run_stops_it() {
+    let pole = Expression::Coord(1) / (Expression::Time - 0.5);
+    let error = run(plate(Dirichlet::from_expression(LEFT, pole))).unwrap_err();
+    assert!(matches!(error, OxiflowError::Expression { .. }));
+    let message = error.to_string();
+    for part in ["left", "node 0 at [0.0, 0.0]", "t = 0.5", "division"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+}
+
+#[test]
+fn an_expression_beyond_the_dimension_of_the_mesh_is_refused_before_the_run() {
+    let domain = plate(Dirichlet::from_expression(LEFT, Expression::Coord(2)));
+    let scenario = Scenario::multi(vec![domain]).unwrap();
+    for result in [scenario.validate(), solve(&scenario).map(drop)] {
+        let Err(OxiflowError::InvalidDomain(message)) = result else {
+            panic!("accepted: {result:?}");
+        };
+        assert!(message.contains("'plate'"), "{message}");
+        assert!(message.contains("on left"), "{message}");
+    }
+}
+
+#[test]
+fn a_flux_that_no_operator_reads_is_refused() {
+    let flux = Neumann::from_expression(LEFT, Expression::Coord(1));
+    assert!(matches!(
+        run(plate(flux)),
+        Err(OxiflowError::PreconditionFailed { .. })
+    ));
 }
 
 #[test]

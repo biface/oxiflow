@@ -96,7 +96,7 @@ use std::borrow::Cow;
 
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
-use crate::mesh::{BoundaryNode, BoundaryRegion};
+use crate::mesh::{BoundaryNode, BoundaryRegion, Mesh};
 use crate::model::traits::RequiresContext;
 
 pub mod danckwerts;
@@ -409,6 +409,25 @@ pub trait BoundaryCondition: RequiresContext + std::fmt::Debug + Send + Sync {
         ctx: &ComputeContext,
         site: &BoundarySite,
     ) -> Result<(), OxiflowError>;
+
+    /// Checks that the condition can act on `mesh`, the mesh of its domain:
+    /// that its positions have the coordinates the condition reads, for
+    /// instance ([#276](https://github.com/biface/oxiflow/issues/276)).
+    ///
+    /// Called before a run, by [`Scenario::validate`](crate::solver::Scenario::validate)
+    /// and when a domain is built from its spec. Whether the mesh has the
+    /// region is checked apart.
+    ///
+    /// Defaults to accepting every mesh. A condition that wraps another one
+    /// must forward the method.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain`, naming the region.
+    fn check_on(&self, mesh: &dyn Mesh) -> Result<(), OxiflowError> {
+        let _ = mesh;
+        Ok(())
+    }
 
     /// Indices of the nodes [`apply`](Self::apply) sets, on `site` ([DD-070](https://github.com/biface/oxiflow/issues/200),
     /// [#200](https://github.com/biface/oxiflow/issues/200)).

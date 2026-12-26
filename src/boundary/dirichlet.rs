@@ -4,18 +4,20 @@
 //!
 //! ## Condition
 //!
-//! Every node of the region holds a prescribed value, constant or given as a
-//! function of time:
+//! Every node of the region holds a prescribed value: constant, a function of
+//! time, or an [`Expression`] of position and time
+//! ([#276](https://github.com/biface/oxiflow/issues/276)):
 //!
-//! $$u = g(t) \quad \text{on the region}$$
+//! $$u = g(x, t) \quad \text{on the region}$$
 //!
-//! The time is read from [`ComputeContext::time`]; the condition requires no
+//! x is the position of each node in the coordinates of the mesh, not a
+//! position along the region. The time is read from [`ComputeContext::time`]; the condition requires no
 //! context variable.
 //!
 //! ## Region
 //!
 //! The condition acts on a [`BoundaryRegion`] the mesh resolves with
-//! [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes) ([DA-071](https://github.com/biface/oxiflow/issues/203)): with the default implementation of
+//! [`Mesh::boundary_nodes`] ([DA-071](https://github.com/biface/oxiflow/issues/203)): with the default implementation of
 //! `Mesh`, either face of a 1D mesh, normal to axis 0. A mesh that does not
 //! define the region refuses it with `PreconditionFailed`. Only the nodes of
 //! the region are needed, not their interior neighbours: unlike the
@@ -28,7 +30,7 @@
 //! [`BoundaryCondition::constrained_nodes`]: the solver keeps their
 //! derivative at zero and the solver drivers re-apply the condition to the
 //! initial state and at the end of each step, at the exact time of the saved
-//! state. Every saved state holds `g(t)` at those nodes, bit for bit.
+//! state. Every saved state holds `g(x, t)` at those nodes, bit for bit.
 //!
 //! ## Location
 //!
@@ -39,9 +41,9 @@
 //!
 //! ## Serialisation
 //!
-//! Not serialisable: the time-dependent value is a closure. A configuration
-//! that needs persistence rebuilds the condition from its own description,
-//! as `BoundaryCondition` recommends.
+//! Not serialisable: the value may be a closure. A configuration that needs
+//! persistence rebuilds the condition from its own description, as
+//! `BoundaryCondition` recommends.
 //!
 //! [`ComputeContext::time`]: crate::context::compute::ComputeContext::time
 
@@ -52,21 +54,23 @@ use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryTyp
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::BoundaryRegion;
+use crate::expression::Expression;
+use crate::mesh::{BoundaryRegion, Mesh};
 use crate::model::traits::RequiresContext;
 
 /// Dirichlet condition — every node of a boundary region holds a prescribed
-/// value $g(t)$, constant or a function of time ([#202](https://github.com/biface/oxiflow/issues/202)).
+/// value $g(x, t)$, constant, a function of time or an expression of position
+/// and time ([#202](https://github.com/biface/oxiflow/issues/202)).
 ///
 /// The nodes of the region are declared as constrained nodes ([DD-070](https://github.com/biface/oxiflow/issues/200)): the
 /// solver keeps their derivative at zero, and every saved state holds the
-/// value $g(t)$ of its own time. See the module documentation.
+/// value of its own time. See the module documentation.
 ///
 /// Cloning a condition built with [`Self::of_t`] shares its function.
 ///
 /// # Supported meshes
 ///
-/// Any mesh defining the region through [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes). With the
+/// Any mesh defining the region through [`Mesh::boundary_nodes`]. With the
 /// default implementation of `Mesh`: 1D meshes with at least one node.
 ///
 /// # Examples
@@ -124,13 +128,52 @@ impl Dirichlet {
         Self::prescribed(region, PrescribedValue::OfTime(Arc::new(value)))
     }
 
+    /// Creates a condition holding `value(x, t)` on `region`, `x` being the
+    /// position of each node and `t` the context's time at each application.
+    ///
+    /// An expression that does not read `x` is evaluated once per
+    /// application, not once per node. One that reads a coordinate the mesh
+    /// does not have is refused by [`check_on`](BoundaryCondition::check_on),
+    /// before the run.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use oxiflow::boundary::{BoundaryCondition, BoundaryData, Dirichlet};
+    /// use oxiflow::context::ComputeContext;
+    /// use oxiflow::expression::Expression;
+    /// use oxiflow::mesh::BoundaryRegion;
+    ///
+    /// // A parabolic inlet along y, on a side of a triangle mesh.
+    /// let y = Expression::Coord(1);
+    /// let profile = 4.0 * y.clone() * (1.0 - y);
+    /// let inlet = Dirichlet::from_expression(BoundaryRegion::Group(1), profile);
+    ///
+    /// let ctx = ComputeContext::new(0.0, 0.1);
+    /// assert_eq!(inlet.data(&[0.0, 0.5], &ctx)?, Some(BoundaryData::Value(1.0)));
+    /// assert_eq!(inlet.data(&[0.0, 1.0], &ctx)?, Some(BoundaryData::Value(0.0)));
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn from_expression(region: BoundaryRegion, value: impl Into<Expression>) -> Self {
+        Self::prescribed(region, value.into().into())
+    }
+
     pub(crate) fn prescribed(region: BoundaryRegion, value: PrescribedValue) -> Self {
         Self { region, value }
     }
 
-    /// The prescribed value at time `t`, refused if it is not finite.
-    fn value_at(&self, t: f64) -> Result<f64, OxiflowError> {
-        let value = self.value.at(t);
+    /// The prescribed value at `x` and `t`, refused if it is not finite.
+    /// `place` says where, for the error of an expression.
+    fn value_at(
+        &self,
+        x: &[f64],
+        t: f64,
+        place: impl FnOnce() -> String,
+    ) -> Result<f64, OxiflowError> {
+        let value = self
+            .value
+            .at(x, t)
+            .map_err(|error| error.evaluated_for(place))?;
         if !value.is_finite() {
             return Err(OxiflowError::ExternalData(format!(
                 "Dirichlet condition on {:?}: non-finite value {value} at t = {t}",
@@ -157,35 +200,70 @@ impl BoundaryCondition for Dirichlet {
         Some(self.region)
     }
 
-    /// Sets every node of the region to $g(t)$, `t` being `ctx.time()`.
+    fn check_on(&self, mesh: &dyn Mesh) -> Result<(), OxiflowError> {
+        self.value.check_on(mesh, "Dirichlet", &self.region)
+    }
+
+    /// Sets every node of the region to $g(x, t)$, `x` being its position and
+    /// `t` being `ctx.time()`.
     ///
-    /// The check comes before any node is set: a refused condition leaves
-    /// the state as is.
+    /// Every value is computed before any node is set: a refused condition
+    /// leaves the state as is.
     ///
     /// # Errors
     ///
-    /// [`OxiflowError::ExternalData`] if $g(t)$ is not finite, naming the
-    /// region and the time.
+    /// [`OxiflowError::Expression`] if the value is an expression that has
+    /// none, naming the region, the node and the time;
+    /// [`OxiflowError::ExternalData`] if a constant or a function of time is
+    /// not finite, naming the region and the time.
     fn apply(
         &self,
         values: &mut [f64],
         ctx: &ComputeContext,
         site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
-        let value = self.value_at(ctx.time())?;
-        for &i in site.nodes() {
+        let (mesh, t) = (site.mesh(), ctx.time());
+        let named = || mesh.region_name(site.region().unwrap_or(&self.region));
+        if !self.value.reads_position() {
+            let place = || format!("Dirichlet condition on {}, t = {t}", named());
+            let value = self.value_at(&[], t, place)?;
+            for &i in site.nodes() {
+                values[i] = value;
+            }
+            return Ok(());
+        }
+        let computed = site.nodes().iter().map(|&i| {
+            let x = mesh.coordinates(i);
+            self.value_at(x, t, || {
+                format!(
+                    "Dirichlet condition on {}, node {i} at {x:?}, t = {t}",
+                    named()
+                )
+            })
+        });
+        let computed = computed.collect::<Result<Vec<_>, _>>()?;
+        for (&i, value) in site.nodes().iter().zip(computed) {
             values[i] = value;
         }
         Ok(())
     }
 
-    /// The value at the time of `ctx`.
+    /// The value at the point `x` and the time of `ctx`.
     ///
     /// # Errors
     ///
-    /// [`OxiflowError::ExternalData`] if it is not finite.
-    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
-        self.value_at(ctx.time()).map(BoundaryData::Value).map(Some)
+    /// Those of [`apply`](Self::apply), naming the point instead of the node.
+    fn data(&self, x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        let t = ctx.time();
+        let place = || {
+            format!(
+                "Dirichlet condition on {}, point {x:?}, t = {t}",
+                self.region
+            )
+        };
+        self.value_at(x, t, place)
+            .map(BoundaryData::Value)
+            .map(Some)
     }
 
     /// The nodes of its region, set by [`apply`](Self::apply)
@@ -201,8 +279,10 @@ impl BoundaryCondition for Dirichlet {
 mod tests {
     use super::*;
     use crate::boundary::site::OnMesh;
+    use crate::boundary::Target;
+    use crate::expression::ExpressionError;
     use crate::mesh::structured::UniformGrid1D;
-    use crate::mesh::{FaceSide, NodeCloud};
+    use crate::mesh::{FaceSide, NodeCloud, NodeCoordinates, UnstructuredMesh2D};
     use nalgebra::DVector;
 
     const LOWER: BoundaryRegion = BoundaryRegion::Face {
@@ -316,6 +396,74 @@ mod tests {
             assert!(message.contains("Face"), "{what}: {message}");
             assert_eq!(state, ramp(5), "{what}: state modified");
             assert!(bc.data(&[0.0], &at(2.0)).is_err(), "{what}: data accepted");
+        }
+    }
+
+    // ── Expressions ───────────────────────────────────────────────────────────
+
+    /// A unit square of two triangles, all its sides in one region.
+    fn square() -> Arc<UnstructuredMesh2D> {
+        let nodes = NodeCoordinates::new([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        Arc::new(UnstructuredMesh2D::new(nodes, vec![[0, 1, 2], [0, 2, 3]]).unwrap())
+    }
+    const SIDES: BoundaryRegion = BoundaryRegion::Group(0);
+
+    #[test]
+    fn an_expression_gives_each_node_what_data_gives_at_its_position() {
+        let mesh = square();
+        let g = |x: &[f64], t: f64| (0.3 * x[0] + t).sin() * (x[1] - 2.0 * x[0]);
+        let (x, y) = (Expression::Coord(0), Expression::Coord(1));
+        let expression = (0.3 * x.clone() + Expression::Time).sin() * (y - 2.0 * x);
+        let bc = Dirichlet::from_expression(SIDES, expression);
+        let mut state = DVector::zeros(4);
+        bc.apply_on(&mut state, &at(0.7), &mesh).unwrap();
+        for (i, value) in state.iter().enumerate() {
+            let x = mesh.coordinates(i);
+            assert_eq!(value.to_bits(), g(x, 0.7).to_bits(), "node {i}");
+            let data = bc.data(x, &at(0.7)).unwrap();
+            assert_eq!(data, Some(BoundaryData::Value(*value)), "node {i}");
+        }
+    }
+
+    #[test]
+    fn an_expression_without_a_value_leaves_the_state_as_is() {
+        // Defined on the first two nodes of the region, not on the third.
+        let y = Expression::Coord(1);
+        let bc = Dirichlet::from_expression(SIDES, (0.5 - y).sqrt());
+        let mut state = ramp(4);
+        let result = bc.apply_on(&mut state, &at(2.0), &square());
+        let Err(OxiflowError::Expression {
+            place: Some(place),
+            error: ExpressionError::Undefined { operation, .. },
+        }) = result
+        else {
+            panic!("expected an undefined operation, got {result:?}");
+        };
+        assert_eq!(operation, "square root");
+        assert_eq!(
+            place,
+            "Dirichlet condition on group_0, node 2 at [1.0, 1.0], t = 2"
+        );
+        assert_eq!(state, ramp(4));
+    }
+
+    #[test]
+    fn a_coordinate_the_mesh_does_not_have_is_refused_through_a_target_too() {
+        let bc = Dirichlet::from_expression(LOWER, Expression::Coord(1));
+        assert!(bc.check_on(square().as_ref()).is_ok());
+        let line = grid();
+        for result in [
+            bc.check_on(line.as_ref()),
+            bc.targeting(Target::components([0]))
+                .check_on(line.as_ref()),
+        ] {
+            let Err(OxiflowError::InvalidDomain(message)) = result else {
+                panic!("expected InvalidDomain, got {result:?}");
+            };
+            assert_eq!(
+                message,
+                "Dirichlet condition on x_min: the expression reads coordinate 1 in dimension 1"
+            );
         }
     }
 

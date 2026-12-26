@@ -19,7 +19,10 @@
 /// let inverse = 1.0 / Expression::Time;
 /// assert!(matches!(
 ///     inverse.evaluate(&[], 0.0),
-///     Err(OxiflowError::Expression(ExpressionError::Undefined { operation: "division", .. }))
+///     Err(OxiflowError::Expression {
+///         error: ExpressionError::Undefined { operation: "division", .. },
+///         ..
+///     })
 /// ));
 /// ```
 #[non_exhaustive]
