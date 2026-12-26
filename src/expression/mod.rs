@@ -35,8 +35,18 @@
 //!
 //! ## Cost
 //!
-//! The tree is walked at every evaluation, which costs several times the
-//! equivalent closure. The `expression_evaluation` benchmark compares them:
+//! The tree is walked at every evaluation. Each term and each operation adds
+//! about 2.3 ns to the time of the equivalent closure, so the ratio depends on
+//! the function: it is highest when the arithmetic itself costs least.
+//! Measured on one point, on an Intel Core i5-1335U:
+//!
+//! | Function | Terms and operations | Closure | Expression | Ratio |
+//! |---|---|---|---|---|
+//! | 1 + 0.5·x | 5 | 1.6 ns | 13.2 ns | 8 |
+//! | 4·x·(1 − x) | 7 | 1.3 ns | 16.7 ns | 13 |
+//! | 2·exp(−((x − 0.5)/0.1)²) | 10 | 5.1 ns | 28.9 ns | 6 |
+//!
+//! The benchmark gives these times on another machine:
 //! `cargo bench --bench oxiflow_parallel -- expression_evaluation`.
 
 mod error;
