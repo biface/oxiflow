@@ -44,7 +44,6 @@
 
 use std::error::Error;
 
-use nalgebra::DMatrix;
 use oxiflow::mesh::{Discretization, Mesh};
 
 #[path = "../rsc/models/lahar_flux.rs"]
@@ -59,10 +58,10 @@ mod lahar_source;
 mod svg_animation;
 
 use lahar_outfall::{
-    channel_grid, channel_id, field, initial_states, lake_grid, lake_id, physics, run,
+    channel_grid, channel_id, initial_states, lake_grid, lake_id, layer, primitives, run,
     CHANNEL_LENGTH, LAKE_DEPTH, LAKE_LENGTH, REFERENCE_RUN,
 };
-use lahar_physics::{COL_B, COL_M, COL_P, COL_S};
+use lahar_physics::Layer;
 use svg_animation::{animated_curve, begin, end, ticks, time_bar, Panel, CURVE};
 
 const DX: f64 = REFERENCE_RUN.dx;
@@ -91,15 +90,14 @@ fn lake_nodes(n: usize) -> impl Iterator<Item = usize> {
 
 /// Depth `h` and bed `b` of the nodes `nodes` of one domain state.
 fn depth_and_bed(
-    state: &DMatrix<f64>,
+    state: &Layer<'_>,
     nodes: impl Iterator<Item = usize>,
 ) -> Result<(Vec<f64>, Vec<f64>), Box<dyn Error>> {
     let (mut h, mut b) = (Vec::new(), Vec::new());
     for i in nodes {
-        let (depth, _, _) =
-            physics().primitives(state[(i, COL_M)], state[(i, COL_P)], state[(i, COL_S)])?;
+        let (depth, _, _) = primitives(state, i)?;
         h.push(depth);
-        b.push(state[(i, COL_B)]);
+        b.push(state.b[i]);
     }
     Ok((h, b))
 }
@@ -121,9 +119,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut channel_depths = Vec::new();
     let mut lake_surfaces = Vec::new();
     for state in &result.states {
-        let (h, _) = depth_and_bed(field(state, &channel_id())?, channel_nodes(n_channel))?;
+        let (h, _) = depth_and_bed(&layer(state, &channel_id())?, channel_nodes(n_channel))?;
         channel_depths.push(h);
-        let (h, b) = depth_and_bed(field(state, &lake_id())?, lake_nodes(n_lake))?;
+        let (h, b) = depth_and_bed(&layer(state, &lake_id())?, lake_nodes(n_lake))?;
         lake_surfaces.push(
             h.iter()
                 .zip(&b)

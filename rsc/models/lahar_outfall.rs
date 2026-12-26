@@ -27,26 +27,25 @@ use std::sync::Arc;
 
 #[cfg(feature = "parallel")]
 use super::lahar_flux::default_flux_parallel_threshold;
-use super::lahar_flux::{EdgeTreatment, Edges, ShallowLayerFlux, ShallowLayerFluxWithEdges};
+use super::lahar_flux::ShallowLayerFlux;
 use super::lahar_physics::{
-    ErosionDepositionParams, FrictionParams, LaharPhysics, SourceInjection, COL_B, COL_M, COL_P,
-    COL_S, H_MIN,
+    fields, layer_state, quantity, ErosionDepositionParams, FrictionParams, LaharPhysics, Layer,
+    SourceInjection, BED, H_MIN, MASS, MOMENTUM, SOLIDS, TRANSPORTED,
 };
 #[cfg(feature = "parallel")]
 use super::lahar_source::default_source_parallel_threshold;
 use super::lahar_source::LaharSource;
-use nalgebra::DMatrix;
 use oxiflow::{
+    boundary::{BoundaryCondition, Neumann, Robin, Target},
     context::{
         calculators::{FDGradientCalculator, FDScheme},
         error::OxiflowError,
-        quantity::PhysicalQuantity,
         state::MultiDomainState,
         value::ContextValue,
         variable::ContextVariable,
     },
     coupling::{CouplingContext, CouplingOperator, Interface},
-    mesh::{Discretization, Mesh, UniformGrid1D},
+    mesh::{BoundaryRegion, Discretization, Mesh, UniformGrid1D},
     model::{CompositeModel, DiscretizedModel, PrescribedInitialState, RequiresContext},
     operators::limiters::Limiter,
     solver::{
@@ -91,11 +90,6 @@ pub(crate) fn deposit_density() -> f64 {
     RHO_F * (1.0 - DEPOSIT_PACKING) + RHO_S * DEPOSIT_PACKING
 }
 
-/// The quantity both domains carry.
-fn layer() -> PhysicalQuantity {
-    PhysicalQuantity::custom("shallow_layer")
-}
-
 pub(crate) fn channel_id() -> DomainId {
     DomainId::new("channel")
 }
@@ -134,15 +128,17 @@ pub(crate) fn lake_grid(dx: f64) -> Result<UniformGrid1D, OxiflowError> {
 }
 
 /// Initial states: a dry channel on its slope, a lake at rest.
-pub(crate) fn initial_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowError> {
+pub(crate) fn initial_states(dx: f64) -> Result<(ContextValue, ContextValue), OxiflowError> {
     let channel = channel_grid(dx)?;
     let tan = CHANNEL_SLOPE_DEG.to_radians().tan();
-    let mut dry = DMatrix::zeros(channel.n_dof(), 4);
-    for i in 0..channel.n_dof() {
-        dry[(i, COL_B)] = (CHANNEL_LENGTH - channel.coordinates(i)[0]) * tan;
-    }
-    let mut lake = DMatrix::zeros(nodes(LAKE_LENGTH, dx), 4);
-    lake.column_mut(COL_M).fill(RHO_F * LAKE_DEPTH);
+    let n = channel.n_dof();
+    let bed = (0..n)
+        .map(|i| (CHANNEL_LENGTH - channel.coordinates(i)[0]) * tan)
+        .collect();
+    let dry = layer_state([vec![0.0; n], vec![0.0; n], vec![0.0; n], bed]);
+    let n = nodes(LAKE_LENGTH, dx);
+    let water = vec![RHO_F * LAKE_DEPTH; n];
+    let lake = layer_state([water, vec![0.0; n], vec![0.0; n], vec![0.0; n]]);
     Ok((dry, lake))
 }
 
@@ -153,8 +149,7 @@ pub(crate) fn initial_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), Ox
 fn layer_model(
     grid: &UniformGrid1D,
     injection: SourceInjection,
-    initial: DMatrix<f64>,
-    edges: Edges,
+    initial: ContextValue,
     name: &str,
     #[cfg(feature = "parallel")] internal_threshold: Option<usize>,
 ) -> Result<PrescribedInitialState, OxiflowError> {
@@ -185,26 +180,61 @@ fn layer_model(
         #[cfg(feature = "parallel")]
         internal_threshold.unwrap_or_else(default_source_parallel_threshold),
     );
-    let flux = ShallowLayerFluxWithEdges {
-        flux: ShallowLayerFlux {
-            physics: physics(),
-            limiter: Limiter::MinMod,
-            #[cfg(feature = "parallel")]
-            parallel_threshold: internal_threshold.unwrap_or_else(default_flux_parallel_threshold),
-        },
-        edges,
+    let flux = ShallowLayerFlux {
+        physics: physics(),
+        limiter: Limiter::MinMod,
+        #[cfg(feature = "parallel")]
+        parallel_threshold: internal_threshold.unwrap_or_else(default_flux_parallel_threshold),
     };
     let flux_grid = Arc::new(UniformGrid1D::new(
         grid.n_dof(),
         grid.coordinates(0)[0],
         grid.coordinates(grid.n_dof() - 1)[0],
     )?);
-    let discretized = DiscretizedModel::new(Arc::new(flux), flux_grid, name);
+    let discretized = DiscretizedModel::new(Arc::new(flux), flux_grid, name).with_fields(fields());
     let model = CompositeModel::new(vec![Box::new(source), Box::new(discretized)], name)?;
-    Ok(PrescribedInitialState::new(
-        Box::new(model),
-        ContextValue::VectorField(initial),
-    ))
+    Ok(PrescribedInitialState::new(Box::new(model), initial))
+}
+
+/// A wall on `region`: nothing crosses it, neither mass nor solids, and the
+/// momentum is zero there.
+///
+/// The momentum takes a [`Robin`] condition without its gradient term,
+/// `1 p + 0 dp/dn = 0`, which says p = 0 on the wall. The reason is where the
+/// wall is. A node of this scheme is the centre of a cell, and the wall is on
+/// the outer face of the end cell, half a spacing beyond the node. From the
+/// condition, the flux takes -p in the ghost cell: the mean of -p and p is
+/// zero on the face. With the mass and the solids of the cell (`Neumann`,
+/// zero), the ghost cell is the mirror image of the end cell. The end node
+/// stays an unknown: the water of its cell can move.
+///
+/// A [`Dirichlet`](oxiflow::boundary::Dirichlet) states the same value, but
+/// holds the node: the wall would be on the node, and the first cell at rest.
+/// Measured on the run of `examples/lahar_lake_wave.rs`:
+///
+/// - the mass and the solids are still conserved, to rounding, since the flux
+///   of both through the wall is zero either way;
+/// - at the inlet of the lake, where the coupling brings momentum into the
+///   first cell, the condition erases it at the next step. The front at
+///   t = 600 s is one spacing behind: 5.3 m for dx = 5 m, 2.7 m for 2.5 m,
+///   1.3 m for 1.25 m;
+/// - at the other two walls, the effect is in the last digit the example
+///   prints, or below.
+///
+/// A Robin condition without its gradient term is a value in disguise. It is
+/// used here as the only condition of the crate that states a value without
+/// holding a node. Reasons to choose again: a condition of the crate that
+/// states a value on the face, or a wall under its own name; walls in 2D,
+/// where only the normal component is zero; a scheme whose nodes are on the
+/// boundary, for which `Dirichlet` is right. Only this function would change.
+fn wall(region: BoundaryRegion) -> Vec<Box<dyn BoundaryCondition>> {
+    let closed = |name| Neumann::constant(region, 0.0).targeting(Target::field(name));
+    let at_rest = Robin::constant(region, 1.0, 0.0, 0.0).targeting(Target::field(MOMENTUM));
+    vec![
+        Box::new(closed(MASS)),
+        Box::new(at_rest),
+        Box::new(closed(SOLIDS)),
+    ]
 }
 
 // ── Coupling ──────────────────────────────────────────────────────────────
@@ -235,29 +265,31 @@ impl RequiresContext for OutfallExchange {
     }
 }
 
-/// The shallow-layer state of `domain`.
-pub(crate) fn field<'a>(
+/// The layer of `domain`.
+pub(crate) fn layer<'a>(
     states: &'a MultiDomainState,
     domain: &DomainId,
-) -> Result<&'a DMatrix<f64>, OxiflowError> {
-    states
-        .get(domain, &layer())
-        .ok_or_else(|| OxiflowError::PreconditionFailed {
-            context: "lahar_lake_wave",
-            message: format!("domain '{domain}' has no shallow-layer state"),
-        })?
-        .as_vector_field()
+) -> Result<Layer<'a>, OxiflowError> {
+    let field = |name| {
+        states
+            .get(domain, &quantity(name))
+            .ok_or_else(|| missing(domain, name))
+    };
+    Layer::from_fields([field(MASS)?, field(MOMENTUM)?, field(SOLIDS)?, field(BED)?])
+}
+
+fn missing(domain: &DomainId, field: &str) -> OxiflowError {
+    OxiflowError::PreconditionFailed {
+        context: "lahar_lake_wave",
+        message: format!("domain '{domain}' has no field '{field}'"),
+    }
 }
 
 /// Physical flux of the last channel cell, zero while it is dry.
 fn outfall_flux(states: &MultiDomainState) -> Result<[f64; 3], OxiflowError> {
-    let channel = field(states, &channel_id())?;
-    let last = channel.nrows() - 1;
-    let (m, p, s) = (
-        channel[(last, COL_M)],
-        channel[(last, COL_P)],
-        channel[(last, COL_S)],
-    );
+    let channel = layer(states, &channel_id())?;
+    let last = channel.len() - 1;
+    let (m, p, s) = (channel.m[last], channel.p[last], channel.s[last]);
     let (h, u, psi) = physics().primitives(m, p, s)?;
     if h <= H_MIN {
         return Ok([0.0; 3]);
@@ -274,17 +306,21 @@ impl CouplingOperator for OutfallExchange {
     ) -> Result<MultiDomainState, OxiflowError> {
         let flux = outfall_flux(states)?;
         let target = interface.target();
-        let mut updated = field(states, target)?.clone();
-        let (row, sign) = match self.side {
+        let (node, sign) = match self.side {
             LipSide::LakeInlet => (0, 1.0),
-            LipSide::ChannelOutlet => (updated.nrows() - 1, -1.0),
+            LipSide::ChannelOutlet => (layer(states, target)?.len() - 1, -1.0),
         };
         let scale = ctx.time_step() / self.dx;
-        for (k, col) in [COL_M, COL_P, COL_S].into_iter().enumerate() {
-            updated[(row, col)] += sign * (scale * flux[k]);
-        }
         let mut result = states.clone();
-        result.set(target.clone(), layer(), ContextValue::VectorField(updated));
+        for (name, flux) in TRANSPORTED.into_iter().zip(flux) {
+            let gain = sign * (scale * flux);
+            match result.get_mut(target, &quantity(name)) {
+                // The momentum, one component in 1D.
+                Some(ContextValue::VectorField(field)) => field[(node, 0)] += gain,
+                Some(field) => field.as_scalar_field_mut()?[node] += gain,
+                None => return Err(missing(target, name)),
+            }
+        }
         Ok(result)
     }
 
@@ -299,18 +335,16 @@ impl CouplingOperator for OutfallExchange {
 /// and the two halves of the outfall coupling, gain first.
 pub(crate) fn scenario(
     dx: f64,
-    channel0: &DMatrix<f64>,
-    lake0: &DMatrix<f64>,
+    channel0: &ContextValue,
+    lake0: &ContextValue,
     #[cfg(feature = "parallel")] internal_threshold: Option<usize>,
 ) -> Result<Scenario, OxiflowError> {
+    let (channel_grid, lake_grid) = (channel_grid(dx)?, lake_grid(dx)?);
+    let (lip, inlet) = (channel_grid.region("x_max")?, lake_grid.region("x_min")?);
     let channel_model = layer_model(
-        &channel_grid(dx)?,
+        &channel_grid,
         injection(),
         channel0.clone(),
-        Edges {
-            left: EdgeTreatment::Wall,
-            right: EdgeTreatment::Exchanged,
-        },
         "channel",
         #[cfg(feature = "parallel")]
         internal_threshold,
@@ -320,33 +354,39 @@ pub(crate) fn scenario(
         ..injection()
     };
     let lake_model = layer_model(
-        &lake_grid(dx)?,
+        &lake_grid,
         still_water,
         lake0.clone(),
-        Edges {
-            left: EdgeTreatment::Wall,
-            right: EdgeTreatment::Wall,
-        },
         "lake",
         #[cfg(feature = "parallel")]
         internal_threshold,
     )?;
 
+    // The lip carries no condition of the channel: the interface covers it.
+    // The inlet of the lake is on the interface too, and keeps its wall.
+    let channel_walls = wall(channel_grid.region("x_min")?);
+    let lake_walls = [wall(inlet), wall(lake_grid.region("x_max")?)];
     Ok(Scenario::multi(vec![
         Domain::new(
             channel_id(),
             Box::new(channel_model),
-            Box::new(channel_grid(dx)?),
-        ),
-        Domain::new(lake_id(), Box::new(lake_model), Box::new(lake_grid(dx)?)),
+            Box::new(channel_grid),
+        )
+        .with_boundary_conditions(channel_walls),
+        Domain::new(lake_id(), Box::new(lake_model), Box::new(lake_grid))
+            .with_boundary_conditions(lake_walls.into_iter().flatten().collect()),
     ])?
     .with_coupling(Box::new(OutfallExchange {
-        interface: Interface::new(channel_id(), lake_id()).with_label("outfall, lake gain"),
+        interface: Interface::new(channel_id(), lake_id())
+            .with_regions(lip, inlet)
+            .with_label("outfall, lake gain"),
         side: LipSide::LakeInlet,
         dx,
     }))
     .with_coupling(Box::new(OutfallExchange {
-        interface: Interface::new(lake_id(), channel_id()).with_label("outfall, channel loss"),
+        interface: Interface::new(lake_id(), channel_id())
+            .with_regions(inlet, lip)
+            .with_label("outfall, channel loss"),
         side: LipSide::ChannelOutlet,
         dx,
     })))
@@ -355,8 +395,8 @@ pub(crate) fn scenario(
 /// Explicit Euler on both domains.
 pub(crate) fn orchestrator() -> MultiDomainOrchestrator {
     MultiDomainOrchestrator::new()
-        .with_domain(channel_id(), Box::new(ForwardEulerSolver), layer())
-        .with_domain(lake_id(), Box::new(ForwardEulerSolver), layer())
+        .with_solver(channel_id(), Box::new(ForwardEulerSolver))
+        .with_solver(lake_id(), Box::new(ForwardEulerSolver))
 }
 
 /// `config` with the gradient of the bed for each domain, on its own grid.
@@ -367,7 +407,7 @@ pub(crate) fn with_bed_gradients(
 ) -> Result<OrchestratorConfig, OxiflowError> {
     let gradient = |grid: UniformGrid1D| {
         let calculator =
-            FDGradientCalculator::new(Arc::new(grid), 0, Some(COL_B), FDScheme::Central);
+            FDGradientCalculator::new(Arc::new(grid), 0, None, FDScheme::Central).with_field(BED);
         #[cfg(feature = "parallel")]
         let calculator = match internal_threshold {
             Some(threshold) => calculator.with_parallel_threshold(threshold),
@@ -410,8 +450,8 @@ pub(crate) const REFERENCE_RUN: RunSettings = RunSettings {
 #[allow(dead_code)]
 pub(crate) fn run(
     settings: &RunSettings,
-    channel0: &DMatrix<f64>,
-    lake0: &DMatrix<f64>,
+    channel0: &ContextValue,
+    lake0: &ContextValue,
 ) -> Result<MultiDomainSimulationResult, OxiflowError> {
     let scenario = scenario(
         settings.dx,
@@ -447,8 +487,8 @@ pub(crate) const PLATEAU_WINDOW: (f64, f64) = (100.0, 40.0);
 
 /// Depth, velocity and solids fraction of node `i` of a domain state.
 #[allow(dead_code)]
-pub(crate) fn primitives(state: &DMatrix<f64>, i: usize) -> Result<(f64, f64, f64), OxiflowError> {
-    physics().primitives(state[(i, COL_M)], state[(i, COL_P)], state[(i, COL_S)])
+pub(crate) fn primitives(layer: &Layer<'_>, i: usize) -> Result<(f64, f64, f64), OxiflowError> {
+    physics().primitives(layer.m[i], layer.p[i], layer.s[i])
 }
 
 /// Bore in one lake state, at node positions `xs`: its position x_f, where
@@ -458,7 +498,7 @@ pub(crate) fn primitives(state: &DMatrix<f64>, i: usize) -> Result<(f64, f64, f6
 /// Fails when the lake holds no bore yet: no node above the toe threshold,
 /// or a toe too close to the inlet for the window to hold a node.
 #[allow(dead_code)]
-pub(crate) fn bore(lake: &DMatrix<f64>, xs: &[f64]) -> Result<(f64, f64, f64), OxiflowError> {
+pub(crate) fn bore(lake: &Layer<'_>, xs: &[f64]) -> Result<(f64, f64, f64), OxiflowError> {
     let no_bore = |message: &str| OxiflowError::PreconditionFailed {
         context: "lahar_lake_wave",
         message: message.to_string(),

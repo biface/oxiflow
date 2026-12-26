@@ -2,10 +2,8 @@
 //! `FluxDivergenceOperator` of the `(m, p, s)` system (Rusanov flux,
 //! MinMod-limited MUSCL reconstruction).
 //!
-//! `ShallowLayerFlux::divergence` takes one treatment per domain edge
-//! (`EdgeTreatment`): the truncation posture of `apply`, a reflective wall,
-//! or a face left to a coupling operator. `ShallowLayerFluxWithEdges` wraps
-//! the operator with chosen treatments, for the coupled-grid example.
+//! The operator closes its two ends with the boundary conditions of the
+//! domain, which it reads in the context: see `ShallowLayerFlux::outer_face`.
 //!
 //! Single definition shared by `examples/lahar_multifield.rs`,
 //! `examples/lahar_multifield_plot.rs`, `examples/lahar_lake_wave.rs`,
@@ -17,14 +15,14 @@
 //! Requires `rsc/models/lahar_physics.rs` as a sibling module named
 //! `lahar_physics`.
 
-use super::lahar_physics::{LaharPhysics, COL_M, COL_P, COL_S};
-use nalgebra::DMatrix;
+use super::lahar_physics::{layer_state, LaharPhysics, Layer, TRANSPORTED};
 use oxiflow::{
+    boundary::BoundaryData,
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
         variable::ContextVariable,
     },
-    mesh::{Mesh, UniformGrid1D},
+    mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D},
     model::RequiresContext,
     operators::{limiters::Limiter, FluxDivergenceOperator},
 };
@@ -125,12 +123,12 @@ impl ShallowLayerFlux {
     /// eigenvalues, on the raw, unreconstructed cell values, a cheap upper
     /// bound. A NaN speed is kept, so that a non-finite state is not hidden
     /// behind a finite neighbour: the explicit integrators refuse it.
-    fn max_cell_wave_speed(&self, state: &DMatrix<f64>) -> Result<f64, OxiflowError> {
+    fn max_cell_wave_speed(&self, layer: &Layer<'_>) -> Result<f64, OxiflowError> {
         let mut max_speed = 0.0_f64;
-        for i in 0..state.nrows() {
-            let (h, u, _) =
-                self.physics
-                    .primitives(state[(i, COL_M)], state[(i, COL_P)], state[(i, COL_S)])?;
+        for i in 0..layer.len() {
+            let (h, u, _) = self
+                .physics
+                .primitives(layer.m[i], layer.p[i], layer.s[i])?;
             let speed = self.physics.wave_speed(h, u);
             if speed.is_nan() || speed > max_speed {
                 max_speed = speed;
@@ -139,18 +137,84 @@ impl ShallowLayerFlux {
         Ok(max_speed)
     }
 
-    /// Flux divergence of the `(m, p, s)` system, with one treatment per
-    /// domain edge (see [`EdgeTreatment`]). [`FluxDivergenceOperator::apply`]
-    /// is this method with [`EdgeTreatment::NeighbourDivergence`] on both
-    /// edges; [`ShallowLayerFluxWithEdges`] selects the treatments.
-    pub(crate) fn divergence(
+    /// Flux through the outer face of the end cell on `side`, whose values
+    /// are `cell`, from what the domain declares there:
+    ///
+    /// - conditions that state data on `m`, `p` and `s`: the Rusanov flux
+    ///   between the cell and a ghost cell, whose values are the mirror of
+    ///   those of the cell through the condition of each field;
+    /// - `Outflow` on the three fields: `None`, the end cell takes the
+    ///   divergence of its neighbour, rather than an invented exterior value;
+    /// - no condition, where an interface covers the end: zero, a coupling
+    ///   operator supplies the whole exchange. The solver refuses an end with
+    ///   neither.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` without the conditions of a domain
+    /// in `ctx`, if only some of the fields have a condition or an outflow
+    /// there, or if a condition gives no ghost value.
+    fn outer_face(
+        &self,
+        cell: [f64; 3],
+        side: FaceSide,
+        dx: f64,
+        ctx: &ComputeContext,
+    ) -> Result<Option<[f64; 3]>, OxiflowError> {
+        let region = BoundaryRegion::Face { axis: 0, side };
+        let refuse = |message: &str| {
+            Err(OxiflowError::PreconditionFailed {
+                context: "ShallowLayerFlux",
+                message: format!("on {region}, {message}"),
+            })
+        };
+        let conditions = ctx.boundary_conditions()?;
+        let mut stated = Vec::with_capacity(3);
+        for name in TRANSPORTED {
+            if let Some(sited) = conditions.on_component(&region, Some(name), 0) {
+                stated.push(sited.data(ctx)?);
+            }
+        }
+        if stated.is_empty() {
+            return Ok(Some([0.0; 3]));
+        }
+        if stated.len() < 3 {
+            return refuse("some of the transported fields have no condition");
+        }
+        if stated
+            .iter()
+            .all(|data| *data == Some(BoundaryData::Outflow))
+        {
+            return Ok(None);
+        }
+        let mut ghost = [0.0; 3];
+        for ((ghost, inner), data) in ghost.iter_mut().zip(cell).zip(stated) {
+            // The ghost cell is one spacing away, the face halfway.
+            let Some(value) = data.and_then(|data| data.mirror(inner, dx)) else {
+                return refuse("a condition gives no value outside the domain");
+            };
+            *ghost = value;
+        }
+        let (left, right) = if side == FaceSide::Lower {
+            (ghost, cell)
+        } else {
+            (cell, ghost)
+        };
+        self.rusanov_face(left, right).map(Some)
+    }
+}
+
+impl FluxDivergenceOperator for ShallowLayerFlux {
+    type MeshType = UniformGrid1D;
+
+    fn apply(
         &self,
         field: &ContextValue,
-        mesh: &UniformGrid1D,
-        edges: Edges,
+        mesh: &Self::MeshType,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
-        let state = field.as_vector_field()?;
-        let n = state.nrows();
+        let layer = Layer::of(field)?;
+        let n = layer.len();
         if n < 3 {
             return Err(OxiflowError::InvalidDomain(format!(
                 "ShallowLayerFlux requires at least 3 nodes, got {n}"
@@ -163,10 +227,9 @@ impl ShallowLayerFlux {
         // Reconstructed left/right edge value per cell, per component.
         let mut left_edge = vec![[0.0_f64; 3]; n];
         let mut right_edge = vec![[0.0_f64; 3]; n];
-        for (k, col_idx) in [COL_M, COL_P, COL_S].into_iter().enumerate() {
-            let col: Vec<f64> = (0..n).map(|i| state[(i, col_idx)]).collect();
+        for (k, col) in [layer.m, layer.p, layer.s].into_iter().enumerate() {
             for i in 0..n {
-                let (l, r) = self.reconstruct(&col, i, n);
+                let (l, r) = self.reconstruct(col, i, n);
                 left_edge[i][k] = l;
                 right_edge[i][k] = r;
             }
@@ -176,9 +239,8 @@ impl ShallowLayerFlux {
         // `primitives` solve + `physical_flux` evaluation per side) --
         // independent across `i`, reading only the already-computed
         // `left_edge`/`right_edge` immutably. Parallel results collected
-        // into a `Vec` first, then copied sequentially into `div` --
-        // the same DMatrix column-major consequence `langmuir_multi`
-        // (#138) documents for its own row-parallel assembly.
+        // into a `Vec` first, then copied sequentially into the fields,
+        // each stored on its own.
         let compute_divergence = |i: usize| -> Result<[f64; 3], OxiflowError> {
             let right_face = self.rusanov_face(right_edge[i], left_edge[i + 1])?;
             let left_face = self.rusanov_face(right_edge[i - 1], left_edge[i])?;
@@ -206,78 +268,32 @@ impl ShallowLayerFlux {
             .map(compute_divergence)
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut div = DMatrix::zeros(n, 4); // column COL_B stays 0.
-        for (offset, d) in interior.into_iter().enumerate() {
-            let i = offset + 1;
-            for (k, val) in d.into_iter().enumerate() {
-                div[(i, k)] = val;
-            }
-        }
-        // Edge cells, one treatment per side. `None`: truncation posture
-        // (operators::fv/limiters' own documented choice, reproduced
-        // here), the edge cell reuses the nearest interior cell's
-        // divergence rather than inventing an exterior value. `Some`: the
-        // edge cell is updated by its inner face and the given outer face.
-        // Edge cells are reconstructed at first order, so their edge
-        // values are the cell values.
-        let mirror = |u: [f64; 3]| [u[0], -u[1], u[2]];
-        let left_outer = match edges.left {
-            EdgeTreatment::NeighbourDivergence => None,
-            EdgeTreatment::Wall => Some(self.rusanov_face(mirror(left_edge[0]), left_edge[0])?),
-            EdgeTreatment::Exchanged => Some([0.0; 3]),
+        // The end cells, updated by their inner face and by their outer one,
+        // see `outer_face`. They are reconstructed at first order, so their
+        // edge values are the cell values.
+        let from_faces = |left: [f64; 3], right: [f64; 3]| -> [f64; 3] {
+            std::array::from_fn(|k| (right[k] - left[k]) / dx)
         };
-        match left_outer {
-            None => {
-                for k in 0..3 {
-                    div[(0, k)] = div[(1, k)];
-                }
-            }
-            Some(outer) => {
-                let inner = self.rusanov_face(right_edge[0], left_edge[1])?;
-                for k in 0..3 {
-                    div[(0, k)] = (inner[k] - outer[k]) / dx;
-                }
-            }
-        }
-        let right_outer = match edges.right {
-            EdgeTreatment::NeighbourDivergence => None,
-            EdgeTreatment::Wall => {
-                Some(self.rusanov_face(right_edge[n - 1], mirror(right_edge[n - 1]))?)
-            }
-            EdgeTreatment::Exchanged => Some([0.0; 3]),
+        let first = match self.outer_face(left_edge[0], FaceSide::Lower, dx, ctx)? {
+            Some(outer) => from_faces(outer, self.rusanov_face(right_edge[0], left_edge[1])?),
+            None => interior[0],
         };
-        match right_outer {
-            None => {
-                for k in 0..3 {
-                    div[(n - 1, k)] = div[(n - 2, k)];
-                }
-            }
-            Some(outer) => {
-                let inner = self.rusanov_face(right_edge[n - 2], left_edge[n - 1])?;
-                for k in 0..3 {
-                    div[(n - 1, k)] = (outer[k] - inner[k]) / dx;
-                }
-            }
-        }
-
-        Ok(ContextValue::VectorField(div))
-    }
-}
-
-impl FluxDivergenceOperator for ShallowLayerFlux {
-    type MeshType = UniformGrid1D;
-
-    fn apply(
-        &self,
-        field: &ContextValue,
-        mesh: &Self::MeshType,
-        _ctx: &ComputeContext,
-    ) -> Result<ContextValue, OxiflowError> {
-        let edges = Edges {
-            left: EdgeTreatment::NeighbourDivergence,
-            right: EdgeTreatment::NeighbourDivergence,
+        let last = match self.outer_face(right_edge[n - 1], FaceSide::Upper, dx, ctx)? {
+            Some(outer) => from_faces(
+                self.rusanov_face(right_edge[n - 2], left_edge[n - 1])?,
+                outer,
+            ),
+            None => interior[n - 3],
         };
-        self.divergence(field, mesh, edges)
+
+        let [mut m, mut p, mut s] = std::array::from_fn(|_| Vec::with_capacity(n));
+        for [dm, dp, ds] in std::iter::once(first).chain(interior).chain([last]) {
+            m.push(dm);
+            p.push(dp);
+            s.push(ds);
+        }
+        // Nothing transports the bed.
+        Ok(layer_state([m, p, s, vec![0.0; n]]))
     }
 
     fn stencil_radius(&self) -> usize {
@@ -289,73 +305,6 @@ impl FluxDivergenceOperator for ShallowLayerFlux {
         field: &ContextValue,
         _ctx: &ComputeContext,
     ) -> Result<f64, OxiflowError> {
-        self.max_cell_wave_speed(field.as_vector_field()?)
-    }
-}
-
-// ── Edge treatments ───────────────────────────────────────────────────────────
-
-/// How [`ShallowLayerFlux::divergence`] updates a domain-edge cell.
-// Only the coupled-grid example selects treatments other than
-// `NeighbourDivergence`; the other consumers of this file use `apply`.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EdgeTreatment {
-    /// The edge cell reuses its interior neighbour's divergence (truncation
-    /// posture of [`FluxDivergenceOperator::apply`]).
-    NeighbourDivergence,
-    /// Reflective wall: the outer face is the Rusanov flux between the edge
-    /// cell and its mirror image (momentum reversed). No mass or solids
-    /// cross it; a layer at rest stays at rest.
-    Wall,
-    /// The outer face carries no flux of its own: a coupling operator
-    /// supplies the whole exchange across it.
-    Exchanged,
-}
-
-/// One [`EdgeTreatment`] per domain edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Edges {
-    pub(crate) left: EdgeTreatment,
-    pub(crate) right: EdgeTreatment,
-}
-
-/// [`ShallowLayerFlux`] with chosen edge treatments, as a
-/// `FluxDivergenceOperator`.
-// Used by the coupled-grid example only (see `EdgeTreatment`).
-#[allow(dead_code)]
-pub(crate) struct ShallowLayerFluxWithEdges {
-    pub(crate) flux: ShallowLayerFlux,
-    pub(crate) edges: Edges,
-}
-
-impl RequiresContext for ShallowLayerFluxWithEdges {
-    fn required_variables(&self) -> Vec<ContextVariable> {
-        self.flux.required_variables()
-    }
-}
-
-impl FluxDivergenceOperator for ShallowLayerFluxWithEdges {
-    type MeshType = UniformGrid1D;
-
-    fn apply(
-        &self,
-        field: &ContextValue,
-        mesh: &Self::MeshType,
-        _ctx: &ComputeContext,
-    ) -> Result<ContextValue, OxiflowError> {
-        self.flux.divergence(field, mesh, self.edges)
-    }
-
-    fn stencil_radius(&self) -> usize {
-        self.flux.stencil_radius()
-    }
-
-    fn max_wave_speed(
-        &self,
-        field: &ContextValue,
-        ctx: &ComputeContext,
-    ) -> Result<f64, OxiflowError> {
-        self.flux.max_wave_speed(field, ctx)
+        self.max_cell_wave_speed(&Layer::of(field)?)
     }
 }

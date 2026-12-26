@@ -37,7 +37,6 @@
 
 use std::error::Error;
 
-use nalgebra::DMatrix;
 use oxiflow::{mesh::Mesh, solver::orchestrator::MultiDomainSimulationResult};
 use plotters::prelude::*;
 
@@ -51,10 +50,10 @@ mod lahar_physics;
 mod lahar_source;
 
 use lahar_outfall::{
-    bore, channel_grid, channel_id, field, initial_states, lake_grid, lake_id, primitives, run,
+    bore, channel_grid, channel_id, initial_states, lake_grid, lake_id, layer, primitives, run,
     CHANNEL_LENGTH, LAKE_DEPTH, LAKE_LENGTH, REFERENCE_RUN,
 };
-use lahar_physics::{COL_B, G};
+use lahar_physics::{Layer, G};
 
 const DX: f64 = REFERENCE_RUN.dx;
 const END_TIME: f64 = REFERENCE_RUN.end_time;
@@ -105,10 +104,10 @@ fn slope(points: &[(f64, f64)]) -> f64 {
 
 /// Position and value of the nodes `nodes` of one domain state.
 fn sample(
-    state: &DMatrix<f64>,
+    state: &Layer<'_>,
     xs: &[f64],
     nodes: impl Iterator<Item = usize>,
-    value: impl Fn(&DMatrix<f64>, usize) -> Result<f64, Box<dyn Error>>,
+    value: impl Fn(&Layer<'_>, usize) -> Result<f64, Box<dyn Error>>,
 ) -> Result<Vec<(f64, f64)>, Box<dyn Error>> {
     nodes.map(|i| Ok((xs[i], value(state, i)?))).collect()
 }
@@ -128,7 +127,7 @@ fn front_track(
 ) -> Result<Vec<FrontPoint>, Box<dyn Error>> {
     let mut track = Vec::new();
     for (t, state) in result.times.iter().zip(&result.states) {
-        match bore(field(state, &lake_id())?, lake_xs) {
+        match bore(&layer(state, &lake_id())?, lake_xs) {
             Ok((x_f, h1, _)) => track.push(FrontPoint { t: *t, x_f, h1 }),
             // No bore yet, or too close to the inlet to be measured.
             Err(_) if track.is_empty() => {}
@@ -318,19 +317,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     // State at the end of the run, without the two nodes on either side of
     // the lip.
     let last = result.states.last().ok_or("no saved state")?;
-    let channel_state = field(last, &channel_id())?;
-    let lake_state = field(last, &lake_id())?;
+    let channel_state = layer(last, &channel_id())?;
+    let lake_state = layer(last, &lake_id())?;
     let channel = sample(
-        channel_state,
+        &channel_state,
         &channel_xs,
         (0..channel_xs.len() - 1).step_by(CHANNEL_STRIDE),
         |s, i| Ok(primitives(s, i)?.0),
     )?;
     let lake = sample(
-        lake_state,
+        &lake_state,
         &lake_xs,
         (LAKE_STRIDE..lake_xs.len()).step_by(LAKE_STRIDE),
-        |s, i| Ok(s[(i, COL_B)] + primitives(s, i)?.0 - LAKE_DEPTH),
+        |s, i| Ok(s.b[i] + primitives(s, i)?.0 - LAKE_DEPTH),
     )?;
     let x_f = track.last().ok_or("no bore measured")?.x_f;
 

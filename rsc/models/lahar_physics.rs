@@ -1,4 +1,4 @@
-//! Lahar multi-field model, shared part: state layout, density mixing and
+//! Lahar multi-field model, shared part: the four fields, density mixing and
 //! primitive recovery (`LaharPhysics`), grouped parameters, the friction and
 //! erosion/deposition closures, and the flow-front diagnostic.
 //!
@@ -13,19 +13,108 @@
 //! this file through `super::lahar_physics`: a consumer that includes either
 //! of them declares this file as a sibling module named `lahar_physics`.
 
-use nalgebra::DVector;
-use oxiflow::context::error::OxiflowError;
+use nalgebra::{DMatrix, DVector};
+use oxiflow::{
+    context::{error::OxiflowError, quantity::PhysicalQuantity, value::ContextValue},
+    model::{FieldDefinition, FieldRank, Transport},
+};
 
-// ── State layout ─────────────────────────────────────────────────────────────
+// ── Fields ───────────────────────────────────────────────────────────────────
 
-/// Column index of `m = rho_bar*h` in the 4-column `VectorField` state.
-pub(crate) const COL_M: usize = 0;
-/// Column index of `p = rho_bar*h*u_bar`.
-pub(crate) const COL_P: usize = 1;
-/// Column index of `s = h*psi_bar` (solid volume depth).
-pub(crate) const COL_S: usize = 2;
-/// Column index of `b` (bed elevation).
-pub(crate) const COL_B: usize = 3;
+/// Name of `m = rho_bar*h`, the mass per unit area.
+pub(crate) const MASS: &str = "mass";
+/// Name of `p = rho_bar*h*u_bar`, the momentum per unit area.
+pub(crate) const MOMENTUM: &str = "momentum";
+/// Name of `s = h*psi_bar`, the solid volume per unit area.
+pub(crate) const SOLIDS: &str = "solids";
+/// Name of `b`, the bed elevation.
+pub(crate) const BED: &str = "bed";
+
+/// The fields the flux transports, in the order of the state. Each of them
+/// takes boundary conditions.
+pub(crate) const TRANSPORTED: [&str; 3] = [MASS, MOMENTUM, SOLIDS];
+
+/// The physical quantity of the field `name`, its key in a
+/// `MultiDomainState`.
+pub(crate) fn quantity(name: &'static str) -> PhysicalQuantity {
+    PhysicalQuantity::custom(name)
+}
+
+/// The fields of the model, in the order of its state. The bed has no
+/// spatial derivative in its own equation: it takes no boundary condition.
+pub(crate) fn fields() -> Vec<FieldDefinition> {
+    let field = |name, rank| FieldDefinition::new(name, quantity(name), rank);
+    vec![
+        field(MASS, FieldRank::Scalar),
+        field(MOMENTUM, FieldRank::Vector),
+        field(SOLIDS, FieldRank::Scalar),
+        field(BED, FieldRank::Scalar).with_transport(Transport::Local),
+    ]
+}
+
+/// A state, or a derivative, from the values of `m`, `p`, `s` and `b` at
+/// each node.
+pub(crate) fn layer_state([m, p, s, b]: [Vec<f64>; 4]) -> ContextValue {
+    let scalar = |values| ContextValue::ScalarField(DVector::from_vec(values));
+    // One component in 1D.
+    let momentum = DMatrix::from_vec(p.len(), 1, p);
+    ContextValue::Fields(vec![
+        scalar(m),
+        ContextValue::VectorField(momentum),
+        scalar(s),
+        scalar(b),
+    ])
+}
+
+/// The four fields of a state, by node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Layer<'a> {
+    pub(crate) m: &'a [f64],
+    pub(crate) p: &'a [f64],
+    pub(crate) s: &'a [f64],
+    pub(crate) b: &'a [f64],
+}
+
+impl<'a> Layer<'a> {
+    /// The fields of `state`.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::TypeMismatch` or `OxiflowError::PreconditionFailed` if
+    /// `state` is not made of the four [`fields`].
+    pub(crate) fn of(state: &'a ContextValue) -> Result<Self, OxiflowError> {
+        match state.as_fields()? {
+            [m, p, s, b] => Self::from_fields([m, p, s, b]),
+            other => Err(OxiflowError::PreconditionFailed {
+                context: "Layer::of",
+                message: format!("a layer has 4 fields, the state has {}", other.len()),
+            }),
+        }
+    }
+
+    /// The layer whose fields are given one by one, in the order of
+    /// [`fields`].
+    pub(crate) fn from_fields([m, p, s, b]: [&'a ContextValue; 4]) -> Result<Self, OxiflowError> {
+        Ok(Self {
+            m: m.as_scalar_field()?.as_slice(),
+            p: p.as_vector_field()?.as_slice(),
+            s: s.as_scalar_field()?.as_slice(),
+            b: b.as_scalar_field()?.as_slice(),
+        })
+    }
+
+    /// The state of these fields.
+    // Only the benchmark of the orchestrator restarts from a saved state.
+    #[allow(dead_code)]
+    pub(crate) fn to_state(self) -> ContextValue {
+        layer_state([self.m, self.p, self.s, self.b].map(<[f64]>::to_vec))
+    }
+
+    /// Number of nodes.
+    pub(crate) fn len(&self) -> usize {
+        self.m.len()
+    }
+}
 
 pub(crate) const G: f64 = 9.81;
 /// Depth below which a node is treated as dry -- guards the `s/h`,
@@ -252,7 +341,7 @@ pub(crate) fn deposition_rate(psi: f64, psi_star: f64, nu: f64, d: f64, r_star: 
 // ── Flow-front diagnostic ─────────────────────────────────────────────────────
 
 /// Depth threshold used to locate the flow front `x_f(t)` in a diagnostic
-/// `m` array -- consistent with `H_MIN`'s own "dry" definition.
+/// `m` field -- consistent with `H_MIN`'s own "dry" definition.
 // Used by the examples and the test, not by the benchmark, which does
 // not track the front.
 #[allow(dead_code)]
@@ -263,9 +352,8 @@ pub(crate) const FRONT_THRESHOLD: f64 = 1.0e-4;
 /// `LaharPhysics::primitives` solve) exceeds [`FRONT_THRESHOLD`].
 // Unused in the benchmark, see `FRONT_THRESHOLD`.
 #[allow(dead_code)]
-pub(crate) fn front_position(m_column: &DVector<f64>, x_coords: &[f64], rho_f: f64) -> f64 {
-    m_column
-        .iter()
+pub(crate) fn front_position(m: &[f64], x_coords: &[f64], rho_f: f64) -> f64 {
+    m.iter()
         .zip(x_coords)
         .filter(|(&m, _)| m / rho_f > FRONT_THRESHOLD)
         .map(|(_, &x)| x.abs())

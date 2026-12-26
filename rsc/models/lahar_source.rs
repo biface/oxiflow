@@ -16,17 +16,16 @@
 //! `lahar_physics`.
 
 use super::lahar_physics::{
-    basal_traction, deposition_rate, erosion_rate, shields_theta_critical, ErosionDepositionParams,
-    FrictionParams, LaharPhysics, SourceInjection, COL_B, COL_M, COL_P, COL_S, G, H_MIN,
+    basal_traction, deposition_rate, erosion_rate, fields, layer_state, shields_theta_critical,
+    ErosionDepositionParams, FrictionParams, LaharPhysics, Layer, SourceInjection, BED, G, H_MIN,
 };
-use nalgebra::DMatrix;
 use oxiflow::{
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
         variable::ContextVariable, Operand,
     },
     mesh::{Discretization, Mesh, UniformGrid1D},
-    model::{PhysicalModel, RequiresContext},
+    model::{FieldDefinition, PhysicalModel, RequiresContext},
 };
 
 // ── Source term (friction, erosion/deposition, bed evolution, injection) ─────
@@ -122,9 +121,9 @@ impl LaharSource {
     }
 }
 
-/// Bed slope db/dx, a derivative of a column of the state.
-fn bed_slope() -> ContextVariable {
-    ContextVariable::partial_of(Operand::component(COL_B), 0)
+/// Bed slope db/dx, a derivative of a field of the state.
+pub(crate) fn bed_slope() -> ContextVariable {
+    ContextVariable::partial_of(Operand::field(BED), 0)
 }
 
 impl RequiresContext for LaharSource {
@@ -139,22 +138,22 @@ impl PhysicalModel for LaharSource {
         state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
-        let s = state.as_vector_field()?;
-        let n = s.nrows();
+        let layer = Layer::of(state)?;
+        let n = layer.len();
         let dt = ctx.time_step();
 
         let db_dx = ctx.external(bed_slope())?.as_scalar_field()?.clone();
 
         // Diagnostic h/u/psi per node -- h feeds a local dh/dx (Fr~0
         // branch only), computed here since h is derived from (m, s),
-        // not a state column an FDGradientCalculator could target.
+        // not a field an FDGradientCalculator could target.
         let mut h = vec![0.0_f64; n];
         let mut u = vec![0.0_f64; n];
         let mut psi = vec![0.0_f64; n];
         for i in 0..n {
-            let (hi, ui, psii) =
-                self.physics
-                    .primitives(s[(i, COL_M)], s[(i, COL_P)], s[(i, COL_S)])?;
+            let (hi, ui, psii) = self
+                .physics
+                .primitives(layer.m[i], layer.p[i], layer.s[i])?;
             h[i] = hi;
             u[i] = ui;
             psi[i] = psii;
@@ -167,7 +166,6 @@ impl PhysicalModel for LaharSource {
         let g_prime = self.g_prime();
         let psi_star = 0.6; // random-close-packing fraction (paper's own psi*)
 
-        let mut out = DMatrix::zeros(n, 4);
         let compute_node = |i: usize| -> [f64; 4] {
             let dh_dx = if i == 0 || i == n - 1 {
                 0.0 // no interior neighbour on one side; Fr~0 there falls
@@ -207,7 +205,7 @@ impl PhysicalModel for LaharSource {
                     self.erosion.grain_d,
                     r_star,
                 )
-                .min(s[(i, COL_S)].max(0.0) / dt)
+                .min(layer.s[i].max(0.0) / dt)
             } else {
                 0.0
             };
@@ -227,7 +225,7 @@ impl PhysicalModel for LaharSource {
             // contribution accordingly rather than trusting the raw
             // explicit rate. Loses accuracy only in the (rare, already
             // near-stationary) cells where this actually triggers.
-            let p_i = s[(i, COL_P)];
+            let p_i = layer.p[i];
             let raw_friction_dp = -tau_xz;
             let friction_dp =
                 if p_i * raw_friction_dp < 0.0 && (raw_friction_dp * dt).abs() > p_i.abs() {
@@ -251,9 +249,7 @@ impl PhysicalModel for LaharSource {
         // independent across nodes (reads only the already-computed
         // h/u/psi/db_dx arrays and self, all shared immutable). Parallel
         // results collected into a `Vec` first, then copied sequentially
-        // into `out` -- the same DMatrix column-major consequence
-        // `langmuir_multi` (#138) documents for its own row-parallel
-        // assembly.
+        // into the four fields, each stored on its own.
         #[cfg(feature = "parallel")]
         let rows: Vec<[f64; 4]> = if n >= self.parallel_threshold {
             use rayon::prelude::*;
@@ -264,13 +260,13 @@ impl PhysicalModel for LaharSource {
         #[cfg(not(feature = "parallel"))]
         let rows: Vec<[f64; 4]> = (0..n).map(compute_node).collect();
 
-        for (i, row) in rows.into_iter().enumerate() {
-            for (k, val) in row.into_iter().enumerate() {
-                out[(i, k)] = val;
+        let mut rates: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::with_capacity(n));
+        for row in rows {
+            for (field, rate) in rates.iter_mut().zip(row) {
+                field.push(rate);
             }
         }
-
-        Ok(ContextValue::VectorField(out))
+        Ok(layer_state(rates))
     }
 
     fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
@@ -278,11 +274,12 @@ impl PhysicalModel for LaharSource {
         // the source term, matching Sec. 4.1's "release ... at a constant
         // rate onto a flat substrate" (no pre-existing layer).
         let n = mesh.n_dof();
-        let mut state = DMatrix::zeros(n, 4);
-        for i in 0..n {
-            state[(i, COL_B)] = self.initial_b;
-        }
-        ContextValue::VectorField(state)
+        let dry = || vec![0.0; n];
+        layer_state([dry(), dry(), dry(), vec![self.initial_b; n]])
+    }
+
+    fn fields(&self) -> Vec<FieldDefinition> {
+        fields()
     }
 
     fn name(&self) -> &str {

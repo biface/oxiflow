@@ -299,6 +299,11 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `competitive_frontal_analysis`, and `langmuir_multi`, which shares its
     model ([#248](https://github.com/biface/oxiflow/issues/248)): the feed is
     an `InjectionInlet` on the domain, no longer a parameter of the model
+  - `lahar_lake_wave`, and `lahar_multifield`, which shares its model
+    ([#249](https://github.com/biface/oxiflow/issues/249)): the state is four
+    fields, one per quantity, no longer the columns of one `VectorField`; the
+    walls and the open ends are conditions of the domains, and the interface
+    of the coupling covers the lip of the channel
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 

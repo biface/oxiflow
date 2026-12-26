@@ -3,10 +3,10 @@
 //! Implements [DQ-032](https://github.com/biface/oxiflow/issues/85): a physically representative lahar model per
 //! Woodhouse, Hogg & Phillips (LaharFlowPaper.pdf, cited in [DQ-032](https://github.com/biface/oxiflow/issues/85)),
 //! reduced to one spatial dimension. Four coupled conservation quantities,
-//! not three -- see the state layout note below.
+//! not three -- see the governing equations below.
 //!
 //! The model is defined once in `rsc/models/`, in four files included
-//! below as modules of the same names: `lahar_physics.rs` (state layout,
+//! below as modules of the same names: `lahar_physics.rs` (the four fields,
 //! density mixing, closures), `lahar_flux.rs` (`ShallowLayerFlux`),
 //! `lahar_source.rs` (`LaharSource`, the Sec. 4.1 validation configuration
 //! and its analytical laws) and `lahar_validation.rs` (the validation
@@ -72,7 +72,7 @@
 //! to cut one free parameter). `L = 3*d/2` (paper's own choice, not a free
 //! parameter). The `Fr ~ 0` branch needs `dh/dx`, computed locally by
 //! finite difference on the diagnostic `h` array (`h` is derived from the
-//! state, not a state column, so no `FDGradientCalculator` can target it
+//! state, not a field of it, so no `FDGradientCalculator` can target it
 //! directly -- `LaharSource` stores `dx` at construction and does the
 //! difference itself).
 //!
@@ -88,8 +88,7 @@
 //! [`ShallowLayerFlux`] implements [`FluxDivergenceOperator`] directly (no
 //! new trait -- confirmed in session that the existing
 //! `FluxDivergenceOperator`/`DiscretizedModel`/`CompositeModel` stack
-//! already carries `ContextValue::VectorField` end to end, a side effect
-//! of [#138](https://github.com/biface/oxiflow/issues/138)'s `ContextValue` generalization): local Lax-Friedrichs
+//! already carries a state of several fields end to end): local Lax-Friedrichs
 //! (Rusanov) numerical flux on `(m, p, s)`, `b`'s own flux held at zero
 //! (no spatial flux term for bed elevation). Face states come from a
 //! MinMod-limited MUSCL reconstruction, reusing
@@ -98,11 +97,8 @@
 //! window**: one symmetric slope per cell, extrapolated to both edges,
 //! since Rusanov's own `-0.5*s_max*(U_R-U_L)` dissipation term supplies
 //! the upwind bias here, not the reconstruction. Boundary cells use
-//! first-order (unreconstructed) values and the divergence there is
-//! copied from the nearest interior cell -- the same `Truncation`-style
-//! posture `operators::fv`/`operators::limiters` document, reproduced
-//! locally since their `pub(crate)` helpers aren't visible from an
-//! example.
+//! first-order (unreconstructed) values, and are closed by the conditions
+//! of the domain (see below).
 //!
 //! The flux checks no stability condition itself: it declares its wave
 //! speed through
@@ -116,9 +112,8 @@
 //!
 //! [`LaharSource`] (an ordinary [`PhysicalModel`], not a flux term)
 //! computes friction, erosion/deposition, bed evolution, and the top-hat
-//! source for all four columns, requiring `d(b)/dx` via an ordinary
-//! [`FDGradientCalculator`] on component 3 -- no new machinery, the same
-//! per-component gradient mechanism [#138](https://github.com/biface/oxiflow/issues/138) generalized.
+//! source for all four fields, requiring `d(b)/dx` via an ordinary
+//! [`FDGradientCalculator`] on the field `bed`.
 //!
 //! Composed as `CompositeModel::new(vec![LaharSource, DiscretizedModel<ShallowLayerFlux>])`
 //! -- `LaharSource` first, so `CompositeModel::initial_state` (which uses
@@ -126,9 +121,20 @@
 //! bed, flat topography), not `DiscretizedModel`'s own placeholder zero
 //! `ScalarField`.
 //!
-//! `ForwardEulerSolver` -- the only integrator wired to
-//! `ContextValue::add_scaled` for `VectorField` state (still true after
-//! [#136](https://github.com/biface/oxiflow/issues/136)-[#138](https://github.com/biface/oxiflow/issues/138)).
+//! `ForwardEulerSolver` -- explicit Euler, the integrator the overshoot
+//! guards of the source term were written for.
+//!
+//! ## Field and boundary conditions
+//!
+//! The model defines four fields, one per quantity: `mass`, `momentum` (of
+//! rank `Vector`, one component in 1D), `solids` and `bed`. The flux
+//! transports the first three, which take boundary conditions; `bed` has no
+//! spatial derivative in its equation, and takes none.
+//!
+//! The grid is a piece of a longer bed: each transported field has an
+//! `Outflow` on the rest of the boundary, that is on both ends. The scheme
+//! then gives an end cell the divergence of its inner neighbour, rather than
+//! inventing a value outside.
 //!
 //! ## Parameter grouping
 //!

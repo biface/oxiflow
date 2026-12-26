@@ -70,15 +70,14 @@
 use std::{cell::OnceCell, hint::black_box, time::Duration};
 
 use criterion::{measurement::WallTime, BenchmarkGroup, BenchmarkId, Criterion};
-use nalgebra::DMatrix;
 use oxiflow::{
-    context::{error::OxiflowError, quantity::PhysicalQuantity, value::ContextValue},
+    context::{error::OxiflowError, value::ContextValue},
     mesh::Discretization,
     model::PrescribedInitialState,
     solver::{
         methods::{ForwardEulerSolver, SteppableSolver},
         orchestrator::{MultiDomainOrchestrator, OrchestratorConfig},
-        Domain, DomainId, IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl,
+        DomainId, IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl,
         TimeConfiguration,
     },
 };
@@ -199,12 +198,9 @@ pub fn langmuir_multi_domains(c: &mut Criterion) {
                         total_nodes,
                         || langmuir_scenario(n_points, k, internal).expect("Langmuir scenario"),
                         |threshold| {
-                            independent_domains(
-                                k,
-                                threshold,
-                                PhysicalQuantity::concentration(),
-                                || integrator.solver(n_species, internal),
-                            )
+                            independent_domains(k, threshold, || {
+                                integrator.solver(n_species, internal)
+                            })
                         },
                     );
                 }
@@ -297,14 +293,7 @@ pub fn lahar_multifield_domains(c: &mut Criterion) {
                         });
                         lahar_scenario(n_points, k, start, internal).expect("lahar scenario")
                     },
-                    |threshold| {
-                        independent_domains(
-                            k,
-                            threshold,
-                            PhysicalQuantity::custom("shallow_layer"),
-                            || Box::new(ForwardEulerSolver),
-                        )
-                    },
+                    |threshold| independent_domains(k, threshold, || Box::new(ForwardEulerSolver)),
                 );
             }
         }
@@ -352,11 +341,12 @@ fn lahar_scenario(
             LAHAR_HALF_WIDTH,
             internal,
         )?;
-        domains.push(Domain::new(
+        domains.push(lahar_validation::domain(
             domain_id(i),
             Box::new(PrescribedInitialState::new(Box::new(model), start.clone())),
-            Box::new(lahar_validation::grid(n_points, LAHAR_HALF_WIDTH)?),
-        ));
+            n_points,
+            LAHAR_HALF_WIDTH,
+        )?);
     }
 
     let config = OrchestratorConfig::new(measured_time(LAHAR_START, lahar_dt(n_points)))
@@ -388,7 +378,7 @@ const LAKE_START: f64 = 500.0;
 /// The parameter of each case is the node count of both grids; each spacing
 /// is printed with its node count when its starting states are computed.
 pub fn lahar_lake_wave_domains(c: &mut Criterion) {
-    let starts: Vec<OnceCell<(DMatrix<f64>, DMatrix<f64>)>> =
+    let starts: Vec<OnceCell<(ContextValue, ContextValue)>> =
         LAKE_SPACINGS.iter().map(|_| OnceCell::new()).collect();
     let total_nodes: Vec<usize> = LAKE_SPACINGS
         .iter()
@@ -423,7 +413,7 @@ pub fn lahar_lake_wave_domains(c: &mut Criterion) {
 
 /// States of the channel and the lake of the reference run at spacing
 /// `dx`, at [`LAKE_START`].
-fn lake_start_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowError> {
+fn lake_start_states(dx: f64) -> Result<(ContextValue, ContextValue), OxiflowError> {
     let dt = LAKE_DT_PER_DX * dx;
     let (channel0, lake0) = lahar_outfall::initial_states(dx)?;
     let scenario = lahar_outfall::scenario(dx, &channel0, &lake0, None)?;
@@ -436,8 +426,8 @@ fn lake_start_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowErr
         .last()
         .ok_or_else(|| missing_state("lahar_lake_wave"))?;
     Ok((
-        lahar_outfall::field(last, &lahar_outfall::channel_id())?.clone(),
-        lahar_outfall::field(last, &lahar_outfall::lake_id())?.clone(),
+        lahar_outfall::layer(last, &lahar_outfall::channel_id())?.to_state(),
+        lahar_outfall::layer(last, &lahar_outfall::lake_id())?.to_state(),
     ))
 }
 
@@ -445,8 +435,8 @@ fn lake_start_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowErr
 /// and the configuration of [`MEASURED_STEPS`] steps from [`LAKE_START`].
 fn lake_scenario(
     dx: f64,
-    channel: &DMatrix<f64>,
-    lake: &DMatrix<f64>,
+    channel: &ContextValue,
+    lake: &ContextValue,
     internal: Option<usize>,
 ) -> Result<(Scenario, OrchestratorConfig), OxiflowError> {
     let scenario = lahar_outfall::scenario(dx, channel, lake, internal)?.with_t_start(LAKE_START);
@@ -528,12 +518,11 @@ fn checked_name(name: String) -> String {
 fn independent_domains(
     k: usize,
     threshold: usize,
-    quantity: PhysicalQuantity,
     solver: impl Fn() -> Box<dyn SteppableSolver>,
 ) -> MultiDomainOrchestrator {
     (0..k).fold(
         MultiDomainOrchestrator::new().with_parallel_threshold(threshold),
-        |orchestrator, i| orchestrator.with_domain(domain_id(i), solver(), quantity.clone()),
+        |orchestrator, i| orchestrator.with_solver(domain_id(i), solver()),
     )
 }
 

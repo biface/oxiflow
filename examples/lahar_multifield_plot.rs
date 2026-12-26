@@ -40,7 +40,7 @@ mod lahar_source;
 #[path = "../rsc/models/lahar_validation.rs"]
 mod lahar_validation;
 
-use lahar_physics::COL_M;
+use lahar_physics::Layer;
 use lahar_source::{validation_physics, ValidationRegime};
 
 use plotters::prelude::*;
@@ -130,9 +130,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut snapshots: Vec<(f64, Vec<f64>)> = Vec::new();
     for (idx, (t, state)) in result.times.iter().zip(&result.states).enumerate() {
         if idx % stride == 0 {
-            let m_col = state.as_vector_field()?.column(COL_M).into_owned();
             let rho_f = validation_physics().rho_f; // pure water: h = m / rho_f
-            let h: Vec<f64> = m_col.iter().map(|&m| m / rho_f).collect();
+            let h: Vec<f64> = Layer::of(state)?.m.iter().map(|&m| m / rho_f).collect();
             h_max = h_max.max(h.iter().copied().fold(0.0, f64::max));
             snapshots.push((*t, h));
         }

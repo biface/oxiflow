@@ -51,10 +51,8 @@
 //! The channel ends at a lip above the lake surface, the front of a delta:
 //! the lake cannot flow back into the channel, and the exchange goes one
 //! way. On the channel side, the outer face of the last cell carries no flux
-//! of its own (`EdgeTreatment::Exchanged`); on the lake side, the inlet is a
-//! wall (`EdgeTreatment::Wall`), which holds the lake's own hydrostatic
-//! pressure. The upper end of the channel and the far shore of the lake are
-//! walls as well.
+//! of its own; on the lake side, the inlet is a wall, which holds the lake's
+//! own hydrostatic pressure (see the conditions below).
 //!
 //! Two coupling operators carry the outflow of the channel, the physical
 //! flux F(U) of its last cell (free outfall), across the lip:
@@ -79,6 +77,39 @@
 //! Each domain computes the bed-slope gradient on its own grid. Both grids
 //! have the same spacing, dx = 5 m, for the exchange: the operators take one
 //! cell width for what the channel loses and what the lake gains.
+//!
+//! ## Field and boundary conditions
+//!
+//! The model defines four fields, one per quantity:
+//!
+//! | Field | Quantity | Rank | Boundary conditions |
+//! |---|---|---|---|
+//! | `mass` | m, mass per unit area | `Scalar` | yes |
+//! | `momentum` | p, momentum per unit area | `Vector`, one component in 1D | yes |
+//! | `solids` | s, solid volume per unit area | `Scalar` | yes |
+//! | `bed` | b, bed elevation | `Scalar` | none: its equation has no spatial derivative |
+//!
+//! The source term reads the slope of the field `bed`. Each part of the
+//! boundary is declared, for the three fields the flux transports:
+//!
+//! | End | Declared |
+//! |---|---|
+//! | Channel, `x_min` | wall |
+//! | Channel, `x_max` (the lip) | the interface of the coupling, which carries the whole exchange |
+//! | Lake, `x_min` (the inlet) | wall; it is also the other side of the interface |
+//! | Lake, `x_max` (the far shore) | wall |
+//!
+//! A wall is a zero `Neumann` condition on `mass` and on `solids`, which
+//! nothing carries through it, and p = 0 on `momentum`. This last condition
+//! is written `Robin::constant(region, 1.0, 0.0, 0.0)`, that is
+//! 1 p + 0 dp/dn = 0, and not as a `Dirichlet`. The wall is on the outer face
+//! of the end cell, half a spacing beyond the node, and a `Dirichlet` would
+//! hold the node instead: the first cell of the lake would lose the momentum
+//! the coupling brings into it, and the front would be one spacing behind
+//! (5.3 m at t = 600 s). Mass and solids would still be conserved, and the
+//! checks below would still pass: they do not tell the two apart. The
+//! function `wall` of `rsc/models/lahar_outfall.rs` says what would call for
+//! another choice.
 //!
 //! ## Grid and integrator
 //!
@@ -140,7 +171,6 @@
 
 use std::error::Error;
 
-use nalgebra::DMatrix;
 use oxiflow::mesh::{Discretization, Mesh};
 
 #[path = "../rsc/models/lahar_flux.rs"]
@@ -153,11 +183,11 @@ mod lahar_physics;
 mod lahar_source;
 
 use lahar_outfall::{
-    bore, channel_grid, channel_id, deposit_density, field, initial_states, injection, lake_grid,
-    lake_id, physics, primitives, run, CHANNEL_LENGTH, CHANNEL_SLOPE_DEG, DEPOSIT_PACKING, INFLOW,
+    bore, channel_grid, channel_id, deposit_density, initial_states, injection, lake_grid, lake_id,
+    layer, physics, primitives, run, CHANNEL_LENGTH, CHANNEL_SLOPE_DEG, DEPOSIT_PACKING, INFLOW,
     INFLOW_SOLIDS, LAKE_DEPTH, LAKE_LENGTH, REFERENCE_RUN,
 };
-use lahar_physics::{COL_B, COL_M, COL_S, G, H_MIN};
+use lahar_physics::{Layer, G, H_MIN};
 
 // ── Run settings ──────────────────────────────────────────────────────────
 
@@ -177,13 +207,16 @@ const TOL_MASS_RELATION: f64 = 4e-3;
 // ── Diagnostics ───────────────────────────────────────────────────────────
 
 /// Change of a domain's inventory since the initial state, per unit width:
-/// the column `col` plus `weight` times the bed, each node a cell of width dx.
-fn inventory_change(state: &DMatrix<f64>, initial: &DMatrix<f64>, col: usize, weight: f64) -> f64 {
-    (0..state.nrows())
-        .map(|i| {
-            (state[(i, col)] - initial[(i, col)])
-                + weight * (state[(i, COL_B)] - initial[(i, COL_B)])
-        })
+/// `field` plus `weight` times the bed, each node a cell of width dx.
+fn inventory_change(
+    state: &Layer<'_>,
+    initial: &Layer<'_>,
+    field: for<'a> fn(&Layer<'a>) -> &'a [f64],
+    weight: f64,
+) -> f64 {
+    let (values, before) = (field(state), field(initial));
+    (0..state.len())
+        .map(|i| (values[i] - before[i]) + weight * (state.b[i] - initial.b[i]))
         .sum::<f64>()
         * DX
 }
@@ -203,6 +236,7 @@ fn main() -> Result<(), Box<dyn Error>> {
          into a lake {LAKE_DEPTH} m deep and {LAKE_LENGTH} m long, dx = {DX} m, dt = {DT} s, explicit Euler"
     );
     let result = run(&REFERENCE_RUN, &channel0, &lake0)?;
+    let (channel0, lake0) = (Layer::of(&channel0)?, Layer::of(&lake0)?);
 
     let channel_xs = channel_grid(DX)?;
     let source_rate: f64 = (0..channel_xs.n_dof())
@@ -215,12 +249,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 1. Lake at rest until the channel outlet is wet.
     let mut wet_at = None;
     for (t, state) in result.times.iter().zip(&result.states) {
-        let channel = field(state, &channel_id())?;
-        if primitives(channel, channel.nrows() - 1)?.0 > H_MIN {
+        let channel = layer(state, &channel_id())?;
+        if primitives(&channel, channel.len() - 1)?.0 > H_MIN {
             wet_at = Some(*t);
             break;
         }
-        if field(state, &lake_id())? != &lake0 {
+        if layer(state, &lake_id())? != lake0 {
             return Err(format!("the lake moved at t = {t} s, before the lahar reached it").into());
         }
     }
@@ -231,19 +265,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (mut mass_error, mut solids_error) = (0.0_f64, 0.0_f64);
     let rho_b = deposit_density();
     for (t, state) in result.times.iter().zip(&result.states).skip(1) {
-        let channel = field(state, &channel_id())?;
-        let lake_state = field(state, &lake_id())?;
+        let channel = layer(state, &channel_id())?;
+        let lake_state = layer(state, &lake_id())?;
         let injected_mass = physics().rho_bar(INFLOW_SOLIDS) * source_rate * t;
         let injected_solids = INFLOW_SOLIDS * source_rate * t;
-        let lost_mass = injected_mass - inventory_change(channel, &channel0, COL_M, rho_b);
+        let lost_mass = injected_mass - inventory_change(&channel, &channel0, |l| l.m, rho_b);
         let lost_solids =
-            injected_solids - inventory_change(channel, &channel0, COL_S, DEPOSIT_PACKING);
-        let gained_mass = inventory_change(lake_state, &lake0, COL_M, rho_b);
-        let gained_solids = inventory_change(lake_state, &lake0, COL_S, DEPOSIT_PACKING);
+            injected_solids - inventory_change(&channel, &channel0, |l| l.s, DEPOSIT_PACKING);
+        let gained_mass = inventory_change(&lake_state, &lake0, |l| l.m, rho_b);
+        let gained_solids = inventory_change(&lake_state, &lake0, |l| l.s, DEPOSIT_PACKING);
         mass_error = mass_error.max((lost_mass - gained_mass).abs() / injected_mass);
         solids_error = solids_error.max((lost_solids - gained_solids).abs() / injected_solids);
         if (t % 100.0).abs() < 0.5 * DT {
-            let (h, u, psi) = primitives(channel, channel.nrows() - 2)?;
+            let (h, u, psi) = primitives(&channel, channel.len() - 2)?;
             println!(
                 "  t = {t:>3.0} s: outflow h = {h:.3} m, u = {u:.3} m/s, psi = {psi:.3}, Froude {:.2}; \
                  mass through the lip {gained_mass:.4e} kg/m, solids {gained_solids:.4e} m²",
@@ -259,7 +293,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut track = Vec::new();
     for (t, state) in result.times.iter().zip(&result.states) {
         if *t >= BORE_START - 0.5 * DT {
-            track.push((*t, bore(field(state, &lake_id())?, &lake_xs)?));
+            track.push((*t, bore(&layer(state, &lake_id())?, &lake_xs)?));
         }
     }
     let (mut celerity_error, mut relation_error) = (0.0_f64, 0.0_f64);
