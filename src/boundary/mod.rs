@@ -129,7 +129,9 @@ mod site;
 pub use site::BoundarySite;
 
 pub mod spec;
-pub use spec::{BoundaryConditionSpec, TimeFunctionSpec};
+#[allow(deprecated)] // re-exported until its removal
+pub use spec::TimeFunctionSpec;
+pub use spec::{BoundaryConditionSpec, BoundaryValueSpec};
 
 // ── BoundaryType ──────────────────────────────────────────────────────────────
 

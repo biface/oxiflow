@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use nalgebra::DVector;
 use oxiflow::{
-    boundary::{BoundaryConditionSpec, Dirichlet, TimeFunctionSpec},
+    boundary::{BoundaryConditionSpec, BoundaryValueSpec, Dirichlet},
     context::{calculators::Interpolation, error::OxiflowError, value::ContextValue},
+    expression::Expression,
     mesh::{BoundaryRegion, FaceSide, MeshSpec, UniformGrid1D},
     model::{DiscretizedModel, InitialStateSpec, ModelSpec, PrescribedInitialState},
     operators::{fv::FVUpwindFlux, FluxBoundary, FluxBoundarySpec, FluxSchemeSpec},
@@ -59,23 +60,27 @@ fn upwind_spec() -> ModelSpec {
 }
 
 /// An advected ramp: the inlet value rises linearly from 0 to 1 over the
-/// first unit of time, given as a tabulated series; the outlet is held at 0.
-fn ramp_spec() -> DomainSpec {
+/// first unit of time, as `value` describes it; the outlet is held at 0.
+fn ramp_spec(value: BoundaryValueSpec) -> DomainSpec {
     DomainSpec::new("column", mesh_spec(N_POINTS), upwind_spec())
         .with_boundary_conditions(vec![
             BoundaryConditionSpec::Dirichlet {
                 region: INLET,
-                value: TimeFunctionSpec::Tabulated {
-                    points: vec![(0.0, 0.0), (1.0, 1.0)],
-                    interpolation: Interpolation::Linear,
-                },
+                value,
             },
             BoundaryConditionSpec::Dirichlet {
                 region: OUTLET,
-                value: TimeFunctionSpec::Constant(0.0),
+                value: BoundaryValueSpec::Constant(0.0),
             },
         ])
         .with_initial_state(InitialStateSpec::Uniform(0.0))
+}
+
+fn tabulated_ramp() -> BoundaryValueSpec {
+    BoundaryValueSpec::Tabulated {
+        points: vec![(0.0, 0.0), (1.0, 1.0)],
+        interpolation: Interpolation::Linear,
+    }
 }
 
 /// The domain of [`ramp_spec`], built in code. Between the points (0, 0)
@@ -115,18 +120,30 @@ fn run(domain: Domain) -> Result<Vec<ContextValue>, OxiflowError> {
 
 #[test]
 fn a_domain_from_its_spec_runs_as_the_domain_built_in_code() -> Result<(), OxiflowError> {
-    let from_spec = Domain::try_from(ramp_spec())?;
-    assert_eq!(from_spec.model.name(), "fv_upwind");
-    assert_eq!(from_spec.boundary_conditions.len(), 2);
-
     let expected = run(ramp_in_code()?)?;
-    let states = run(from_spec)?;
     assert!(expected.len() > 1);
-    assert_eq!(states, expected);
     // The ramp has entered the column: the comparison is not between zeros.
-    let last = states.last().unwrap().as_scalar_field()?;
+    let last = expected.last().unwrap().as_scalar_field()?;
     assert!(last[1] > 0.0);
+
+    let expression = BoundaryValueSpec::Expression(Expression::Time.min(1.0));
+    for value in [tabulated_ramp(), expression] {
+        let from_spec = Domain::try_from(ramp_spec(value))?;
+        assert_eq!(from_spec.model.name(), "fv_upwind");
+        assert_eq!(from_spec.boundary_conditions.len(), 2);
+        assert_eq!(run(from_spec)?, expected);
+    }
     Ok(())
+}
+
+#[test]
+fn a_coordinate_the_mesh_does_not_have_is_refused_when_the_domain_is_built() {
+    let value = BoundaryValueSpec::Expression(Expression::Coord(1));
+    let Err(OxiflowError::InvalidDomain(message)) = Domain::try_from(ramp_spec(value)) else {
+        panic!("coordinate 1 of a 1D grid must be refused");
+    };
+    assert!(message.contains("'column'"), "{message}");
+    assert!(message.contains("x_min"), "{message}");
 }
 
 #[test]
@@ -158,7 +175,7 @@ fn an_unordered_tabulated_value_is_refused() {
         DomainSpec::new("column", mesh_spec(5), upwind_spec()).with_boundary_conditions(vec![
             BoundaryConditionSpec::Dirichlet {
                 region: INLET,
-                value: TimeFunctionSpec::Tabulated {
+                value: BoundaryValueSpec::Tabulated {
                     points: vec![(0.0, 0.0), (0.0, 1.0)],
                     interpolation: Interpolation::Linear,
                 },

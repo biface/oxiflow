@@ -6,16 +6,15 @@
 //! [#108](https://github.com/biface/oxiflow/issues/108)).
 //!
 //! [`BoundaryConditionSpec`] names one of the conditions of this module and
-//! its parameters; [`TimeFunctionSpec`] describes a value that depends on
-//! time. Both are consumed by [`DomainSpec`](crate::solver::DomainSpec).
+//! its parameters; [`BoundaryValueSpec`] describes a value that depends on
+//! time, or on position and time. Both are consumed by [`DomainSpec`](crate::solver::DomainSpec).
 //!
 //! A function of time held as a Rust closure, as
 //! [`Dirichlet::of_t`](super::Dirichlet::of_t) takes, has no serialisable
-//! form: its type gives its signature, not the function. [`TimeFunctionSpec`]
-//! describes the function instead (a constant, a parametric profile, or a
-//! tabulated series), and the closure is rebuilt from that description when
-//! the domain is built. Closed-form expressions of time are planned by
-//! [DD-072](https://github.com/biface/oxiflow/issues/215).
+//! form: its type gives its signature, not the function. [`BoundaryValueSpec`]
+//! describes the function instead (a constant, a parametric profile, a
+//! tabulated series, or an [`Expression`]), and the value is rebuilt from that
+//! description when the domain is built.
 
 use super::danckwerts::{DanckwertsInlet, DanckwertsOutlet};
 use super::dirichlet::Dirichlet;
@@ -26,10 +25,11 @@ use super::value::PrescribedValue;
 use super::BoundaryCondition;
 use crate::context::calculators::tabulated::{Interpolation, TabulatedSeries};
 use crate::context::error::OxiflowError;
+use crate::expression::Expression;
 use crate::mesh::BoundaryRegion;
 use std::sync::Arc;
 
-/// A value that depends on time.
+/// A value that depends on time, or on position and time.
 ///
 /// With the `serde` feature:
 ///
@@ -37,11 +37,12 @@ use std::sync::Arc;
 /// value: { Constant: 1.0 }
 /// value: { Profile: { Gaussian: { center: 5.0, width: 1.0, peak_concentration: 2.0 } } }
 /// value: { Tabulated: { points: [[0.0, 0.0], [10.0, 1.0]], interpolation: Linear } }
+/// value: { Expression: { Mul: [ { Constant: 0.5 }, { Coord: 1 } ] } }
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
-pub enum TimeFunctionSpec {
+pub enum BoundaryValueSpec {
     /// The same value at every time.
     Constant(f64),
     /// A parametric profile of time; see [`TemporalInjection`].
@@ -57,7 +58,17 @@ pub enum TimeFunctionSpec {
         /// Interpolation between the points.
         interpolation: Interpolation,
     },
+    /// A function of position and time
+    /// ([#276](https://github.com/biface/oxiflow/issues/276)). Building the
+    /// domain refuses one that reads a coordinate the mesh does not have.
+    Expression(Expression),
 }
+
+/// Former name of [`BoundaryValueSpec`], from when the value could not depend
+/// on the position. Removed in v0.20.0
+/// ([#263](https://github.com/biface/oxiflow/issues/263)).
+#[deprecated(since = "0.11.0", note = "renamed `BoundaryValueSpec`")]
+pub type TimeFunctionSpec = BoundaryValueSpec;
 
 /// Which boundary condition to build, and with what parameters.
 ///
@@ -78,14 +89,14 @@ pub enum BoundaryConditionSpec {
         /// Boundary region the condition acts on.
         region: BoundaryRegion,
         /// Value held on the region.
-        value: TimeFunctionSpec,
+        value: BoundaryValueSpec,
     },
     /// A [`Neumann`] condition of outward derivative `flux` on `region`.
     Neumann {
         /// Boundary region the condition acts on.
         region: BoundaryRegion,
         /// Outward derivative on the region.
-        flux: TimeFunctionSpec,
+        flux: BoundaryValueSpec,
     },
     /// A [`Robin`] condition on `region`.
     Robin {
@@ -96,7 +107,7 @@ pub enum BoundaryConditionSpec {
         /// Coefficient of the outward derivative.
         beta: f64,
         /// Right-hand side.
-        gamma: TimeFunctionSpec,
+        gamma: BoundaryValueSpec,
     },
     /// An [`Outflow`] condition on `region`.
     Outflow {
@@ -145,9 +156,9 @@ impl BoundaryConditionSpec {
     }
 }
 
-impl TimeFunctionSpec {
-    /// The value this spec describes: a constant keeps the constant form,
-    /// any other becomes a function of time.
+impl BoundaryValueSpec {
+    /// The value this spec describes: a constant and an expression keep their
+    /// form, any other becomes a function of time.
     fn into_value(self) -> Result<PrescribedValue, OxiflowError> {
         Ok(match self {
             Self::Constant(value) => PrescribedValue::Constant(value),
@@ -159,9 +170,10 @@ impl TimeFunctionSpec {
                 interpolation,
             } => {
                 let series =
-                    TabulatedSeries::new("TimeFunctionSpec::Tabulated", points, interpolation)?;
+                    TabulatedSeries::new("BoundaryValueSpec::Tabulated", points, interpolation)?;
                 PrescribedValue::OfTime(Arc::new(move |t| series.value_at(t)))
             }
+            Self::Expression(expression) => expression.into(),
         })
     }
 }
@@ -180,7 +192,7 @@ mod tests {
     fn a_tabulated_value_needs_ordered_points() {
         let spec = BoundaryConditionSpec::Dirichlet {
             region: LOWER,
-            value: TimeFunctionSpec::Tabulated {
+            value: BoundaryValueSpec::Tabulated {
                 points: vec![(1.0, 0.0), (0.0, 1.0)],
                 interpolation: Interpolation::Linear,
             },
@@ -189,9 +201,21 @@ mod tests {
             panic!("an unordered series must be refused");
         };
         assert!(
-            message.starts_with("TimeFunctionSpec::Tabulated"),
+            message.starts_with("BoundaryValueSpec::Tabulated"),
             "{message}"
         );
+    }
+
+    /// Goes with the alias, in v0.20.0.
+    #[test]
+    #[allow(deprecated)]
+    fn the_former_name_still_builds_a_condition() {
+        let value = TimeFunctionSpec::Constant(1.0);
+        let spec = BoundaryConditionSpec::Neumann {
+            region: LOWER,
+            flux: value,
+        };
+        assert!(spec.into_condition().is_ok());
     }
 
     #[test]
@@ -199,24 +223,28 @@ mod tests {
         let specs = [
             BoundaryConditionSpec::Dirichlet {
                 region: LOWER,
-                value: TimeFunctionSpec::Constant(1.0),
+                value: BoundaryValueSpec::Constant(1.0),
             },
             BoundaryConditionSpec::Dirichlet {
                 region: LOWER,
-                value: TimeFunctionSpec::Profile(TemporalInjection::SustainedStep {
+                value: BoundaryValueSpec::Profile(TemporalInjection::SustainedStep {
                     start: 0.0,
                     concentration: 1.0,
                 }),
             },
             BoundaryConditionSpec::Neumann {
                 region: LOWER,
-                flux: TimeFunctionSpec::Constant(0.0),
+                flux: BoundaryValueSpec::Constant(0.0),
+            },
+            BoundaryConditionSpec::Neumann {
+                region: LOWER,
+                flux: BoundaryValueSpec::Expression(Expression::Coord(0)),
             },
             BoundaryConditionSpec::Robin {
                 region: LOWER,
                 alpha: 1.0,
                 beta: 2.0,
-                gamma: TimeFunctionSpec::Constant(3.0),
+                gamma: BoundaryValueSpec::Constant(3.0),
             },
             BoundaryConditionSpec::Outflow { region: LOWER },
             BoundaryConditionSpec::DanckwertsInlet(DanckwertsInlet::new(
@@ -239,17 +267,17 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn time_functions_read_from_their_description() {
-        let read = |json: &str| serde_json::from_str::<TimeFunctionSpec>(json).unwrap();
+    fn values_read_from_their_description() {
+        let read = |json: &str| serde_json::from_str::<BoundaryValueSpec>(json).unwrap();
         assert_eq!(
             read(r#"{ "Constant": 2.0 }"#),
-            TimeFunctionSpec::Constant(2.0)
+            BoundaryValueSpec::Constant(2.0)
         );
         assert_eq!(
             read(
                 r#"{ "Profile": { "Gaussian": { "center": 5.0, "width": 1.0, "peak_concentration": 2.0 } } }"#
             ),
-            TimeFunctionSpec::Profile(TemporalInjection::Gaussian {
+            BoundaryValueSpec::Profile(TemporalInjection::Gaussian {
                 center: 5.0,
                 width: 1.0,
                 peak_concentration: 2.0
@@ -259,10 +287,14 @@ mod tests {
             read(
                 r#"{ "Tabulated": { "points": [[0.0, 0.0], [10.0, 1.0]], "interpolation": "Linear" } }"#
             ),
-            TimeFunctionSpec::Tabulated {
+            BoundaryValueSpec::Tabulated {
                 points: vec![(0.0, 0.0), (10.0, 1.0)],
                 interpolation: Interpolation::Linear
             }
+        );
+        assert_eq!(
+            read(r#"{ "Expression": { "Mul": [ { "Constant": 0.5 }, { "Coord": 1 } ] } }"#),
+            BoundaryValueSpec::Expression(0.5 * Expression::Coord(1))
         );
     }
 
@@ -300,6 +332,6 @@ mod tests {
             panic!("expected a Dirichlet condition");
         };
         assert_eq!(region, LOWER);
-        assert_eq!(value, TimeFunctionSpec::Constant(1.0));
+        assert_eq!(value, BoundaryValueSpec::Constant(1.0));
     }
 }

@@ -286,7 +286,7 @@ impl Domain {
 /// # Examples
 ///
 /// ```rust
-/// use oxiflow::boundary::{BoundaryConditionSpec, TimeFunctionSpec};
+/// use oxiflow::boundary::{BoundaryConditionSpec, BoundaryValueSpec};
 /// use oxiflow::mesh::{BoundaryRegion, FaceSide, MeshSpec};
 /// use oxiflow::model::{InitialStateSpec, ModelSpec};
 /// use oxiflow::operators::{FluxBoundarySpec, FluxSchemeSpec};
@@ -306,7 +306,7 @@ impl Domain {
 /// )
 /// .with_boundary_conditions(vec![BoundaryConditionSpec::Dirichlet {
 ///     region: BoundaryRegion::Face { axis: 0, side: FaceSide::Lower },
-///     value: TimeFunctionSpec::Constant(1.0),
+///     value: BoundaryValueSpec::Constant(1.0),
 /// }])
 /// .with_initial_state(InitialStateSpec::Uniform(0.0));
 ///

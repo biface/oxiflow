@@ -225,6 +225,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2D or 3D mesh ([#276](https://github.com/biface/oxiflow/issues/276)). An
   expression that has no value at a point stops the run with an error that
   names the region, the node or the point, and the time.
+- `BoundaryValueSpec::Expression` gives the same in a configuration file, for
+  the conditions `Dirichlet`, `Neumann` and `Robin`
+  ([#276](https://github.com/biface/oxiflow/issues/276)).
 - `BoundaryCondition::check_on` checks a condition against the mesh of its
   domain before the run ([#276](https://github.com/biface/oxiflow/issues/276)):
   an expression that reads a coordinate the mesh does not have is refused
@@ -343,6 +346,15 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   longer break it.
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
+
+### Deprecated
+
+- `TimeFunctionSpec` is renamed `BoundaryValueSpec`
+  ([#276](https://github.com/biface/oxiflow/issues/276)): the value may now
+  depend on the position. The former name still designates the type, and is
+  removed in v0.20.0 ([#263](https://github.com/biface/oxiflow/issues/263)).
+  An import of its variants (`use TimeFunctionSpec::Constant`) has to be
+  renamed at once. The configuration files do not change.
 
 ### Security
 
