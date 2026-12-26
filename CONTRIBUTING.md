@@ -133,6 +133,16 @@ that has one.
 - `scripts/run-examples.sh` runs every example in release, the reference
   examples included, and collects the figures they draw; it exits with an
   error if one of them fails.
+- When a change must leave the results as they were, `scripts/compare.py examples BASE`
+  compares the examples of the commit `BASE` with those of the working tree, or of a
+  second commit given after it: what they print and the files they write, byte for byte.
+  It exits with 0 if they are identical, 1 on a difference or a failed example, 2 if a
+  state cannot be built; `--only NAME` limits it to one example. Both states are built
+  from scratch. `FEATURES=serde,vtk,sparse` in front of the command does it without
+  `parallel`. Limits: `BASE` is v0.10.0 or later; a difference below the printed digits is
+  seen only between two commits whose examples print their fingerprint
+  ([#273](https://github.com/biface/oxiflow/issues/273)); `lahar_multifield` needs about
+  8 GB of memory.
 
 **Code quality**
 - `cargo fmt --all -- --check` reports nothing.

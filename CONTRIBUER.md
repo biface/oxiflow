@@ -142,6 +142,16 @@ demande un adaptateur graphique est ignoré ; le lancer avec
 - `scripts/run-examples.sh` exécute tous les exemples en release, exemples de
   référence compris, et rassemble les figures qu'ils tracent ; il se termine
   en erreur si l'un d'eux échoue.
+- Quand un changement doit laisser les résultats tels quels, `scripts/compare.py examples
+  BASE` compare les exemples du commit `BASE` à ceux de l'arbre de travail, ou d'un second
+  commit donné à sa suite : ce qu'ils affichent et les fichiers qu'ils écrivent, octet par
+  octet. Il se termine avec le code 0 s'ils sont identiques, 1 en cas d'écart ou d'exemple
+  en échec, 2 si un état ne se compile pas ; `--only NOM` le limite à un exemple. Les deux
+  états sont compilés de zéro. `FEATURES=serde,vtk,sparse` devant la commande le fait sans
+  `parallel`. Limites : `BASE` est v0.10.0 ou plus récent ; un écart sous les chiffres
+  affichés n'est vu qu'entre deux commits dont les exemples affichent leur empreinte
+  ([#273](https://github.com/biface/oxiflow/issues/273)) ; `lahar_multifield` demande
+  environ 8 Go de mémoire.
 
 **Qualité du code**
 - `cargo fmt --all -- --check` ne signale rien.
