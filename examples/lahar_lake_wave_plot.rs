@@ -40,6 +40,8 @@ use std::error::Error;
 use oxiflow::{mesh::Mesh, solver::orchestrator::MultiDomainSimulationResult};
 use plotters::prelude::*;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;
 #[path = "../rsc/models/lahar_outfall.rs"]
@@ -288,6 +290,7 @@ fn front_figure(
 fn main() -> Result<(), Box<dyn Error>> {
     let (channel0, lake0) = initial_states(DX)?;
     let result = run(&REFERENCE_RUN, &channel0, &lake0)?;
+    fingerprint::print(&result);
 
     let positions = |grid: &dyn Mesh| -> Vec<f64> {
         (0..grid.n_dof()).map(|i| grid.coordinates(i)[0]).collect()

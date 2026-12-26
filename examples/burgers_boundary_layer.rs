@@ -116,6 +116,8 @@ use nalgebra::DVectorView;
 
 #[path = "../rsc/models/burgers_boundary_layer.rs"]
 mod burgers_boundary_layer;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
@@ -197,6 +199,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (&reynolds, case) in REYNOLDS.iter().zip(&CASES) {
         let nu = 1.0 / reynolds;
         let result = solve(nu, SAVES)?;
+        fingerprint::print(&result);
         let velocity = velocity_at(&result, END_TIME)?;
         let previous = velocity_at(&result, END_TIME * (SAVES - 1) as f64 / SAVES as f64)?;
         let a = outer_velocity(nu);

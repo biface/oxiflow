@@ -142,6 +142,8 @@ use oxiflow::solver::{
     Solver,
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/graded_conductivity.rs"]
 mod graded_conductivity;
 #[path = "../rsc/models/heat_transfer_1d.rs"]
@@ -204,6 +206,7 @@ fn cooling(xs: &[f64]) -> Result<(), Box<dyn Error>> {
         let run = cooling_run(integrator);
         let label = format!("(a) {name}");
         let result = solve(&run, solver.as_ref())?;
+        fingerprint::print(&result);
 
         // Early behaviour, reported only: one step from the discontinuous
         // initial data, then t = 10 s.
@@ -215,6 +218,7 @@ fn cooling(xs: &[f64]) -> Result<(), Box<dyn Error>> {
             },
             solver.as_ref(),
         )?;
+        fingerprint::print(&first);
         let after_one_step = state_at(&first, COOLING_DT, &label)?;
         let early = state_at(&result, COOLING_EARLY_TIME, &label)?;
         let early_error = max_error(early, xs, |x| fourier_cooling(x, COOLING_EARLY_TIME));
@@ -242,6 +246,7 @@ fn graded(xs: &[f64]) -> Result<(), Box<dyn Error>> {
     );
     let solver = BackwardEulerSolver::new().with_max_newton_iterations(NEWTON_ITERATIONS);
     let result = solve(&run, &solver)?;
+    fingerprint::print(&result);
     for (time, state) in result.times.iter().zip(&result.states).skip(1) {
         let error = max_error(state.as_scalar_field()?, xs, graded_steady);
         println!(

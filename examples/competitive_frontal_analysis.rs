@@ -156,6 +156,8 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/langmuir_multi.rs"]
 mod langmuir_multi_model;
 
@@ -335,6 +337,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     let result = solve()?;
+    fingerprint::print(&result);
     let solute_1 = outlet(&result, 0)?;
     let solute_2 = outlet(&result, 1)?;
     let front_1 = crossing_time(&result.times, &solute_1, 0.5 * exact.plateau)?;

@@ -165,6 +165,8 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;
 #[path = "../rsc/models/lahar_physics.rs"]
@@ -207,6 +209,7 @@ fn run_and_report(
     )?;
 
     let result = ForwardEulerSolver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
     let trajectory = lahar_validation::front_trajectory(
         &result,
         &lahar_validation::grid(n_points, x_half_width)?,

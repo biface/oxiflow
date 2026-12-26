@@ -66,6 +66,8 @@ use oxiflow::solver::{
     SolverConfiguration,
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/langmuir_multi.rs"]
 mod langmuir_multi_model;
 
@@ -92,6 +94,7 @@ fn main() {
     let column = column_domain("column", model, N_POINTS, reference_feed()).unwrap();
     let scenario = Scenario::multi(vec![column]).unwrap();
     let result = ForwardEulerSolver.solve(&scenario, &config).unwrap();
+    fingerprint::print(&result);
 
     // Re-derive retention times for reporting (the model was moved into
     // the scenario above).

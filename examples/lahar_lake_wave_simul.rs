@@ -46,6 +46,8 @@ use std::error::Error;
 
 use oxiflow::mesh::{Discretization, Mesh};
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;
 #[path = "../rsc/models/lahar_outfall.rs"]
@@ -105,6 +107,7 @@ fn depth_and_bed(
 fn main() -> Result<(), Box<dyn Error>> {
     let (channel0, lake0) = initial_states(DX)?;
     let result = run(&REFERENCE_RUN, &channel0, &lake0)?;
+    fingerprint::print(&result);
 
     let channel_grid = channel_grid(DX)?;
     let lake_grid = lake_grid(DX)?;

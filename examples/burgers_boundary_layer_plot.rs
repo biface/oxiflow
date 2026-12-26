@@ -26,6 +26,8 @@ use plotters::prelude::*;
 
 #[path = "../rsc/models/burgers_boundary_layer.rs"]
 mod burgers_boundary_layer;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
@@ -66,6 +68,7 @@ fn layers() -> Result<Vec<Layer>, Box<dyn Error>> {
     for &reynolds in &REYNOLDS {
         let nu = 1.0 / reynolds;
         let result = solve(nu, SAVES)?;
+        fingerprint::print(&result);
         let velocity = velocity_at(&result, END_TIME)?;
         let points = xs
             .iter()

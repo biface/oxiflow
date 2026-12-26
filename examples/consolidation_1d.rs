@@ -129,6 +129,8 @@ use nalgebra::DVector;
 
 #[path = "../rsc/models/consolidation_1d.rs"]
 mod consolidation_1d;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 
 use consolidation_1d::{
     degree_of_consolidation, layer, positions, series_consolidation, series_pressure, solve,
@@ -186,6 +188,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         TIME_SCALE / YEAR
     );
     let result = solve(SAVE_EVERY)?;
+    fingerprint::print(&result);
 
     let early = state_at(&result, EARLY_TIME_FACTOR)?;
     println!(

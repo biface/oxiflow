@@ -23,6 +23,8 @@ use oxiflow::{
 };
 use plotters::prelude::*;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
@@ -67,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
 
     let exact_model = ViscousBurgers {
         nu: NU,

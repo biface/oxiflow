@@ -454,6 +454,7 @@ ont besoin ([#194](https://github.com/biface/oxiflow/issues/194)) :
 | `tests/` | Tests d'intégration sur de vrais enchaînements de modèles ; les comparaisons à l'epsilon aux solutions analytiques et à la littérature (`*_analytical.rs`, `*_reference.rs`) y vivent | CI (`cargo test`) |
 | `benches/` | Parangonnage, comparaison à la littérature et abaques de dispatch : conditions d'emploi des solveurs, choix d'implémentation, reproductibilité | À la main, en local (configuration `7. Bench`), hors CI |
 | `rsc/models/` | Définitions de modèles partagées, incluses par les trois cibles ci-dessus avec `#[path]` | Par les cibles qui les incluent |
+| `rsc/diagnostics/` | `fingerprint.rs` : une empreinte des bits des états et des temps sauvegardés, affichée par chaque exemple après chacun de ses runs, tout nouvel exemple compris ; `scripts/compare.py` la lit ([#273](https://github.com/biface/oxiflow/issues/273)) | Par les exemples et `tests/run_fingerprint.rs` |
 
 Règles pour `rsc/models/` :
 

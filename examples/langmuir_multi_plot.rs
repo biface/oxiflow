@@ -25,6 +25,8 @@ use oxiflow::solver::{
 };
 use plotters::prelude::*;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/langmuir_multi.rs"]
 mod langmuir_multi_model;
 
@@ -55,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let column = column_domain("column", model, N_POINTS, reference_feed())?;
     let result = ForwardEulerSolver.solve(&Scenario::multi(vec![column])?, &config)?;
+    fingerprint::print(&result);
 
     let report_model = make_model();
     let n_species = report_model.n_species();

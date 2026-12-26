@@ -117,6 +117,8 @@
 
 use std::error::Error;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/magnetic_diffusion_1d.rs"]
 mod magnetic_diffusion_1d;
 
@@ -165,6 +167,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let eta = diffusivity(sigma);
         println!("{name}: sigma = {sigma:.3e} S/m, eta = {eta:.4e} m²/s");
         let result = solve(eta, SAVE_EVERY)?;
+        fingerprint::print(&result);
         let mut conductor_depths = Vec::new();
         for &time in &CHECK_TIMES {
             let field = state_at(&result, time, name)?;

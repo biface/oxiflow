@@ -142,6 +142,9 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
+
 // ── Model ─────────────────────────────────────────────────────────────────
 
 /// Ring period.
@@ -240,7 +243,9 @@ fn solve(
     }
     let model = PrescribedInitialState::new(Box::new(model), ContextValue::VectorField(initial));
     let scenario = Scenario::single(Box::new(model), Box::new(ring));
-    RK4Solver.solve(&scenario, &config)
+    let result = RK4Solver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
+    Ok(result)
 }
 
 /// Fails with the quantity, the error and the tolerance.

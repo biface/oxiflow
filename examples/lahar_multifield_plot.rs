@@ -31,6 +31,8 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;
 #[path = "../rsc/models/lahar_physics.rs"]
@@ -73,6 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let x_coords: Vec<f64> = (0..N_POINTS).map(|i| plot_mesh.coordinates(i)[0]).collect();
 
     let result = ForwardEulerSolver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
 
     // ── View 1: x_f(t), log-log ──────────────────────────────────────
     // t=0 excluded -- undefined on a log scale, and x_f=0 there anyway.

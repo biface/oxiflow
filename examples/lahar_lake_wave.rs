@@ -173,6 +173,8 @@ use std::error::Error;
 
 use oxiflow::mesh::{Discretization, Mesh};
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;
 #[path = "../rsc/models/lahar_outfall.rs"]
@@ -236,6 +238,7 @@ fn main() -> Result<(), Box<dyn Error>> {
          into a lake {LAKE_DEPTH} m deep and {LAKE_LENGTH} m long, dx = {DX} m, dt = {DT} s, explicit Euler"
     );
     let result = run(&REFERENCE_RUN, &channel0, &lake0)?;
+    fingerprint::print(&result);
     let (channel0, lake0) = (Layer::of(&channel0)?, Layer::of(&lake0)?);
 
     let channel_xs = channel_grid(DX)?;

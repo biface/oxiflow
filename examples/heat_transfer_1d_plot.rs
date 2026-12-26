@@ -34,6 +34,8 @@ use oxiflow::solver::{
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/graded_conductivity.rs"]
 mod graded_conductivity;
 #[path = "../rsc/models/heat_transfer_1d.rs"]
@@ -94,6 +96,7 @@ fn curve(f: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
 fn cooling(xs: &[f64]) -> Result<(), Box<dyn Error>> {
     let bdf2 = BDF2Solver::new().with_max_newton_iterations(NEWTON_ITERATIONS);
     let bdf2_result = solve(&cooling_run(IntegratorKind::BDF2), &bdf2)?;
+    fingerprint::print(&bdf2_result);
 
     let file = "heat_transfer_1d_cooling.svg";
     let root = SVGBackend::new(file, SIZE).into_drawing_area();
@@ -149,6 +152,7 @@ fn cooling(xs: &[f64]) -> Result<(), Box<dyn Error>> {
 fn graded(xs: &[f64]) -> Result<(), Box<dyn Error>> {
     let solver = BackwardEulerSolver::new().with_max_newton_iterations(NEWTON_ITERATIONS);
     let reference = solve(&graded_run(), &solver)?;
+    fingerprint::print(&reference);
     let last_time = GRADED_TIMES[GRADED_TIMES.len() - 1];
     let transient = solve(
         &Run {
@@ -158,6 +162,7 @@ fn graded(xs: &[f64]) -> Result<(), Box<dyn Error>> {
         },
         &solver,
     )?;
+    fingerprint::print(&transient);
 
     let file = "heat_transfer_1d_graded.svg";
     let root = SVGBackend::new(file, SIZE).into_drawing_area();

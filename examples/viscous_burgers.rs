@@ -54,6 +54,8 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
@@ -100,6 +102,7 @@ fn main() {
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config).unwrap();
+    fingerprint::print(&result);
     let final_state = velocity(result.states.last().unwrap()).unwrap();
 
     let exact_model = ViscousBurgers {

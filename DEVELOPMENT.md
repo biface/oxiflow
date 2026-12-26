@@ -442,6 +442,7 @@ Each reference model is defined once and used by every target that needs it ([#1
 | `tests/` | Integration tests on real model chains; the epsilon-level comparisons with analytical and literature references (`*_analytical.rs`, `*_reference.rs`) live here | CI (`cargo test`) |
 | `benches/` | Benchmarking against the literature and dispatch charts: conditions of use of the solvers, implementation choices, reproducibility | By hand, locally (`7. Bench` run configuration), not in CI |
 | `rsc/models/` | Shared model definitions, included by the three targets above with `#[path]` | Through the targets that include them |
+| `rsc/diagnostics/` | `fingerprint.rs`: a hash of the bits of the saved states and times, printed by every example after each of its runs, a new example included; `scripts/compare.py` reads it ([#273](https://github.com/biface/oxiflow/issues/273)) | Through the examples and `tests/run_fingerprint.rs` |
 
 Rules for `rsc/models/`:
 
