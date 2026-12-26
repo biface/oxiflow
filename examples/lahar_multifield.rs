@@ -246,25 +246,19 @@ fn run_and_report(
     Ok(())
 }
 
-fn main() {
+fn main() -> Result<(), OxiflowError> {
     // Chezy, drag-dominated regime: unchanged from the validated 10s run.
-    if let Err(e) = run_and_report(ValidationRegime::ChezyDragDominated, 1001, 50.0, 10.0) {
-        eprintln!("run failed: {e}");
-    }
+    run_and_report(ValidationRegime::ChezyDragDominated, 1001, 50.0, 10.0)?;
     // Coulomb (constant mu), drag-dominated asymptote: session-confirmed
     // to progress in slumps separated by genuine stalls (paper's own
     // documented behaviour for constant mu), not a smooth approach to
     // the analytical rate -- kept for the trajectory diagnostic, not
     // expected to match pointwise even at 60s.
-    if let Err(e) = run_and_report(ValidationRegime::CoulombConstant, 2001, 100.0, 60.0) {
-        eprintln!("run failed: {e}");
-    }
+    run_and_report(ValidationRegime::CoulombConstant, 2001, 100.0, 60.0)?;
     // Early inertial regime: friction-independent by the paper's own
     // account ("drag has little effect"), so this isolates the
     // flux/pressure-gradient machinery specifically, avoiding the
     // slump/stall complexity entirely. Short domain/time -- the paper's
     // own figure marks this regime at t=2s.
-    if let Err(e) = run_and_report(ValidationRegime::EarlyInertial, 501, 10.0, 1.5) {
-        eprintln!("run failed: {e}");
-    }
+    run_and_report(ValidationRegime::EarlyInertial, 501, 10.0, 1.5)
 }
