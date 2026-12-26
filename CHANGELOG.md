@@ -87,7 +87,7 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `FieldDefinition`. Empty by default, for one field on the nodes of the
   domain mesh. A model that wraps another one must forward the method;
   `CompositeModel::new` refuses contributions that do not define the same
-  fields, and `DiscretizedModel::with_field` defines the field of a scheme.
+  fields, and `DiscretizedModel::with_fields` defines those of a scheme.
 - `FieldSupport`, in `discretization`: where the unknowns of a field live
   ([#235](https://github.com/biface/oxiflow/issues/235)), on the nodes of a
   mesh, on unknowns with a position (`NodalSupport`: midpoints, faces, nodes

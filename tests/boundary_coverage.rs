@@ -161,7 +161,7 @@ fn a_scheme_does_not_close_into_a_ring_ends_that_have_conditions() {
         let scheme = Arc::new(FVUpwindFlux::new(1.0, 0.0, FluxBoundary::Periodic));
         let mut model = DiscretizedModel::new(scheme, Arc::clone(&grid), "advection");
         if defined {
-            model = model.with_field(temperature());
+            model = model.with_fields(vec![temperature()]);
         }
         let mut domain = Domain::new("pipe", Box::new(model), Box::new(grid));
         if defined {

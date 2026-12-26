@@ -187,8 +187,8 @@ pub trait PhysicalModel: RequiresContext + Send + Sync {
     /// does, [`CompositeModel`](crate::model::CompositeModel) requires the
     /// same definitions from all its contributions, and
     /// [`DiscretizedModel`](crate::model::DiscretizedModel), which wraps a
-    /// scheme, takes the definition of its field from
-    /// [`with_field`](crate::model::DiscretizedModel::with_field).
+    /// scheme, takes the definitions of its fields from
+    /// [`with_fields`](crate::model::DiscretizedModel::with_fields).
     fn fields(&self) -> Vec<FieldDefinition> {
         vec![]
     }
