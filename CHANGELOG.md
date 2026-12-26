@@ -211,6 +211,14 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#238](https://github.com/biface/oxiflow/issues/238)). A
   `FiniteElementMesh` implemented outside the crate overrides it to be
   exported.
+- `Expression`, in the new module `expression`: a function of position and
+  time written as a tree of operations, which a file can describe with the
+  `serde` feature ([DD-072](https://github.com/biface/oxiflow/issues/215),
+  [#275](https://github.com/biface/oxiflow/issues/275)). It computes with the
+  functions of `f64` and gives the bits of the equivalent closure. An
+  operation without a finite value is an error that names it, and tells what
+  is not defined (1/0) from what exceeds an `f64` (exp 710). The boundary and
+  initial conditions do not take an expression yet.
 
 ### Changed
 
@@ -318,6 +326,10 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     fields, one per quantity, no longer the columns of one `VectorField`; the
     walls and the open ends are conditions of the domains, and the interface
     of the coupling covers the lip of the channel
+- **Breaking:** `OxiflowError` is `#[non_exhaustive]` and gains the variant
+  `Expression` ([#275](https://github.com/biface/oxiflow/issues/275)). A
+  `match` on it outside the crate needs a wildcard arm; later variants will no
+  longer break it.
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 

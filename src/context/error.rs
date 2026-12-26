@@ -14,12 +14,16 @@
 //! makes every failure case a first-class type.
 
 use crate::context::variable::ContextVariable;
+use crate::expression::ExpressionError;
 
 /// Typed error enum for all oxiflow engine failures.
 ///
 /// Each variant corresponds to a distinct, matchable failure mode.
 /// The `source` field in `ComputationFailed` preserves the original error
 /// for error-chain display while keeping the variant matchable.
+///
+/// The enum is `#[non_exhaustive]`: a `match` outside the crate needs a
+/// wildcard arm, and a new variant does not break it.
 ///
 /// # Serialisation
 ///
@@ -44,6 +48,7 @@ use crate::context::variable::ContextVariable;
 /// };
 /// assert!(matches!(err, OxiflowError::TypeMismatch { .. }));
 /// ```
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum OxiflowError {
     /// No calculator registered for the required variable.
@@ -176,6 +181,12 @@ pub enum OxiflowError {
     /// only produced under specific features.
     #[error("no GPU adapter available (gpu feature enabled but no compatible device found)")]
     GpuUnavailable,
+
+    /// An [`Expression`](crate::expression::Expression) has no value at the
+    /// point, or reads a coordinate the mesh does not have
+    /// ([DD-072](https://github.com/biface/oxiflow/issues/215)).
+    #[error("expression error: {0}")]
+    Expression(ExpressionError),
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

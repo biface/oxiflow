@@ -88,6 +88,8 @@
 //!   [`context::OxiflowError`], [`context::ComputeContext`], [`context::ContextCalculator`]
 //! - [`discretization`] — [`discretization::Discretization`], where the unknowns of a
 //!   field live, ancestor of `Mesh`
+//! - [`expression`] — [`expression::Expression`], a function of position and time
+//!   written as data
 //! - [`mesh`]      — [`mesh::Mesh`] trait (INV-1) and [`mesh::UniformGrid1D`] (J1)
 //! - [`model`]     — [`model::RequiresContext`] and [`model::PhysicalModel`]
 //! - [`solver`]    — [`solver::Scenario`], [`solver::SolverConfiguration`],
@@ -163,6 +165,7 @@ pub mod boundary;
 pub mod context;
 pub mod coupling;
 pub mod discretization;
+pub mod expression;
 pub mod mesh;
 pub mod model;
 pub mod operators;
