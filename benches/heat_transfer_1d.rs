@@ -82,8 +82,8 @@ fn expression(name: &str) -> Expression {
 /// its crossover is an upper bound for a closed-form coefficient; the
 /// layered profile shows how the crossover moves when the function costs
 /// more. Each runs a second time as an [`Expression`]
-/// (`graded_expression`, `layered_expression`), which costs more per node: its
-/// crossover shows whether one default suits both forms
+/// (`graded_expression`, `layered_expression`), which costs more per node and
+/// has its own default, 10 000 nodes
 /// ([#278](https://github.com/biface/oxiflow/issues/278)). They feed the
 /// dispatch charts of [DA-048](https://github.com/biface/oxiflow/issues/140);
 /// the default threshold (100 000 nodes) stays indicative.

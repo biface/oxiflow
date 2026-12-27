@@ -60,21 +60,42 @@ use crate::model::traits::RequiresContext;
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
 
-/// Default Rayon dispatch threshold of [`CoefficientField`], in nodes — an
-/// indicative value. One node costs one call of the user function, so the
-/// crossover moves with that function. Measured by
-/// `benches/heat_transfer_1d.rs`'s `coefficient_dispatch` on the design
-/// machine (12 logical cores) for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)): with the cheapest
-/// function measured, the graded profile of the example, parallel is 2.4×
-/// slower at 10 000 nodes and 0.79× the sequential time at 100 000; with a
-/// costlier one, the layered profile, it already wins at 10 000 (0.89×).
-/// The default follows the cheapest function; an expression costs more per
-/// node than its closure, so its crossover comes earlier. Measure the crossover on the
-/// target function and mesh, and set it with
-/// [`CoefficientField::with_parallel_threshold`].
+/// Default Rayon dispatch threshold of a [`CoefficientField`] given by a
+/// function, in nodes — an indicative value. One node costs one call of the
+/// function, so the crossover moves with it.
+///
+/// Measured by `benches/heat_transfer_1d.rs`'s `coefficient_dispatch` on the
+/// design machine (12 logical cores) for v0.11.0
+/// ([#278](https://github.com/biface/oxiflow/issues/278)), as parallel time
+/// over sequential time:
+///
+/// | Nodes | 1 000 | 10 000 | 100 000 |
+/// |---|---|---|---|
+/// | graded profile | 24 | 4.3 | 1.14 |
+/// | layered profile | 11 | 1.7 | 0.64 |
+///
+/// The graded profile, the cheapest function measured, crosses between
+/// 100 000 and a million nodes, the layered one between 10 000 and 100 000:
+/// the default is a compromise. Measure the crossover on the target function
+/// and mesh, and set it with [`CoefficientField::with_parallel_threshold`].
 #[cfg(feature = "parallel")]
 pub(crate) fn default_parallel_threshold() -> usize {
     100_000
+}
+
+/// [`default_parallel_threshold`] of a coefficient given by an expression,
+/// which costs more per node than its closure: 44 ns against 4 ns for the
+/// graded profile. From the same run:
+///
+/// | Nodes | 1 000 | 10 000 | 100 000 |
+/// |---|---|---|---|
+/// | graded profile | 3.4 | 0.67 | 0.36 |
+/// | layered profile | 1.6 | 0.55 | 0.36 |
+///
+/// An expression of a few terms costs less than these two, and crosses later.
+#[cfg(feature = "parallel")]
+fn default_expression_threshold() -> usize {
+    10_000
 }
 
 /// Space-time coefficient function, as stored by [`CoefficientField::of_x_t`].
@@ -291,10 +312,11 @@ impl CoefficientField {
     /// [DA-048](https://github.com/biface/oxiflow/issues/140)). It governs c(x, t); c(x) has already been evaluated. Only
     /// exists when the crate is built with the `parallel` feature.
     ///
-    /// The default suits the cheapest closures. A node costs more with an
-    /// expression ([`from_expression`](Self::from_expression)), so a lower
-    /// threshold can pay: `cargo bench --features parallel --bench
-    /// oxiflow_parallel -- coefficient_dispatch` measures both forms.
+    /// The default is 100 000 nodes for a function, and 10 000 for an
+    /// expression ([`from_expression`](Self::from_expression)), which costs
+    /// more per node. Both are indicative: `cargo bench --features parallel
+    /// --bench oxiflow_parallel -- coefficient_dispatch` measures the two forms
+    /// on the machine at hand.
     ///
     /// # Panics
     ///
@@ -319,11 +341,20 @@ impl CoefficientField {
 
     /// Returns the effective Rayon dispatch threshold, in nodes: the
     /// configured override if one was set, otherwise an indicative default
-    /// of 100 000 to be replaced by a measured value. Only exists when the
-    /// crate is built with the `parallel` feature.
+    /// to be replaced by a measured value: 10 000 for an expression that reads
+    /// the time, 100 000 for a function. A coefficient c(x), already
+    /// evaluated, makes no use of it. Only exists when the crate is built with
+    /// the `parallel` feature.
     #[cfg(feature = "parallel")]
     pub fn parallel_threshold(&self) -> usize {
-        self.parallel_threshold.get(default_parallel_threshold())
+        let default = match self.source {
+            Source::SpaceTime {
+                expression: Some(_),
+                ..
+            } => default_expression_threshold(),
+            _ => default_parallel_threshold(),
+        };
+        self.parallel_threshold.get(default)
     }
 
     /// Whether `n` nodes are evaluated through Rayon: `n >= threshold`, as
@@ -342,7 +373,8 @@ impl CoefficientField {
     }
 }
 
-/// The field of a coefficient c(x), dispatched on the default threshold.
+/// The field of a coefficient c(x), dispatched on the default threshold of its
+/// form.
 fn evaluate_once<F>(
     mesh: &dyn Mesh,
     name: &str,
@@ -353,7 +385,11 @@ where
     F: Fn(&[f64]) -> f64 + Sync,
 {
     #[cfg(feature = "parallel")]
-    let parallel = mesh.n_dof() >= default_parallel_threshold();
+    let parallel = mesh.n_dof()
+        >= match expression {
+            Some(_) => default_expression_threshold(),
+            None => default_parallel_threshold(),
+        };
     #[cfg(not(feature = "parallel"))]
     let parallel = false;
 
@@ -914,6 +950,20 @@ mod tests {
                 matches!(&err, OxiflowError::InvalidDomain(m) if m.contains("'k'")),
                 "{err}"
             );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn an_expression_has_a_lower_default_threshold_than_a_function() {
+        let wave = x() * Expression::Time;
+        let expressed = CoefficientField::from_expression(grid(5), "k", wave).unwrap();
+        let closure = CoefficientField::of_x_t(grid(5), "k", |x, t| x[0] * t);
+        assert_eq!(expressed.parallel_threshold(), 10_000);
+        assert_eq!(closure.parallel_threshold(), 100_000);
+        // The override holds for both forms.
+        for field in [expressed, closure] {
+            assert_eq!(field.with_parallel_threshold(7).parallel_threshold(), 7);
         }
     }
 

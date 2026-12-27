@@ -250,7 +250,8 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   evaluated once if the expression does not read the time, at each new time
   otherwise, and gives the field of the equivalent closure bit for bit. A node
   where the expression has no value is reported with the coefficient, the
-  position and the time.
+  position and the time. With the `parallel` feature, it is evaluated in
+  parallel from 10 000 nodes by default, against 100 000 for a function.
 - `MeshSpec` describes the meshes of triangles and of tetrahedra, with the
   regions of their boundary and the names of these regions
   (`UnstructuredMesh2D`, `TetrahedralMesh3D`, `FacetGroupSpec`), and the
