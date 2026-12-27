@@ -243,6 +243,8 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   snapshot for instance, takes precedence over the expression. An expression
   that has no value somewhere is refused before the first step, with the field,
   the position and the time.
+- `InitialStateSpec::Expression` gives the initial expression of a domain in a
+  configuration file ([#277](https://github.com/biface/oxiflow/issues/277)).
 - `PhysicalModel::prescribed_state` tells the engine that the state of a model
   is prescribed from outside its physics
   ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a

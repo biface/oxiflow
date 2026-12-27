@@ -22,6 +22,7 @@ use crate::discretization::support::{BoundSupport, BoundSupports};
 use crate::discretization::{FieldSupport, FieldSupports};
 use crate::expression::Expression;
 use crate::mesh::{BoundaryRegion, Discretization, Mesh, MeshSpec, UniformGrid1D};
+use crate::model::spec::InitialSource;
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
 use crate::solver::initialisation::{initial_state, InitialExpression};
@@ -358,8 +359,8 @@ impl Domain {
 /// A `DomainSpec` is consumed once, by `TryFrom<DomainSpec> for Domain`:
 /// the mesh is built once and shared between the domain and the model that
 /// needs it (a flux scheme), the model is wrapped in a
-/// [`PrescribedInitialState`] when `initial_state` is given, and the domain
-/// is checked against its mesh as [`Scenario::validate`] would. `Domain`
+/// [`PrescribedInitialState`] when `initial_state` gives values (an
+/// expression is given to the domain instead), and the domain is checked against its mesh as [`Scenario::validate`] would. `Domain`
 /// itself stays non-serialisable ([DT-025](https://github.com/biface/oxiflow/issues/66)):
 /// the spec is the external form, never a serialised domain.
 ///
@@ -469,7 +470,11 @@ impl TryFrom<DomainSpec> for Domain {
     /// - `OxiflowError::InvalidDomain` if a boundary condition cannot act on
     ///   the mesh ([`BoundaryCondition::check_on`]);
     /// - `OxiflowError::InvalidDomain` if the initial state does not have one
-    ///   value per node of the mesh.
+    ///   value per node of the mesh, or is an expression that reads a
+    ///   coordinate the mesh does not have;
+    /// - `OxiflowError::Expression` if the initial expression has no value at
+    ///   a node. One that reads the time is evaluated when the run starts,
+    ///   since the start time belongs to the [`Scenario`].
     fn try_from(spec: DomainSpec) -> Result<Self, OxiflowError> {
         let grid = match spec.mesh {
             MeshSpec::UniformGrid1D {
@@ -479,9 +484,20 @@ impl TryFrom<DomainSpec> for Domain {
             } => Arc::new(UniformGrid1D::new(n_points, x_start, x_end)?),
         };
         let mut model = spec.model.into_model(Arc::clone(&grid));
-        if let Some(initial_state) = spec.initial_state {
-            let state = initial_state.into_state(grid.n_dof());
-            model = Box::new(PrescribedInitialState::new(model, state));
+        let mut initial_expressions = vec![];
+        let mut starts_from_time = false;
+        match spec.initial_state.map(|s| s.into_source(grid.n_dof())) {
+            Some(InitialSource::State(state)) => {
+                model = Box::new(PrescribedInitialState::new(model, state));
+            }
+            Some(InitialSource::Expression(expression)) => {
+                starts_from_time = expression.reads_time();
+                initial_expressions.push(InitialExpression {
+                    field: None,
+                    components: vec![expression],
+                });
+            }
+            None => {}
         }
         let boundary_conditions = spec
             .boundary_conditions
@@ -494,7 +510,7 @@ impl TryFrom<DomainSpec> for Domain {
             mesh: grid,
             boundary_conditions,
             bound_supports: BoundSupports::default(),
-            initial_expressions: vec![],
+            initial_expressions,
         };
         check_mesh(&domain)?;
         for condition in &domain.boundary_conditions {
@@ -502,7 +518,12 @@ impl TryFrom<DomainSpec> for Domain {
                 .check_on(domain.mesh.as_ref())
                 .map_err(|error| in_domain(&domain.id, error))?;
         }
-        initial_state(&domain, 0.0)?;
+        match initial_state(&domain, 0.0) {
+            // It may have a value at the start time of the scenario.
+            Err(OxiflowError::Expression { .. }) if starts_from_time => {}
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
         Ok(domain)
     }
 }

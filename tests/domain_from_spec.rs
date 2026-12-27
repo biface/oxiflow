@@ -14,7 +14,7 @@ use oxiflow::{
     boundary::{BoundaryConditionSpec, BoundaryValueSpec, Dirichlet},
     context::{calculators::Interpolation, error::OxiflowError, value::ContextValue},
     expression::Expression,
-    mesh::{BoundaryRegion, FaceSide, MeshSpec, UniformGrid1D},
+    mesh::{BoundaryRegion, FaceSide, Mesh, MeshSpec, UniformGrid1D},
     model::{DiscretizedModel, InitialStateSpec, ModelSpec, PrescribedInitialState},
     operators::{fv::FVUpwindFlux, FluxBoundary, FluxBoundarySpec, FluxSchemeSpec},
     solver::{
@@ -110,7 +110,11 @@ fn ramp_in_code() -> Result<Domain, OxiflowError> {
 }
 
 fn run(domain: Domain) -> Result<Vec<ContextValue>, OxiflowError> {
-    let scenario = Scenario::multi(vec![domain])?;
+    run_from(domain, 0.0)
+}
+
+fn run_from(domain: Domain, t_start: f64) -> Result<Vec<ContextValue>, OxiflowError> {
+    let scenario = Scenario::multi(vec![domain])?.with_t_start(t_start);
     let config = SolverConfiguration::new(
         TimeConfiguration::new(T_END, StepControl::Fixed { dt: DT }),
         IntegratorKind::Euler,
@@ -169,6 +173,80 @@ fn an_initial_state_of_the_wrong_length_is_refused() {
     assert!(message.contains("3 rows"), "{message}");
 }
 
+/// A wave sin(2πx)·(1 + t), as an expression and as its closure.
+fn wave() -> (Expression, impl Fn(f64, f64) -> f64) {
+    use std::f64::consts::TAU;
+    let expression = (TAU * Expression::Coord(0)).sin() * (1.0 + Expression::Time);
+    (expression, |x, t| (TAU * x).sin() * (1.0 + t))
+}
+
+fn spec_starting_from(expression: Expression) -> DomainSpec {
+    ramp_spec(tabulated_ramp()).with_initial_state(InitialStateSpec::Expression(expression))
+}
+
+#[test]
+fn an_initial_expression_runs_as_the_state_computed_in_code() -> Result<(), OxiflowError> {
+    let (expression, closure) = wave();
+    let t_start = 0.25;
+    let grid = UniformGrid1D::new(N_POINTS, 0.0, 1.0)?;
+    let state = DVector::from_fn(N_POINTS, |i, _| closure(grid.coordinates(i)[0], t_start));
+    let mut in_code = ramp_in_code()?;
+    in_code.model = Box::new(PrescribedInitialState::new(
+        in_code.model,
+        ContextValue::ScalarField(state.clone()),
+    ));
+
+    let from_spec = Domain::try_from(spec_starting_from(expression))?;
+    let states = run_from(from_spec, t_start)?;
+    // The conditions hold the two ends from the first state on.
+    let interior = 1..N_POINTS - 1;
+    let start = states[0].as_scalar_field()?;
+    assert_eq!(
+        start.as_slice()[interior.clone()],
+        state.as_slice()[interior]
+    );
+    assert!(states.len() > 10);
+    assert_eq!(states, run_from(in_code, t_start)?);
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_replaces_the_initial_expression_of_a_file() -> Result<(), OxiflowError> {
+    let mut domain = Domain::try_from(spec_starting_from(wave().0))?;
+    let snapshot = ContextValue::ScalarField(DVector::from_element(N_POINTS, 0.5));
+    domain.model = Box::new(PrescribedInitialState::new(domain.model, snapshot));
+    // On a node that no condition holds.
+    assert_eq!(run(domain)?[0].as_scalar_field()?[1], 0.5);
+    Ok(())
+}
+
+#[test]
+fn an_initial_expression_is_checked_when_the_domain_is_built() {
+    let build = |expression| Domain::try_from(spec_starting_from(expression));
+    let Err(OxiflowError::InvalidDomain(message)) = build(Expression::Coord(1)) else {
+        panic!("coordinate 1 of a 1D grid must be refused");
+    };
+    assert!(message.contains("'column'"), "{message}");
+    // ln x has no value on the first node.
+    assert!(matches!(
+        build(Expression::Coord(0).ln()),
+        Err(OxiflowError::Expression { .. })
+    ));
+}
+
+#[test]
+fn an_initial_expression_without_a_value_at_zero_can_start_later() -> Result<(), OxiflowError> {
+    // 1/t: refused by a run that starts at 0, not before.
+    let spec = || spec_starting_from(1.0 / Expression::Time);
+    let states = run_from(Domain::try_from(spec())?, 0.25)?;
+    assert_eq!(states[0].as_scalar_field()?[1], 4.0);
+    assert!(matches!(
+        run(Domain::try_from(spec())?),
+        Err(OxiflowError::Expression { .. })
+    ));
+    Ok(())
+}
+
 #[test]
 fn an_unordered_tabulated_value_is_refused() {
     let spec =
@@ -201,9 +279,13 @@ fn a_domain_reads_from_a_configuration_file() -> Result<(), OxiflowError> {
                                    "feed_variable": { "External": { "name": "feed" } } } },
             { "DanckwertsOutlet": {} }
         ],
-        "initial_state": { "Uniform": 0.0 }
+        "initial_state": { "Expression": { "Mul": [ { "Constant": 2.0 }, { "Coord": 0 } ] } }
     }"#;
     let spec: DomainSpec = serde_json::from_str(json).expect("valid configuration");
+    assert_eq!(
+        spec.initial_state,
+        Some(InitialStateSpec::Expression(2.0 * Expression::Coord(0)))
+    );
     let domain = Domain::try_from(spec)?;
     assert_eq!(domain.id.to_string(), "column");
     assert_eq!(domain.mesh.n_dof(), 200);
