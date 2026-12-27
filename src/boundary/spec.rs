@@ -25,6 +25,7 @@ use super::value::PrescribedValue;
 use super::BoundaryCondition;
 use crate::context::calculators::tabulated::{Interpolation, TabulatedSeries};
 use crate::context::error::OxiflowError;
+use crate::context::variable::ContextVariable;
 use crate::expression::Expression;
 use crate::mesh::{BoundaryRegionSpec, Mesh};
 use std::sync::Arc;
@@ -82,8 +83,7 @@ pub type TimeFunctionSpec = BoundaryValueSpec;
 /// ```
 ///
 /// A region is given by its name or by its variant; see
-/// [`BoundaryRegionSpec`]. The Danckwerts conditions, which read their own
-/// fields, take the variant only.
+/// [`BoundaryRegionSpec`].
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
@@ -118,12 +118,24 @@ pub enum BoundaryConditionSpec {
         /// Boundary region the condition acts on.
         region: BoundaryRegionSpec,
     },
-    /// A [`DanckwertsInlet`], given by its own fields; `region` defaults to
-    /// the lower face of axis 0.
-    DanckwertsInlet(DanckwertsInlet),
-    /// A [`DanckwertsOutlet`], given by its own fields; `region` defaults to
-    /// the upper face of axis 0.
-    DanckwertsOutlet(DanckwertsOutlet),
+    /// A [`DanckwertsInlet`] on `region`.
+    DanckwertsInlet {
+        /// Axial dispersion coefficient.
+        dispersion: f64,
+        /// Interstitial velocity.
+        velocity: f64,
+        /// Context variable that holds the feed concentration.
+        feed_variable: ContextVariable,
+        /// Boundary region the condition acts on; the lower face of axis 0 if
+        /// it is not given.
+        region: Option<BoundaryRegionSpec>,
+    },
+    /// A [`DanckwertsOutlet`] on `region`.
+    DanckwertsOutlet {
+        /// Boundary region the condition acts on; the upper face of axis 0 if
+        /// it is not given.
+        region: Option<BoundaryRegionSpec>,
+    },
     /// An [`InjectionInlet`] following `profile`.
     InjectionInlet {
         /// Injection profile in time.
@@ -163,8 +175,25 @@ impl BoundaryConditionSpec {
                 gamma.into_value()?,
             )),
             Self::Outflow { region } => Box::new(Outflow::new(region.on(mesh)?)),
-            Self::DanckwertsInlet(inlet) => Box::new(inlet),
-            Self::DanckwertsOutlet(outlet) => Box::new(outlet),
+            Self::DanckwertsInlet {
+                dispersion,
+                velocity,
+                feed_variable,
+                region,
+            } => {
+                let inlet = DanckwertsInlet::new(dispersion, velocity, feed_variable);
+                Box::new(match region {
+                    Some(region) => inlet.on(region.on(mesh)?),
+                    None => inlet,
+                })
+            }
+            Self::DanckwertsOutlet { region } => {
+                let outlet = DanckwertsOutlet::new();
+                Box::new(match region {
+                    Some(region) => outlet.on(region.on(mesh)?),
+                    None => outlet,
+                })
+            }
             Self::InjectionInlet { profile } => Box::new(InjectionInlet::new(profile)),
         })
     }
@@ -280,12 +309,13 @@ mod tests {
             BoundaryConditionSpec::Outflow {
                 region: LOWER.into(),
             },
-            BoundaryConditionSpec::DanckwertsInlet(DanckwertsInlet::new(
-                1e-3,
-                0.1,
-                crate::context::variable::ContextVariable::Time,
-            )),
-            BoundaryConditionSpec::DanckwertsOutlet(DanckwertsOutlet::new()),
+            BoundaryConditionSpec::DanckwertsInlet {
+                dispersion: 1e-3,
+                velocity: 0.1,
+                feed_variable: ContextVariable::Time,
+                region: Some(LOWER.into()),
+            },
+            BoundaryConditionSpec::DanckwertsOutlet { region: None },
             BoundaryConditionSpec::InjectionInlet {
                 profile: TemporalInjection::SustainedStep {
                     start: 0.0,
@@ -333,25 +363,63 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn danckwerts_conditions_read_their_own_fields_and_default_regions() {
-        let read = |json: &str| serde_json::from_str::<BoundaryConditionSpec>(json).unwrap();
-        let BoundaryConditionSpec::DanckwertsInlet(inlet) = read(
-            r#"{ "DanckwertsInlet": { "dispersion": 1e-6, "velocity": 1e-3, "feed_variable": { "External": { "name": "feed" } } } }"#,
-        ) else {
-            panic!("expected an inlet");
+    fn danckwerts_conditions_read_their_parameters_and_their_region() {
+        use crate::boundary::BoundaryData;
+        use crate::context::{compute::ComputeContext, value::ContextValue};
+
+        let upper = BoundaryRegion::Face {
+            axis: 0,
+            side: FaceSide::Upper,
         };
-        assert_eq!(inlet.region, LOWER);
-        assert_eq!(inlet.velocity, 1e-3);
-        let BoundaryConditionSpec::DanckwertsOutlet(outlet) = read(r#"{ "DanckwertsOutlet": {} }"#)
-        else {
-            panic!("expected an outlet");
+        let condition = |json: &str| {
+            let spec: BoundaryConditionSpec = serde_json::from_str(json).unwrap();
+            spec.into_condition(&grid())
         };
+        let inlet = |region: &str| {
+            condition(&format!(
+                r#"{{ "DanckwertsInlet": {{ "dispersion": 1e-6, "velocity": 1e-3,
+                "feed_variable": {{ "External": {{ "name": "feed" }} }}{region} }} }}"#
+            ))
+        };
+        let outlet =
+            |region: &str| condition(&format!(r#"{{ "DanckwertsOutlet": {{ {region} }} }}"#));
+        for (read, expected) in [
+            (inlet(""), LOWER),
+            (inlet(r#", "region": "x_max""#), upper),
+            (
+                inlet(r#", "region": { "Face": { "axis": 0, "side": "Upper" } }"#),
+                upper,
+            ),
+            (outlet(""), upper),
+            (outlet(r#""region": "x_min""#), LOWER),
+            (
+                outlet(r#""region": { "Face": { "axis": 0, "side": "Lower" } }"#),
+                LOWER,
+            ),
+        ] {
+            assert_eq!(read.unwrap().region(), Some(expected));
+        }
+        assert!(matches!(
+            inlet(r#", "region": "inlet""#),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+        assert!(matches!(
+            outlet(r#""region": "outlet""#),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+
+        let feed = ContextVariable::External {
+            name: "feed".into(),
+        };
+        let mut ctx = ComputeContext::new(0.0, 0.1);
+        ctx.insert(feed, ContextValue::Scalar(2.0));
         assert_eq!(
-            outlet.region,
-            BoundaryRegion::Face {
-                axis: 0,
-                side: FaceSide::Upper
-            }
+            inlet("").unwrap().data(&[0.0], &ctx).unwrap(),
+            Some(BoundaryData::Robin {
+                alpha: 1e-3,
+                beta: 1e-6,
+                gamma: 1e-3 * 2.0
+            })
         );
     }
 
