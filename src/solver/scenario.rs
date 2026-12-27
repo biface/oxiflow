@@ -20,10 +20,11 @@ use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
 use crate::discretization::support::{BoundSupport, BoundSupports};
 use crate::discretization::{FieldSupport, FieldSupports};
+use crate::expression::Expression;
 use crate::mesh::{BoundaryRegion, Discretization, Mesh, MeshSpec, UniformGrid1D};
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
-use crate::solver::initialisation::initial_state;
+use crate::solver::initialisation::{initial_state, InitialExpression};
 use crate::solver::prepared::domain_conditions;
 
 // ── DomainId ──────────────────────────────────────────────────────────────────
@@ -109,6 +110,8 @@ pub struct Domain {
     /// Supports bound to the fields of the model, by name; the nodes of the
     /// mesh for the others.
     bound_supports: BoundSupports,
+    /// Expressions the fields start from, in the order of the calls.
+    initial_expressions: Vec<InitialExpression>,
 }
 
 impl Domain {
@@ -130,6 +133,7 @@ impl Domain {
             mesh: Arc::from(mesh),
             boundary_conditions: vec![],
             bound_supports: BoundSupports::default(),
+            initial_expressions: vec![],
         }
     }
 
@@ -201,6 +205,98 @@ impl Domain {
     /// engine places in each [`ComputeContext`](crate::context::ComputeContext).
     pub fn supports(&self) -> FieldSupports {
         FieldSupports::from_parts(Arc::clone(&self.mesh), self.bound_supports.clone())
+    }
+
+    /// Starts the only field of the domain from `value`, a function u₀(x, t)
+    /// written as data ([DD-072](https://github.com/biface/oxiflow/issues/215)),
+    /// instead of the initial condition of the model.
+    ///
+    /// It is evaluated at the position of each unknown of the support of the
+    /// field, and at the time the run starts: the same expression describes
+    /// the state on any mesh, in 1D, 2D or 3D. For a model that defines no
+    /// field ([`PhysicalModel::fields`]), the state is a `ScalarField` on the
+    /// nodes of the mesh. For one that defines several, use
+    /// [`with_field_initial_expression`](Self::with_field_initial_expression).
+    ///
+    /// A state prescribed by [`PrescribedInitialState`], a snapshot for
+    /// instance, takes precedence over the expression.
+    ///
+    /// The expression is checked with the initial state, by
+    /// [`Scenario::validate`] and by the solvers: a coordinate the mesh does
+    /// not have is an `OxiflowError::InvalidDomain`, a point where the
+    /// expression has no value an `OxiflowError::Expression` that gives the
+    /// position and the time.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use oxiflow::expression::Expression;
+    /// use oxiflow::mesh::UniformGrid1D;
+    /// use oxiflow::solver::{initialisation::initial_state, Domain};
+    /// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError};
+    /// # use oxiflow::model::{PhysicalModel, RequiresContext};
+    /// # struct Heat;
+    /// # impl RequiresContext for Heat {
+    /// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+    /// # }
+    /// # impl PhysicalModel for Heat {
+    /// #     fn compute_physics(&self, state: &ContextValue, _: &ComputeContext)
+    /// #         -> Result<ContextValue, OxiflowError> { Ok(state.clone()) }
+    /// #     fn name(&self) -> &str { "heat" }
+    /// # }
+    /// let grid = UniformGrid1D::new(3, 0.0, 1.0)?;
+    /// let bar = Domain::new("bar", Box::new(Heat), Box::new(grid))
+    ///     .with_initial_expression(300.0 + 10.0 * Expression::Coord(0));
+    ///
+    /// let start = initial_state(&bar, 0.0)?;
+    /// assert_eq!(start.as_scalar_field()?.as_slice(), &[300.0, 305.0, 310.0]);
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    pub fn with_initial_expression(mut self, value: impl Into<Expression>) -> Self {
+        self.initial_expressions.push(InitialExpression {
+            field: None,
+            components: vec![value.into()],
+        });
+        self
+    }
+
+    /// Starts the field `field` of the model from `components`, one
+    /// expression per component of the field; see
+    /// [`with_initial_expression`](Self::with_initial_expression).
+    ///
+    /// The fields without an expression keep the initial condition of the
+    /// model. A field the model does not define, one given twice and a wrong
+    /// number of components are each an `OxiflowError::InvalidDomain`, found
+    /// with the initial state.
+    ///
+    /// # Examples
+    ///
+    /// A pressure pulse in a pipe, the velocity being at rest:
+    ///
+    /// ```rust
+    /// # use oxiflow::expression::Expression;
+    /// # use oxiflow::solver::Domain;
+    /// # fn start(pipe: Domain) -> Domain {
+    /// let x = Expression::Coord(0);
+    /// pipe.with_field_initial_expression("pressure", [(-(x - 0.5).powi(2) / 0.01).exp()])
+    ///     .with_field_initial_expression("velocity", [0.0.into()])
+    /// # }
+    /// ```
+    pub fn with_field_initial_expression(
+        mut self,
+        field: impl Into<Cow<'static, str>>,
+        components: impl IntoIterator<Item = Expression>,
+    ) -> Self {
+        self.initial_expressions.push(InitialExpression {
+            field: Some(field.into()),
+            components: components.into_iter().collect(),
+        });
+        self
+    }
+
+    /// The initial expressions, in the order of the calls.
+    pub(crate) fn initial_expressions(&self) -> &[InitialExpression] {
+        &self.initial_expressions
     }
 
     /// Attaches boundary conditions to this domain.
@@ -398,6 +494,7 @@ impl TryFrom<DomainSpec> for Domain {
             mesh: grid,
             boundary_conditions,
             bound_supports: BoundSupports::default(),
+            initial_expressions: vec![],
         };
         check_mesh(&domain)?;
         for condition in &domain.boundary_conditions {

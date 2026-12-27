@@ -205,6 +205,12 @@ impl PhysicalModel for CompositeModel {
         self.operators[0].initial_condition(field)
     }
 
+    /// The prescribed state of the first contribution, as for
+    /// `initial_state`.
+    fn prescribed_state(&self) -> Option<&ContextValue> {
+        self.operators[0].prescribed_state()
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

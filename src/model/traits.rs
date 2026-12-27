@@ -167,6 +167,23 @@ pub trait PhysicalModel: RequiresContext + Send + Sync {
         None
     }
 
+    /// The state the run starts from, when it is prescribed from outside the
+    /// physics of the model: a snapshot, or a state computed elsewhere.
+    ///
+    /// It takes precedence over every other source, the expressions of the
+    /// domain included; see
+    /// [`solver::initialisation`](crate::solver::initialisation).
+    /// [`PrescribedInitialState`](crate::model::PrescribedInitialState) is
+    /// the way to prescribe one: a physical model keeps the default, `None`.
+    ///
+    /// # Decorators
+    ///
+    /// A model that wraps another `PhysicalModel` must forward this method,
+    /// or an expression of the domain would replace the prescribed state.
+    fn prescribed_state(&self) -> Option<&ContextValue> {
+        None
+    }
+
     /// Human-readable identifier for logging and `SimulationResult` metadata.
     fn name(&self) -> &str;
 

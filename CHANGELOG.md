@@ -219,8 +219,7 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [#275](https://github.com/biface/oxiflow/issues/275)). It computes with the
   functions of `f64` and gives the bits of the equivalent closure. An
   operation without a finite value is an error that names it, and tells what
-  is not defined (1/0) from what exceeds an `f64` (exp 710). The initial
-  conditions do not take an expression yet.
+  is not defined (1/0) from what exceeds an `f64` (exp 710).
 - `Dirichlet::from_expression`, `Neumann::from_expression` and
   `Robin::from_expression` take the value, the flux or the right-hand side as
   an `Expression` of position and time, so that it can vary along a side of a
@@ -235,6 +234,19 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an expression that reads a coordinate the mesh does not have is refused
   there. It accepts every mesh by default; a condition that wraps another one
   must forward it.
+- `Domain::with_initial_expression` and `with_field_initial_expression` start a
+  field from an `Expression`, one per component, instead of the initial
+  condition of the model ([#277](https://github.com/biface/oxiflow/issues/277)).
+  It is evaluated at the unknowns of the support of the field, so that the same
+  expression describes the state on any mesh. A field without one keeps the
+  start of the model, and a state prescribed by `PrescribedInitialState`, a
+  snapshot for instance, takes precedence over the expression. An expression
+  that has no value somewhere is refused before the first step, with the field,
+  the position and the time.
+- `PhysicalModel::prescribed_state` tells the engine that the state of a model
+  is prescribed from outside its physics
+  ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a
+  model that wraps another one must forward it.
 
 ### Changed
 

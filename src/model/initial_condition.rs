@@ -178,6 +178,11 @@ impl PhysicalModel for PrescribedInitialState {
         self.state.clone()
     }
 
+    /// The state given to [`new`](Self::new).
+    fn prescribed_state(&self) -> Option<&ContextValue> {
+        Some(&self.state)
+    }
+
     /// `None`: the prescribed state takes precedence over the condition of
     /// the wrapped model.
     fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
