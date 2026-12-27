@@ -103,7 +103,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the support of each field; a state prescribed by `PrescribedInitialState`
   takes precedence over it, and it takes precedence over
   `PhysicalModel::initial_state`, which now has a default for the models that
-  give a condition.
+  give a condition. The function returns a `Result`, so that a condition that
+  has no value somewhere stops the run before its first step
+  ([#277](https://github.com/biface/oxiflow/issues/277)).
 - `Solver::complete_initial_state`, run once on the initial state, for the
   integrators that compute the values of algebraic fields. The default
   refuses a model that defines one: every integrator of this version does.

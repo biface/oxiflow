@@ -244,7 +244,10 @@ impl PhysicalModel for Column {
     }
 
     fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
-        Some(Box::new(|_x, _t, out| out.fill(1.0)))
+        Some(Box::new(|_x, _t, out| {
+            out.fill(1.0);
+            Ok(())
+        }))
     }
 
     fn compute_physics(

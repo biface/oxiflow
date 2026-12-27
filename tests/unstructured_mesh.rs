@@ -48,7 +48,10 @@ impl PhysicalModel for Relaxation {
     }
 
     fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
-        Some(Box::new(|x, _t, out| out[0] = x.iter().sum()))
+        Some(Box::new(|x, _t, out| {
+            out[0] = x.iter().sum();
+            Ok(())
+        }))
     }
 
     fn name(&self) -> &str {

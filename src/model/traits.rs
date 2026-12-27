@@ -58,8 +58,12 @@ pub trait RequiresContext {
 /// Value of a field at a position and a time: `(x, t, out)`, with one entry
 /// of `x` per spatial dimension and one of `out` per component of the field.
 ///
-/// Returned by [`PhysicalModel::initial_condition`].
-pub type PointwiseField<'a> = Box<dyn Fn(&[f64], f64, &mut [f64]) + Send + Sync + 'a>;
+/// Returned by [`PhysicalModel::initial_condition`]. An error stops the
+/// initialisation; that of an
+/// [`Expression`](crate::expression::Expression) is reported with the field,
+/// the position and the time.
+pub type PointwiseField<'a> =
+    Box<dyn Fn(&[f64], f64, &mut [f64]) -> Result<(), OxiflowError> + Send + Sync + 'a>;
 
 /// Physical model — declares needs and computes field derivatives.
 ///

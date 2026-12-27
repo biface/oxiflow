@@ -106,23 +106,32 @@ impl FieldSupport {
     /// `OxiflowError::PreconditionFailed` for a [`General`](Self::General)
     /// support, whose unknowns have no position; `f` is then not called.
     pub fn for_each_position(&self, mut f: impl FnMut(usize, &[f64])) -> Result<(), OxiflowError> {
+        self.try_for_each_position(|i, x| {
+            f(i, x);
+            Ok(())
+        })
+    }
+
+    /// [`for_each_position`](Self::for_each_position), stopped by the first
+    /// error of `f`.
+    pub(crate) fn try_for_each_position(
+        &self,
+        mut f: impl FnMut(usize, &[f64]) -> Result<(), OxiflowError>,
+    ) -> Result<(), OxiflowError> {
         match self {
-            Self::Mesh(mesh) => (0..mesh.n_dof()).for_each(|i| f(i, mesh.coordinates(i))),
+            Self::Mesh(mesh) => (0..mesh.n_dof()).try_for_each(|i| f(i, mesh.coordinates(i))),
             Self::Nodal(support) => {
                 let mut x = vec![0.0; support.spatial_dimension()];
-                for i in 0..support.n_dof() {
+                (0..support.n_dof()).try_for_each(|i| {
                     support.position(i, &mut x);
-                    f(i, &x);
-                }
-            }
-            Self::General(_) => {
-                return Err(OxiflowError::PreconditionFailed {
-                    context: "FieldSupport",
-                    message: "the unknowns of a general support have no position".to_string(),
+                    f(i, &x)
                 })
             }
+            Self::General(_) => Err(OxiflowError::PreconditionFailed {
+                context: "FieldSupport",
+                message: "the unknowns of a general support have no position".to_string(),
+            }),
         }
-        Ok(())
     }
 }
 

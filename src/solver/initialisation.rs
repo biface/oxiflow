@@ -67,6 +67,8 @@ use crate::solver::scenario::Domain;
 /// `OxiflowError::PreconditionFailed` if the initial condition of a field
 /// must be evaluated on a support without positions.
 ///
+/// The error of the initial condition itself, if it returns one.
+///
 /// # Examples
 ///
 /// The same condition on two supports:
@@ -94,7 +96,7 @@ use crate::solver::scenario::Domain;
 ///     }
 ///
 ///     fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
-///         Some(Box::new(|x, _t, out| out[0] = 300.0 + 10.0 * x[0]))
+///         Some(Box::new(|x, _t, out| { out[0] = 300.0 + 10.0 * x[0]; Ok(()) }))
 ///     }
 ///
 ///     fn name(&self) -> &str { "heat" }
@@ -207,7 +209,7 @@ fn evaluate_conditions(
         .iter()
         .zip(&conditions)
         .map(|(field, condition)| match condition {
-            Some(condition) => evaluate(field, condition, t),
+            Some(condition) => evaluate(domain, field, condition, t),
             None if field.definition.evolution == Evolution::Algebraic => Ok(field.zeros()),
             None => {
                 let message = "the model gives the initial condition of other fields, not of it";
@@ -224,22 +226,34 @@ fn evaluate_conditions(
 
 /// Values of `condition` at the positions of the unknowns of `field`.
 fn evaluate(
+    domain: &Domain,
     field: &ResolvedField,
     condition: &PointwiseField,
     t: f64,
 ) -> Result<ContextValue, OxiflowError> {
+    let condition = |x: &[f64], out: &mut [f64]| {
+        condition(x, t, out).map_err(|error| {
+            error.evaluated_for(|| {
+                format!(
+                    "domain '{}', initial condition of field '{}' at {x:?}, t = {t}",
+                    domain.id, field.definition.name
+                )
+            })
+        })
+    };
     let mut value = field.zeros();
     match &mut value {
         ContextValue::ScalarField(v) => field
             .support
-            .for_each_position(|i, x| condition(x, t, &mut v.as_mut_slice()[i..=i]))?,
+            .try_for_each_position(|i, x| condition(x, &mut v.as_mut_slice()[i..=i]))?,
         ContextValue::VectorField(m) => {
             let mut row = vec![0.0; field.components];
-            field.support.for_each_position(|i, x| {
-                condition(x, t, &mut row);
+            field.support.try_for_each_position(|i, x| {
+                condition(x, &mut row)?;
                 for (entry, component) in m.row_mut(i).iter_mut().zip(&row) {
                     *entry = *component;
                 }
+                Ok(())
             })?;
         }
         _ => unreachable!("ResolvedField::zeros returns a ScalarField or a VectorField"),
@@ -426,6 +440,7 @@ mod tests {
                     for (k, value) in out.iter_mut().enumerate() {
                         *value = x[0] + 10.0 * k as f64 + t;
                     }
+                    Ok(())
                 })
             })
         }
@@ -573,8 +588,12 @@ mod tests {
         }
 
         fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
-            self.condition
-                .then(|| -> PointwiseField<'_> { Box::new(|x, _t, out| out[0] = Self::at(x[0])) })
+            self.condition.then(|| -> PointwiseField<'_> {
+                Box::new(|x, _t, out| {
+                    out[0] = Self::at(x[0]);
+                    Ok(())
+                })
+            })
         }
     }
 
@@ -620,6 +639,47 @@ mod tests {
             solver.solve(&scenario, &config).unwrap();
             assert_eq!(built.load(Ordering::Relaxed), 1);
         }
+    }
+
+    #[test]
+    fn the_error_of_a_condition_names_the_field_the_position_and_the_time() {
+        use crate::expression::Expression;
+
+        /// Starts from 1 / (x − 0.5) + t.
+        struct Pole;
+        impl RequiresContext for Pole {
+            fn required_variables(&self) -> Vec<ContextVariable> {
+                vec![]
+            }
+        }
+        impl PhysicalModel for Pole {
+            fn compute_physics(
+                &self,
+                state: &ContextValue,
+                _ctx: &ComputeContext,
+            ) -> Result<ContextValue, OxiflowError> {
+                Ok(state.clone())
+            }
+            fn name(&self) -> &str {
+                "pole"
+            }
+            fn fields(&self) -> Vec<FieldDefinition> {
+                let u = PhysicalQuantity::temperature();
+                vec![FieldDefinition::new("u", u, FieldRank::Components(2))]
+            }
+            fn initial_condition(&self, _: &FieldDefinition) -> Option<PointwiseField<'_>> {
+                let pole = 1.0 / (Expression::Coord(0) - 0.5) + Expression::Time;
+                Some(Box::new(move |x, t, out| {
+                    out.fill(pole.evaluate(x, t)?);
+                    Ok(())
+                }))
+            }
+        }
+        let domain = Domain::new("bar", Box::new(Pole), Box::new(grid(5)));
+        let err = initial_state(&domain, 2.0).unwrap_err().to_string();
+        let place = "domain 'bar', initial condition of field 'u' at [0.5], t = 2:";
+        assert!(err.contains(place), "{err}");
+        assert!(err.contains("division is not defined"), "{err}");
     }
 
     // ── Precedence ───────────────────────────────────────────────────────────

@@ -329,7 +329,7 @@ impl SimulationResult {
     /// #         ]
     /// #     }
     /// #     fn initial_condition(&self, _: &FieldDefinition) -> Option<PointwiseField<'_>> {
-    /// #         Some(Box::new(|x, _t, out| out[0] = x[0]))
+    /// #         Some(Box::new(|x, _t, out| { out[0] = x[0]; Ok(()) }))
     /// #     }
     /// #     fn name(&self) -> &str { "damped" }
     /// # }

@@ -53,7 +53,10 @@ impl PhysicalModel for Still {
 
     fn initial_condition(&self, field: &FieldDefinition) -> Option<PointwiseField<'_>> {
         let profile = if field.name == "bed" { bed } else { depth };
-        Some(Box::new(move |x, _t, out| out.fill(profile(x[0]))))
+        Some(Box::new(move |x, _t, out| {
+            out.fill(profile(x[0]));
+            Ok(())
+        }))
     }
 
     fn compute_physics(

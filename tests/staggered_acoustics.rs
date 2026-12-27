@@ -120,10 +120,14 @@ impl PhysicalModel for Acoustics {
 
     fn initial_condition(&self, field: &FieldDefinition) -> Option<PointwiseField<'_>> {
         match field.quantity {
-            PhysicalQuantity::Pressure => {
-                Some(Box::new(|x, t, out| out[0] = (self.exact)(x[0], t).0))
-            }
-            _ => Some(Box::new(|x, t, out| out[0] = (self.exact)(x[0], t).1)),
+            PhysicalQuantity::Pressure => Some(Box::new(|x, t, out| {
+                out[0] = (self.exact)(x[0], t).0;
+                Ok(())
+            })),
+            _ => Some(Box::new(|x, t, out| {
+                out[0] = (self.exact)(x[0], t).1;
+                Ok(())
+            })),
         }
     }
 }
@@ -331,7 +335,10 @@ impl PhysicalModel for Tank {
     }
 
     fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
-        Some(Box::new(|_x, _t, out| out[0] = 0.0))
+        Some(Box::new(|_x, _t, out| {
+            out[0] = 0.0;
+            Ok(())
+        }))
     }
 
     fn fields(&self) -> Vec<FieldDefinition> {

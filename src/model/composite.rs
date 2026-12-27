@@ -450,7 +450,10 @@ mod tests {
             ContextValue::ScalarField(DVector::from_element(mesh.n_dof(), self.0))
         }
         fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
-            Some(Box::new(|_x, _t, out| out[0] = self.0))
+            Some(Box::new(|_x, _t, out| {
+                out[0] = self.0;
+                Ok(())
+            }))
         }
         fn name(&self) -> &str {
             "start"
@@ -466,7 +469,7 @@ mod tests {
 
         let field = &crate::model::DefinedFields::acoustic().fields[0];
         let mut value = [0.0];
-        model.initial_condition(field).unwrap()(&[0.5], 0.0, &mut value);
+        model.initial_condition(field).unwrap()(&[0.5], 0.0, &mut value).unwrap();
         assert_eq!(value, [1.0]);
     }
 }
