@@ -151,6 +151,50 @@ fn a_coordinate_the_mesh_does_not_have_is_refused_when_the_domain_is_built() {
 }
 
 #[test]
+fn a_periodic_grid_runs_as_the_one_built_in_code() -> Result<(), OxiflowError> {
+    let mut spec = spec_starting_from(wave().0).with_boundary_conditions(vec![]);
+    spec.mesh = MeshSpec::PeriodicGrid1D {
+        n_points: N_POINTS,
+        x_start: 0.0,
+        x_end: 1.0,
+    };
+    spec.model = ModelSpec::Discretized {
+        scheme: FluxSchemeSpec::FVUpwind {
+            velocity: VELOCITY,
+            diffusion: DIFFUSION,
+            boundary: FluxBoundarySpec::Periodic,
+        },
+        name: None,
+    };
+    let ring = Arc::new(UniformGrid1D::periodic(N_POINTS, 0.0, 1.0)?);
+    let scheme = Arc::new(FVUpwindFlux::new(
+        VELOCITY,
+        DIFFUSION,
+        FluxBoundary::Periodic,
+    ));
+    let model = DiscretizedModel::new(scheme, Arc::clone(&ring), "ring");
+    let in_code =
+        Domain::new("ring", Box::new(model), Box::new(ring)).with_initial_expression(wave().0);
+    assert_eq!(run(Domain::try_from(spec)?)?, run(in_code)?);
+    Ok(())
+}
+
+#[test]
+fn a_mesh_of_elements_is_refused_for_a_model_that_needs_a_grid() {
+    let mut spec = ramp_spec(tabulated_ramp());
+    spec.mesh = MeshSpec::UnstructuredMesh2D {
+        nodes: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        elements: vec![[0, 1, 2]],
+        regions: vec![],
+    };
+    let Err(OxiflowError::InvalidDomain(message)) = Domain::try_from(spec) else {
+        panic!("no model can be described on triangles");
+    };
+    assert!(message.contains("'column'"), "{message}");
+    assert!(message.contains("needs a uniform 1D grid"), "{message}");
+}
+
+#[test]
 fn an_invalid_mesh_is_reported_by_the_mesh() {
     let spec = DomainSpec::new("column", mesh_spec(1), upwind_spec());
     assert!(matches!(

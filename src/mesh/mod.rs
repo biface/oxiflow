@@ -17,6 +17,7 @@
 //! ├── affine.rs           — AffineTransformation: translation, rotation, scaling
 //! ├── coordinates.rs      — NodeCoordinates, the node storage of every mesh
 //! ├── simplex.rs          — Simplex: measure and barycentric coordinates of an element
+//! ├── spec.rs             — MeshSpec: a mesh and its regions, read from a file
 //! ├── structured/
 //! │   └── mod.rs          — UniformGrid1D (J1); nD generalisation at v0.11.5 (DD-051)
 //! └── unstructured/
@@ -60,7 +61,7 @@ pub use crate::discretization::Discretization;
 pub use affine::AffineTransformation;
 pub use coordinates::NodeCoordinates;
 pub use simplex::{BarycentricCoordinates, BarycentricMap, Simplex};
-pub use spec::MeshSpec;
+pub use spec::{FacetGroupSpec, MeshSpec};
 pub use structured::UniformGrid1D;
 pub use unstructured::{
     BoundaryFacet, FacetGeometry, FiniteElementMesh, SimplicialMesh, TetrahedralMesh3D,

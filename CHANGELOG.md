@@ -251,6 +251,14 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   otherwise, and gives the field of the equivalent closure bit for bit. A node
   where the expression has no value is reported with the coefficient, the
   position and the time.
+- `MeshSpec` describes the meshes of triangles and of tetrahedra, with the
+  regions of their boundary and the names of these regions
+  (`UnstructuredMesh2D`, `TetrahedralMesh3D`, `FacetGroupSpec`), and the
+  periodic 1D grid (`PeriodicGrid1D`)
+  ([#279](https://github.com/biface/oxiflow/issues/279)). A mesh is built from
+  its description alone with `Arc::<dyn Mesh>::try_from`. The models a file
+  describes still need a 1D grid: a `DomainSpec` that puts one on a mesh of
+  elements is refused.
 - `PhysicalModel::prescribed_state` tells the engine that the state of a model
   is prescribed from outside its physics
   ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a

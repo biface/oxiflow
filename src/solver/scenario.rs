@@ -21,7 +21,8 @@ use crate::coupling::{CouplingOperator, Interface};
 use crate::discretization::support::{BoundSupport, BoundSupports};
 use crate::discretization::{FieldSupport, FieldSupports};
 use crate::expression::Expression;
-use crate::mesh::{BoundaryRegion, Discretization, Mesh, MeshSpec, UniformGrid1D};
+use crate::mesh::spec::DescribedMesh;
+use crate::mesh::{BoundaryRegion, Discretization, Mesh, MeshSpec};
 use crate::model::spec::InitialSource;
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
@@ -463,8 +464,12 @@ impl TryFrom<DomainSpec> for Domain {
     ///
     /// # Errors
     ///
-    /// - `OxiflowError::PreconditionFailed` if the mesh parameters are
-    ///   invalid (see [`UniformGrid1D::new`]);
+    /// - those of `Arc::<dyn Mesh>::try_from` if the mesh parameters are
+    ///   invalid ([`MeshSpec`]);
+    /// - `OxiflowError::InvalidDomain` if the mesh is not a uniform 1D grid:
+    ///   every model [`ModelSpec`] describes is built on one, until the
+    ///   finite-element discretisation
+    ///   ([#218](https://github.com/biface/oxiflow/issues/218));
     /// - `OxiflowError::ExternalData` if a tabulated value of a boundary
     ///   condition has fewer than two points or unordered times;
     /// - `OxiflowError::InvalidDomain` if a boundary condition cannot act on
@@ -476,12 +481,16 @@ impl TryFrom<DomainSpec> for Domain {
     ///   a node. One that reads the time is evaluated when the run starts,
     ///   since the start time belongs to the [`Scenario`].
     fn try_from(spec: DomainSpec) -> Result<Self, OxiflowError> {
-        let grid = match spec.mesh {
-            MeshSpec::UniformGrid1D {
-                n_points,
-                x_start,
-                x_end,
-            } => Arc::new(UniformGrid1D::new(n_points, x_start, x_end)?),
+        let grid = match spec.mesh.describe()? {
+            DescribedMesh::Grid(grid) => grid,
+            DescribedMesh::Elements(mesh) => {
+                return Err(OxiflowError::InvalidDomain(format!(
+                    "domain '{}': its model needs a uniform 1D grid, its mesh is made of \
+                     elements in dimension {}; no model on such a mesh can be described yet",
+                    spec.id,
+                    mesh.spatial_dimension()
+                )))
+            }
         };
         let mut model = spec.model.into_model(Arc::clone(&grid));
         let mut initial_expressions = vec![];
