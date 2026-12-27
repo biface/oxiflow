@@ -33,14 +33,16 @@
 #   --source DIR    Criterion results to read (default: target/criterion)
 #   --export DIR    where the charts and abaques.md go (default:
 #                   target/abaques)
-#   --venv DIR      the script's own virtual environment (default:
+#   --venv DIR      build and use a virtual environment there, with the venv
+#                   module, instead of uv (default without uv:
 #                   ~/.cache/oxiflow/abaques-venv, under $XDG_CACHE_HOME
 #                   when set)
 #
 # Environment: the script needs matplotlib and keeps it out of the project
 # and of the system Python. When matplotlib is importable (an active
 # environment, or `uv run scripts/abaques.py`, which reads the inline
-# metadata above), it runs as is. Otherwise it creates its virtual
+# metadata above), it runs as is. Otherwise it runs again through uv when uv
+# is installed. Without uv, or with --venv, it creates its virtual
 # environment on first use, installs matplotlib there and runs again with
 # that interpreter; later runs reuse it. Creating the environment needs the
 # venv module (the python3-venv package on Debian and Ubuntu).
@@ -53,6 +55,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import venv
@@ -482,6 +485,13 @@ def venv_python(env: Path) -> Path:
     return env / ("Scripts" if os.name == "nt" else "bin") / "python"
 
 
+def run_with_uv(uv: str) -> int:
+    """Run this script again through uv, which reads the requirements in the
+    inline metadata and keeps the environment in its own cache."""
+    script = str(Path(__file__).resolve())
+    return subprocess.run([uv, "run", "--script", script, *sys.argv[1:]]).returncode
+
+
 def run_in_own_venv(env: Path) -> int:
     """Run this script again with the interpreter of `env`, creating `env`
     and installing the requirements first when needed."""
@@ -546,9 +556,8 @@ def main() -> int:
     parser.add_argument(
         "--venv",
         type=Path,
-        default=default_venv(),
-        help="the script's own virtual environment, used when matplotlib "
-        "is not importable (default: %(default)s)",
+        help="build and use a virtual environment there instead of uv, when "
+        f"matplotlib is not importable (default without uv: {default_venv()})",
     )
     args = parser.parse_args()
 
@@ -556,7 +565,10 @@ def main() -> int:
         print(f"no Criterion results under {args.source}", file=sys.stderr)
         return 1
     if importlib.util.find_spec("matplotlib") is None:
-        return run_in_own_venv(args.venv)
+        uv = shutil.which("uv")
+        if uv and args.venv is None:
+            return run_with_uv(uv)
+        return run_in_own_venv(args.venv or default_venv())
     load_matplotlib()
 
     cases = load_cases(args.source)
