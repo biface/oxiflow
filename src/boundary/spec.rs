@@ -26,7 +26,7 @@ use super::BoundaryCondition;
 use crate::context::calculators::tabulated::{Interpolation, TabulatedSeries};
 use crate::context::error::OxiflowError;
 use crate::expression::Expression;
-use crate::mesh::BoundaryRegion;
+use crate::mesh::{BoundaryRegionSpec, Mesh};
 use std::sync::Arc;
 
 /// A value that depends on time, or on position and time.
@@ -77,9 +77,13 @@ pub type TimeFunctionSpec = BoundaryValueSpec;
 ///
 /// ```text
 /// boundary_conditions:
-///   - Dirichlet: { region: { Face: { axis: 0, side: Lower } }, value: { Constant: 1.0 } }
-///   - DanckwertsOutlet: {}
+///   - Dirichlet: { region: x_min, value: { Constant: 1.0 } }
+///   - Outflow: { region: { Face: { axis: 0, side: Upper } } }
 /// ```
+///
+/// A region is given by its name or by its variant; see
+/// [`BoundaryRegionSpec`]. The Danckwerts conditions, which read their own
+/// fields, take the variant only.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize))]
@@ -87,21 +91,21 @@ pub enum BoundaryConditionSpec {
     /// A [`Dirichlet`] condition holding `value` on `region`.
     Dirichlet {
         /// Boundary region the condition acts on.
-        region: BoundaryRegion,
+        region: BoundaryRegionSpec,
         /// Value held on the region.
         value: BoundaryValueSpec,
     },
     /// A [`Neumann`] condition of outward derivative `flux` on `region`.
     Neumann {
         /// Boundary region the condition acts on.
-        region: BoundaryRegion,
+        region: BoundaryRegionSpec,
         /// Outward derivative on the region.
         flux: BoundaryValueSpec,
     },
     /// A [`Robin`] condition on `region`.
     Robin {
         /// Boundary region the condition acts on.
-        region: BoundaryRegion,
+        region: BoundaryRegionSpec,
         /// Coefficient of the value.
         alpha: f64,
         /// Coefficient of the outward derivative.
@@ -112,7 +116,7 @@ pub enum BoundaryConditionSpec {
     /// An [`Outflow`] condition on `region`.
     Outflow {
         /// Boundary region the condition acts on.
-        region: BoundaryRegion,
+        region: BoundaryRegionSpec,
     },
     /// A [`DanckwertsInlet`], given by its own fields; `region` defaults to
     /// the lower face of axis 0.
@@ -128,27 +132,37 @@ pub enum BoundaryConditionSpec {
 }
 
 impl BoundaryConditionSpec {
-    /// The condition this spec describes.
+    /// The condition this spec describes, on a region of `mesh`.
     ///
     /// # Errors
     ///
+    /// `OxiflowError::InvalidDomain` if `mesh` has no region of the given
+    /// name;
     /// `OxiflowError::ExternalData` if a tabulated value has fewer than two
     /// points or its `t` are not strictly ascending.
-    pub(crate) fn into_condition(self) -> Result<Box<dyn BoundaryCondition>, OxiflowError> {
+    pub(crate) fn into_condition(
+        self,
+        mesh: &dyn Mesh,
+    ) -> Result<Box<dyn BoundaryCondition>, OxiflowError> {
         Ok(match self {
             Self::Dirichlet { region, value } => {
-                Box::new(Dirichlet::prescribed(region, value.into_value()?))
+                Box::new(Dirichlet::prescribed(region.on(mesh)?, value.into_value()?))
             }
             Self::Neumann { region, flux } => {
-                Box::new(Neumann::prescribed(region, flux.into_value()?))
+                Box::new(Neumann::prescribed(region.on(mesh)?, flux.into_value()?))
             }
             Self::Robin {
                 region,
                 alpha,
                 beta,
                 gamma,
-            } => Box::new(Robin::prescribed(region, alpha, beta, gamma.into_value()?)),
-            Self::Outflow { region } => Box::new(Outflow::new(region)),
+            } => Box::new(Robin::prescribed(
+                region.on(mesh)?,
+                alpha,
+                beta,
+                gamma.into_value()?,
+            )),
+            Self::Outflow { region } => Box::new(Outflow::new(region.on(mesh)?)),
             Self::DanckwertsInlet(inlet) => Box::new(inlet),
             Self::DanckwertsOutlet(outlet) => Box::new(outlet),
             Self::InjectionInlet { profile } => Box::new(InjectionInlet::new(profile)),
@@ -181,23 +195,40 @@ impl BoundaryValueSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::FaceSide;
+    use crate::mesh::{BoundaryRegion, FaceSide, UniformGrid1D};
 
     const LOWER: BoundaryRegion = BoundaryRegion::Face {
         axis: 0,
         side: FaceSide::Lower,
     };
 
+    fn grid() -> UniformGrid1D {
+        UniformGrid1D::new(3, 0.0, 1.0).unwrap()
+    }
+
+    #[test]
+    fn a_condition_is_placed_on_the_region_its_name_designates() {
+        let outflow = |region: &str| BoundaryConditionSpec::Outflow {
+            region: region.into(),
+        };
+        let condition = outflow("x_min").into_condition(&grid()).unwrap();
+        assert_eq!(condition.region(), Some(LOWER));
+        assert!(matches!(
+            outflow("inlet").into_condition(&grid()),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+    }
+
     #[test]
     fn a_tabulated_value_needs_ordered_points() {
         let spec = BoundaryConditionSpec::Dirichlet {
-            region: LOWER,
+            region: LOWER.into(),
             value: BoundaryValueSpec::Tabulated {
                 points: vec![(1.0, 0.0), (0.0, 1.0)],
                 interpolation: Interpolation::Linear,
             },
         };
-        let Err(OxiflowError::ExternalData(message)) = spec.into_condition() else {
+        let Err(OxiflowError::ExternalData(message)) = spec.into_condition(&grid()) else {
             panic!("an unordered series must be refused");
         };
         assert!(
@@ -212,41 +243,43 @@ mod tests {
     fn the_former_name_still_builds_a_condition() {
         let value = TimeFunctionSpec::Constant(1.0);
         let spec = BoundaryConditionSpec::Neumann {
-            region: LOWER,
+            region: LOWER.into(),
             flux: value,
         };
-        assert!(spec.into_condition().is_ok());
+        assert!(spec.into_condition(&grid()).is_ok());
     }
 
     #[test]
     fn every_condition_builds() {
         let specs = [
             BoundaryConditionSpec::Dirichlet {
-                region: LOWER,
+                region: LOWER.into(),
                 value: BoundaryValueSpec::Constant(1.0),
             },
             BoundaryConditionSpec::Dirichlet {
-                region: LOWER,
+                region: LOWER.into(),
                 value: BoundaryValueSpec::Profile(TemporalInjection::SustainedStep {
                     start: 0.0,
                     concentration: 1.0,
                 }),
             },
             BoundaryConditionSpec::Neumann {
-                region: LOWER,
+                region: LOWER.into(),
                 flux: BoundaryValueSpec::Constant(0.0),
             },
             BoundaryConditionSpec::Neumann {
-                region: LOWER,
+                region: LOWER.into(),
                 flux: BoundaryValueSpec::Expression(Expression::Coord(0)),
             },
             BoundaryConditionSpec::Robin {
-                region: LOWER,
+                region: LOWER.into(),
                 alpha: 1.0,
                 beta: 2.0,
                 gamma: BoundaryValueSpec::Constant(3.0),
             },
-            BoundaryConditionSpec::Outflow { region: LOWER },
+            BoundaryConditionSpec::Outflow {
+                region: LOWER.into(),
+            },
             BoundaryConditionSpec::DanckwertsInlet(DanckwertsInlet::new(
                 1e-3,
                 0.1,
@@ -261,7 +294,7 @@ mod tests {
             },
         ];
         for spec in specs {
-            assert!(spec.into_condition().is_ok());
+            assert!(spec.into_condition(&grid()).is_ok());
         }
     }
 
@@ -331,7 +364,7 @@ mod tests {
         else {
             panic!("expected a Dirichlet condition");
         };
-        assert_eq!(region, LOWER);
+        assert_eq!(region, LOWER.into());
         assert_eq!(value, BoundaryValueSpec::Constant(1.0));
     }
 }

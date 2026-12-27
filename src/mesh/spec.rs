@@ -13,6 +13,9 @@
 //! `x_end` are inputs of [`UniformGrid1D::new`], which keeps the node spacing
 //! instead.
 //!
+//! [`BoundaryRegionSpec`] designates a region of a mesh, by its name or by its
+//! variant.
+//!
 //! The set of variants is closed and known at compile time; further meshes
 //! (the nD grid of v0.11.5) are added as new variants
 //! ([DD-072](https://github.com/biface/oxiflow/issues/215)).
@@ -20,7 +23,7 @@
 use std::sync::Arc;
 
 use super::unstructured::{SimplicialMesh, TetrahedralMesh3D, UnstructuredMesh2D};
-use super::{Mesh, NodeCoordinates, UniformGrid1D};
+use super::{BoundaryRegion, Mesh, NodeCoordinates, UniformGrid1D};
 use crate::context::error::OxiflowError;
 
 /// Which mesh to build, and with what parameters.
@@ -107,7 +110,7 @@ pub enum MeshSpec {
 
 /// A region of the boundary of an unstructured mesh: the facets, given by
 /// their `D` nodes in any order, that become
-/// [`BoundaryRegion::Group`](super::BoundaryRegion::Group)`(number)`.
+/// [`BoundaryRegion::Group`]`(number)`.
 ///
 /// Without a facet, it only names a region filled elsewhere: region 0, which
 /// holds the facets given to no other, is named that way.
@@ -236,9 +239,115 @@ impl TryFrom<MeshSpec> for Arc<dyn Mesh> {
     }
 }
 
+/// A region of the boundary, as a file designates it: by its name, which the
+/// mesh of the domain resolves with [`Mesh::region`], or by its variant.
+///
+/// ```text
+/// region: inlet                             # a name given to the mesh
+/// region: x_min                             # an automatic name
+/// region: { Face: { axis: 0, side: Lower } }
+/// region: Rest
+/// ```
+///
+/// `Rest` is always [`BoundaryRegion::Rest`], never a name.
+///
+/// In code, a name or a region converts into it:
+///
+/// ```rust
+/// use oxiflow::boundary::BoundaryConditionSpec;
+/// use oxiflow::mesh::BoundaryRegion;
+///
+/// let side = BoundaryConditionSpec::Outflow { region: "outlet".into() };
+/// let others = BoundaryConditionSpec::Outflow { region: BoundaryRegion::Rest.into() };
+/// # let _ = (side, others);
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundaryRegionSpec {
+    /// The region the mesh knows by this name.
+    Name(String),
+    /// The region itself.
+    Region(BoundaryRegion),
+}
+
+impl BoundaryRegionSpec {
+    /// The region of `mesh` this spec designates. A region given by its
+    /// variant is not looked up: the condition placed there is checked with
+    /// the others.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` for a name the mesh does not know, with
+    /// those it knows.
+    pub(crate) fn on(self, mesh: &dyn Mesh) -> Result<BoundaryRegion, OxiflowError> {
+        match self {
+            Self::Name(name) => mesh.region(&name).map_err(|error| match error {
+                OxiflowError::PreconditionFailed { message, .. } => {
+                    OxiflowError::InvalidDomain(message)
+                }
+                other => other,
+            }),
+            Self::Region(region) => Ok(region),
+        }
+    }
+}
+
+impl From<BoundaryRegion> for BoundaryRegionSpec {
+    fn from(region: BoundaryRegion) -> Self {
+        Self::Region(region)
+    }
+}
+
+impl From<&str> for BoundaryRegionSpec {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_owned())
+    }
+}
+
+impl From<String> for BoundaryRegionSpec {
+    fn from(name: String) -> Self {
+        Self::Name(name)
+    }
+}
+
+/// Written by hand: an untagged enum would report a mistake inside a variant
+/// as "did not match any variant", without the mistake.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for BoundaryRegionSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RegionVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RegionVisitor {
+            type Value = BoundaryRegionSpec;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the name of a region of the boundary, or its variant")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                Ok(match name {
+                    "Rest" => BoundaryRegion::Rest.into(),
+                    name => name.into(),
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let variant = serde::de::value::MapAccessDeserializer::new(map);
+                <BoundaryRegion as serde::Deserialize>::deserialize(variant).map(Into::into)
+            }
+        }
+
+        deserializer.deserialize_any(RegionVisitor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::FaceSide;
 
     fn square(regions: Vec<FacetGroupSpec<2>>) -> MeshSpec {
         MeshSpec::UnstructuredMesh2D {
@@ -291,6 +400,30 @@ mod tests {
         assert_eq!(nodes("inlet"), [0, 3]);
         assert_eq!(nodes("wall"), [0, 1, 2, 3]);
         assert_eq!(nodes("group_1"), nodes("inlet"));
+    }
+
+    #[test]
+    fn a_region_is_found_by_its_name_or_kept_as_given() {
+        let grid = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+        let grid = grid.with_region_name("x_max", "outlet").unwrap();
+        let upper = BoundaryRegion::Face {
+            axis: 0,
+            side: FaceSide::Upper,
+        };
+        for spec in ["outlet".into(), "x_max".to_string().into(), upper.into()] {
+            let spec: BoundaryRegionSpec = spec;
+            assert_eq!(spec.on(&grid).unwrap(), upper);
+        }
+        let rest = BoundaryRegionSpec::from(BoundaryRegion::Rest);
+        assert_eq!(rest.on(&grid).unwrap(), BoundaryRegion::Rest);
+        let Err(OxiflowError::InvalidDomain(message)) = BoundaryRegionSpec::from("inlet").on(&grid)
+        else {
+            panic!("an unknown name must be refused");
+        };
+        assert!(
+            message.contains("'inlet'") && message.contains("x_min, outlet"),
+            "{message}"
+        );
     }
 
     #[cfg(feature = "serde")]
@@ -347,5 +480,28 @@ mod tests {
     fn an_unknown_mesh_is_refused() {
         let json = r#"{ "Hexahedral": { "n_points": 11 } }"#;
         assert!(serde_json::from_str::<MeshSpec>(json).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_region_reads_from_its_name_or_its_variant() {
+        let read = |json: &str| serde_json::from_str::<BoundaryRegionSpec>(json);
+        let face = BoundaryRegion::Face {
+            axis: 0,
+            side: FaceSide::Lower,
+        };
+        for (json, expected) in [
+            (r#"{ "Face": { "axis": 0, "side": "Lower" } }"#, face.into()),
+            (r#"{ "Group": 3 }"#, BoundaryRegion::Group(3).into()),
+            (r#""Rest""#, BoundaryRegion::Rest.into()),
+            (r#""x_min""#, BoundaryRegionSpec::Name("x_min".into())),
+            (r#""group_3""#, BoundaryRegionSpec::Name("group_3".into())),
+        ] {
+            assert_eq!(read(json).unwrap(), expected);
+        }
+        // A mistake is reported where it is.
+        let error = read(r#"{ "Face": { "axis": 0, "side": "Left" } }"#).unwrap_err();
+        assert!(error.to_string().contains("Left"), "{error}");
+        assert!(read("3").is_err());
     }
 }

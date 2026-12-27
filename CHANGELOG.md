@@ -370,6 +370,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     fields, one per quantity, no longer the columns of one `VectorField`; the
     walls and the open ends are conditions of the domains, and the interface
     of the coupling covers the lip of the channel
+- **Breaking:** the field `region` of `BoundaryConditionSpec` is a
+  `BoundaryRegionSpec`: the name of a region (`x_min`, `group_3`, `inlet`), or
+  the region itself ([#279](https://github.com/biface/oxiflow/issues/279)). In
+  code, write `region: region.into()`. The configuration files still read, and
+  can now use the names; an unknown one is refused with those of the mesh. The
+  Danckwerts conditions keep a `BoundaryRegion`.
 - **Breaking:** `OxiflowError` is `#[non_exhaustive]` and gains the variant
   `Expression` ([#275](https://github.com/biface/oxiflow/issues/275)). A
   `match` on it outside the crate needs a wildcard arm; later variants will no

@@ -14,7 +14,7 @@ use oxiflow::{
     boundary::{BoundaryConditionSpec, BoundaryValueSpec, Dirichlet},
     context::{calculators::Interpolation, error::OxiflowError, value::ContextValue},
     expression::Expression,
-    mesh::{BoundaryRegion, FaceSide, Mesh, MeshSpec, UniformGrid1D},
+    mesh::{BoundaryRegion, BoundaryRegionSpec, FaceSide, Mesh, MeshSpec, UniformGrid1D},
     model::{DiscretizedModel, InitialStateSpec, ModelSpec, PrescribedInitialState},
     operators::{fv::FVUpwindFlux, FluxBoundary, FluxBoundarySpec, FluxSchemeSpec},
     solver::{
@@ -65,11 +65,11 @@ fn ramp_spec(value: BoundaryValueSpec) -> DomainSpec {
     DomainSpec::new("column", mesh_spec(N_POINTS), upwind_spec())
         .with_boundary_conditions(vec![
             BoundaryConditionSpec::Dirichlet {
-                region: INLET,
+                region: INLET.into(),
                 value,
             },
             BoundaryConditionSpec::Dirichlet {
-                region: OUTLET,
+                region: OUTLET.into(),
                 value: BoundaryValueSpec::Constant(0.0),
             },
         ])
@@ -148,6 +148,30 @@ fn a_coordinate_the_mesh_does_not_have_is_refused_when_the_domain_is_built() {
     };
     assert!(message.contains("'column'"), "{message}");
     assert!(message.contains("x_min"), "{message}");
+}
+
+#[test]
+fn a_condition_placed_by_name_acts_as_the_one_placed_by_its_region() -> Result<(), OxiflowError> {
+    let on = |names: [BoundaryRegionSpec; 2]| {
+        let mut spec = ramp_spec(tabulated_ramp());
+        for (condition, name) in spec.boundary_conditions.iter_mut().zip(names) {
+            let BoundaryConditionSpec::Dirichlet { region, .. } = condition else {
+                panic!("the ramp has two Dirichlet conditions");
+            };
+            *region = name;
+        }
+        Domain::try_from(spec)
+    };
+    let expected = run(ramp_in_code()?)?;
+    assert_eq!(run(on(["x_min".into(), "x_max".into()])?)?, expected);
+
+    let Err(OxiflowError::InvalidDomain(message)) = on(["inlet".into(), "x_max".into()]) else {
+        panic!("a name the mesh does not know must be refused");
+    };
+    for part in ["'column'", "'inlet'", "x_min, x_max"] {
+        assert!(message.contains(part), "{message}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -296,7 +320,7 @@ fn an_unordered_tabulated_value_is_refused() {
     let spec =
         DomainSpec::new("column", mesh_spec(5), upwind_spec()).with_boundary_conditions(vec![
             BoundaryConditionSpec::Dirichlet {
-                region: INLET,
+                region: INLET.into(),
                 value: BoundaryValueSpec::Tabulated {
                     points: vec![(0.0, 0.0), (0.0, 1.0)],
                     interpolation: Interpolation::Linear,
@@ -321,7 +345,7 @@ fn a_domain_reads_from_a_configuration_file() -> Result<(), OxiflowError> {
         "boundary_conditions": [
             { "DanckwertsInlet": { "dispersion": 1.0e-6, "velocity": 1.0e-3,
                                    "feed_variable": { "External": { "name": "feed" } } } },
-            { "DanckwertsOutlet": {} }
+            { "Outflow": { "region": "x_max" } }
         ],
         "initial_state": { "Expression": { "Mul": [ { "Constant": 2.0 }, { "Coord": 0 } ] } }
     }"#;

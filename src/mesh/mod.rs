@@ -61,7 +61,7 @@ pub use crate::discretization::Discretization;
 pub use affine::AffineTransformation;
 pub use coordinates::NodeCoordinates;
 pub use simplex::{BarycentricCoordinates, BarycentricMap, Simplex};
-pub use spec::{FacetGroupSpec, MeshSpec};
+pub use spec::{BoundaryRegionSpec, FacetGroupSpec, MeshSpec};
 pub use structured::UniformGrid1D;
 pub use unstructured::{
     BoundaryFacet, FacetGeometry, FiniteElementMesh, SimplicialMesh, TetrahedralMesh3D,

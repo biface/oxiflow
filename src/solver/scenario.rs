@@ -385,7 +385,7 @@ impl Domain {
 ///
 /// ```rust
 /// use oxiflow::boundary::{BoundaryConditionSpec, BoundaryValueSpec};
-/// use oxiflow::mesh::{BoundaryRegion, FaceSide, MeshSpec};
+/// use oxiflow::mesh::MeshSpec;
 /// use oxiflow::model::{InitialStateSpec, ModelSpec};
 /// use oxiflow::operators::{FluxBoundarySpec, FluxSchemeSpec};
 /// use oxiflow::solver::{Domain, DomainSpec};
@@ -403,7 +403,7 @@ impl Domain {
 ///     },
 /// )
 /// .with_boundary_conditions(vec![BoundaryConditionSpec::Dirichlet {
-///     region: BoundaryRegion::Face { axis: 0, side: FaceSide::Lower },
+///     region: "x_min".into(),
 ///     value: BoundaryValueSpec::Constant(1.0),
 /// }])
 /// .with_initial_state(InitialStateSpec::Uniform(0.0));
@@ -470,6 +470,8 @@ impl TryFrom<DomainSpec> for Domain {
     ///   every model [`ModelSpec`] describes is built on one, until the
     ///   finite-element discretisation
     ///   ([#218](https://github.com/biface/oxiflow/issues/218));
+    /// - `OxiflowError::InvalidDomain` if a boundary condition is on a region
+    ///   whose name the mesh does not know, with those it knows;
     /// - `OxiflowError::ExternalData` if a tabulated value of a boundary
     ///   condition has fewer than two points or unordered times;
     /// - `OxiflowError::InvalidDomain` if a boundary condition cannot act on
@@ -511,8 +513,9 @@ impl TryFrom<DomainSpec> for Domain {
         let boundary_conditions = spec
             .boundary_conditions
             .into_iter()
-            .map(|condition| condition.into_condition().map(Arc::from))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|condition| condition.into_condition(grid.as_ref()).map(Arc::from))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| in_domain(&spec.id, error))?;
         let domain = Domain {
             id: spec.id,
             model,
