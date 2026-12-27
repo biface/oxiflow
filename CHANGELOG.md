@@ -245,6 +245,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the position and the time.
 - `InitialStateSpec::Expression` gives the initial expression of a domain in a
   configuration file ([#277](https://github.com/biface/oxiflow/issues/277)).
+- `CoefficientField::from_expression` builds a coefficient from an
+  `Expression` ([#278](https://github.com/biface/oxiflow/issues/278)). It is
+  evaluated once if the expression does not read the time, at each new time
+  otherwise, and gives the field of the equivalent closure bit for bit. A node
+  where the expression has no value is reported with the coefficient, the
+  position and the time.
 - `PhysicalModel::prescribed_state` tells the engine that the state of a model
   is prescribed from outside its physics
   ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a
