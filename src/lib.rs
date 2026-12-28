@@ -75,12 +75,21 @@
 //! | [`solver::SolverConfiguration`] | HOW | Configures solving: integrator, step control, calculators |
 //! | [`solver::Solver`] | Execution | Orchestrates the time integration loop |
 //!
-//! The engine enforces a **contractual execution order** at each time step:
+//! The engine enforces a **contractual execution order** at each evaluation of
+//! `du/dt`, which an integrator needs once or several times per step
+//! ([DD-070](https://github.com/biface/oxiflow/issues/200)):
 //!
-//! 1. Context calculators populate [`context::ComputeContext`]
-//! 2. Boundary conditions are applied to the current state (J2)
-//! 3. [`model::PhysicalModel::compute_physics`] computes `du/dt`
-//! 4. The integrator advances the state by `dt`
+//! 1. The calculators the boundary conditions require populate
+//!    [`context::ComputeContext`]
+//! 2. The boundary conditions are applied to the state
+//! 3. The calculators the model reads complete the context, from the
+//!    constrained state
+//! 4. [`model::PhysicalModel::compute_physics`] computes `du/dt`, set to zero
+//!    at the nodes the conditions hold
+//!
+//! The integrator then advances the state by `dt`, and the conditions are
+//! applied to the result before it is checked and saved. [`solver`] gives the
+//! full contract.
 //!
 //! ## Modules
 //!
