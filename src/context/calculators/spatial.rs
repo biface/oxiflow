@@ -32,8 +32,6 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use nalgebra::DVector;
-
 use crate::context::calculator::ContextCalculator;
 use crate::context::calculators::FDScheme;
 use crate::context::compute::ComputeContext;
@@ -108,9 +106,9 @@ fn differentiated<'s>(
     mesh: &dyn Mesh,
     field: Option<&str>,
     component: Option<usize>,
-) -> Result<(Cow<'s, DVector<f64>>, GridEnds), OxiflowError> {
-    let u = ctx.field_of(state, field)?.scalar_component(component)?;
-    let ends = GridEnds::with_conditions(mesh, field, component.unwrap_or(0), &u, ctx)?;
+) -> Result<(&'s [f64], GridEnds), OxiflowError> {
+    let u = ctx.field_of(state, field)?.component_slice(component)?;
+    let ends = GridEnds::with_conditions(mesh, field, component.unwrap_or(0), u, ctx)?;
     Ok((u, ends))
 }
 
@@ -404,12 +402,12 @@ impl ContextCalculator for FDGradientCalculator {
             let threshold = self.parallel_threshold();
             match self.scheme {
                 FDScheme::Forward => {
-                    UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Forward, threshold)
+                    UpwindGradient::compute_from_dx(u, dx, ends, Direction::Forward, threshold)
                 }
                 FDScheme::Backward => {
-                    UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Backward, threshold)
+                    UpwindGradient::compute_from_dx(u, dx, ends, Direction::Backward, threshold)
                 }
-                FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx, ends, threshold),
+                FDScheme::Central => CenteredGradient::compute_from_dx(u, dx, ends, threshold),
                 // Higher-order stencils (new `FDScheme` variants) go here.
                 #[allow(unreachable_patterns)]
                 _ => {
@@ -422,11 +420,9 @@ impl ContextCalculator for FDGradientCalculator {
         };
         #[cfg(not(feature = "parallel"))]
         let grad = match self.scheme {
-            FDScheme::Forward => UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Forward),
-            FDScheme::Backward => {
-                UpwindGradient::compute_from_dx(&u, dx, ends, Direction::Backward)
-            }
-            FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx, ends),
+            FDScheme::Forward => UpwindGradient::compute_from_dx(u, dx, ends, Direction::Forward),
+            FDScheme::Backward => UpwindGradient::compute_from_dx(u, dx, ends, Direction::Backward),
+            FDScheme::Central => CenteredGradient::compute_from_dx(u, dx, ends),
             #[allow(unreachable_patterns)]
             _ => {
                 return Err(OxiflowError::PreconditionFailed {
@@ -689,9 +685,9 @@ impl ContextCalculator for FDLaplacianCalculator {
         // why the call itself (not just its threshold argument) is split by
         // cfg: `compute_from_dx`'s arity differs by feature.
         #[cfg(feature = "parallel")]
-        let lap = CenteredLaplacian::compute_from_dx(&u, dx, ends, self.parallel_threshold());
+        let lap = CenteredLaplacian::compute_from_dx(u, dx, ends, self.parallel_threshold());
         #[cfg(not(feature = "parallel"))]
-        let lap = CenteredLaplacian::compute_from_dx(&u, dx, ends);
+        let lap = CenteredLaplacian::compute_from_dx(u, dx, ends);
 
         let lap = lap.map_err(|e| translate_domain_error(e, "FDLaplacianCalculator"))?;
 
@@ -713,6 +709,7 @@ impl ContextCalculator for FDLaplacianCalculator {
 mod tests {
     use super::*;
     use crate::mesh::UniformGrid1D;
+    use nalgebra::DVector;
 
     fn grid(n: usize) -> Arc<dyn Mesh> {
         Arc::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap())

@@ -143,7 +143,7 @@ impl GridEnds {
     /// The one-sided differences that reach outside: the backward one at the
     /// first node and the forward one at the last. The other one-sided
     /// difference stands in for them at a free end.
-    fn one_sided(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
+    fn one_sided(&self, u: &[f64], dx: f64) -> (f64, f64) {
         let n = u.len();
         match *self {
             Self::Open { lower, upper } => (
@@ -168,7 +168,7 @@ impl GridEnds {
     /// The centered gradient at the two end nodes: the imposed derivative
     /// along the axis, the centered difference with the value outside, or a
     /// 1st-order one-sided difference.
-    fn centered(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
+    fn centered(&self, u: &[f64], dx: f64) -> (f64, f64) {
         let n = u.len();
         match *self {
             Self::Open { lower, upper } => (
@@ -193,7 +193,7 @@ impl GridEnds {
     /// The Laplacian at the two end nodes: balance of the half cell with an
     /// imposed derivative, centered stencil with the value outside, one-sided
     /// stencil on three nodes otherwise.
-    fn laplacian(&self, u: &DVector<f64>, dx: f64) -> (f64, f64) {
+    fn laplacian(&self, u: &[f64], dx: f64) -> (f64, f64) {
         let (n, dx2) = (u.len(), dx * dx);
         match *self {
             Self::Open { lower, upper } => (
@@ -234,7 +234,7 @@ impl GridEnds {
         mesh: &dyn Mesh,
         field: Option<&str>,
         component: usize,
-        u: &DVector<f64>,
+        u: &[f64],
         ctx: &ComputeContext,
     ) -> Result<Self, OxiflowError> {
         let free = Self::of(mesh);
@@ -244,10 +244,9 @@ impl GridEnds {
         let last = u.len().saturating_sub(1);
         let at = |side, end: usize, inner: usize| -> Result<Option<Beyond>, OxiflowError> {
             let region = BoundaryRegion::Face { axis: 0, side };
-            let (Some(sited), Some(&u_end)) = (
-                conditions.find(&region, field, component),
-                u.as_slice().get(end),
-            ) else {
+            let (Some(sited), Some(&u_end)) =
+                (conditions.find(&region, field, component), u.get(end))
+            else {
                 return Ok(None);
             };
             if !sited.constrained_nodes().is_empty() {
@@ -324,7 +323,7 @@ impl UpwindGradient {
     /// calculators' own field (see `context::calculators::spatial`).
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
         ends: GridEnds,
         direction: Direction,
@@ -375,7 +374,7 @@ impl UpwindGradient {
     /// nothing to threshold against without Rayon in the dependency tree.
     #[cfg(not(feature = "parallel"))]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
         ends: GridEnds,
         direction: Direction,
@@ -420,7 +419,7 @@ impl DiscreteOperator for UpwindGradient {
         field: &ContextValue,
         mesh: &Self::MeshType,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = field.as_scalar_field()?;
+        let u = field.as_scalar_field()?.as_slice();
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
         let grad = Self::compute_from_dx(
@@ -458,7 +457,7 @@ impl CenteredGradient {
     /// versions rather than a single one that sometimes ignores it.
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
         ends: GridEnds,
         parallel_threshold: usize,
@@ -499,7 +498,7 @@ impl CenteredGradient {
     /// off — see [`UpwindGradient::compute_from_dx`]'s equivalent split.
     #[cfg(not(feature = "parallel"))]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
         ends: GridEnds,
     ) -> Result<DVector<f64>, OxiflowError> {
@@ -534,7 +533,7 @@ impl DiscreteOperator for CenteredGradient {
         field: &ContextValue,
         mesh: &Self::MeshType,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = field.as_scalar_field()?;
+        let u = field.as_scalar_field()?.as_slice();
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
         let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh), default_parallel_threshold())?;
@@ -570,7 +569,7 @@ impl CenteredLaplacian {
     /// threshold this module would ever pick.
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
         ends: GridEnds,
         parallel_threshold: usize,
@@ -601,7 +600,7 @@ impl CenteredLaplacian {
             // around it, and halved when only that code changed.
             lap.as_mut_slice()[1..n - 1]
                 .par_iter_mut()
-                .zip(u.as_slice().par_windows(3))
+                .zip(u.par_windows(3))
                 .for_each(|(slot, w)| *slot = (w[0] - 2.0 * w[1] + w[2]) / dx2);
             return Ok(lap);
         }
@@ -618,7 +617,7 @@ impl CenteredLaplacian {
     /// off — see [`UpwindGradient::compute_from_dx`]'s equivalent split.
     #[cfg(not(feature = "parallel"))]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
         ends: GridEnds,
     ) -> Result<DVector<f64>, OxiflowError> {
@@ -650,7 +649,7 @@ impl DiscreteOperator for CenteredLaplacian {
         field: &ContextValue,
         mesh: &Self::MeshType,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = field.as_scalar_field()?;
+        let u = field.as_scalar_field()?.as_slice();
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
         let lap = Self::compute_from_dx(u, dx, GridEnds::of(mesh), default_parallel_threshold())?;
@@ -688,13 +687,13 @@ mod tests {
         };
         #[cfg(feature = "parallel")]
         let (laplacian, central) = (
-            CenteredLaplacian::compute_from_dx(&u, dx, ends, usize::MAX).unwrap(),
-            CenteredGradient::compute_from_dx(&u, dx, ends, usize::MAX).unwrap(),
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, ends, usize::MAX).unwrap(),
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, ends, usize::MAX).unwrap(),
         );
         #[cfg(not(feature = "parallel"))]
         let (laplacian, central) = (
-            CenteredLaplacian::compute_from_dx(&u, dx, ends).unwrap(),
-            CenteredGradient::compute_from_dx(&u, dx, ends).unwrap(),
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, ends).unwrap(),
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, ends).unwrap(),
         );
         for i in 0..9 {
             assert!((laplacian[i] - 6.0).abs() < 1e-12, "{i}: {}", laplacian[i]);
@@ -710,9 +709,10 @@ mod tests {
         };
         for direction in [Direction::Forward, Direction::Backward] {
             #[cfg(feature = "parallel")]
-            let g = UpwindGradient::compute_from_dx(&u, dx, ends, direction, usize::MAX).unwrap();
+            let g = UpwindGradient::compute_from_dx(u.as_slice(), dx, ends, direction, usize::MAX)
+                .unwrap();
             #[cfg(not(feature = "parallel"))]
-            let g = UpwindGradient::compute_from_dx(&u, dx, ends, direction).unwrap();
+            let g = UpwindGradient::compute_from_dx(u.as_slice(), dx, ends, direction).unwrap();
             assert!(
                 g.iter().all(|g| (g + 2.0).abs() < 1e-12),
                 "{direction:?}: {g}"
@@ -733,13 +733,13 @@ mod tests {
             upper: Some(Beyond::Value(u(9.0))),
         };
         let at = |i: f64| 0.5 + 0.125 * i;
-        let (backward, forward) = ends.one_sided(&field, dx);
+        let (backward, forward) = ends.one_sided(field.as_slice(), dx);
         assert!((backward - (3.0 * (at(0.0) + at(-1.0)) - 1.0)).abs() < 1e-12);
         assert!((forward - (3.0 * (at(9.0) + at(8.0)) - 1.0)).abs() < 1e-12);
-        let (first, last) = ends.centered(&field, dx);
+        let (first, last) = ends.centered(field.as_slice(), dx);
         assert!((first - (6.0 * at(0.0) - 1.0)).abs() < 1e-12);
         assert!((last - (6.0 * at(8.0) - 1.0)).abs() < 1e-12);
-        let (first, last) = ends.laplacian(&field, dx);
+        let (first, last) = ends.laplacian(field.as_slice(), dx);
         assert!((first - 6.0).abs() < 1e-11 && (last - 6.0).abs() < 1e-11);
     }
 
@@ -766,33 +766,33 @@ mod tests {
     ) -> Result<DVector<f64>, OxiflowError> {
         #[cfg(feature = "parallel")]
         {
-            UpwindGradient::compute_from_dx(u, dx, NO_ENDS, direction, SEQ)
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, direction, SEQ)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            UpwindGradient::compute_from_dx(u, dx, NO_ENDS, direction)
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, direction)
         }
     }
 
     fn centered_gradient_seq(u: &DVector<f64>, dx: f64) -> Result<DVector<f64>, OxiflowError> {
         #[cfg(feature = "parallel")]
         {
-            CenteredGradient::compute_from_dx(u, dx, NO_ENDS, SEQ)
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            CenteredGradient::compute_from_dx(u, dx, NO_ENDS)
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS)
         }
     }
 
     fn centered_laplacian_seq(u: &DVector<f64>, dx: f64) -> Result<DVector<f64>, OxiflowError> {
         #[cfg(feature = "parallel")]
         {
-            CenteredLaplacian::compute_from_dx(u, dx, NO_ENDS, SEQ)
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            CenteredLaplacian::compute_from_dx(u, dx, NO_ENDS)
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS)
         }
     }
 
@@ -976,9 +976,11 @@ mod tests {
         let dx = m.characteristic_length();
         let u = DVector::from_vec((0..64).map(|i| (i as f64 * dx).sin()).collect());
         let seq =
-            UpwindGradient::compute_from_dx(&u, dx, NO_ENDS, Direction::Forward, SEQ).unwrap();
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, Direction::Forward, SEQ)
+                .unwrap();
         let par =
-            UpwindGradient::compute_from_dx(&u, dx, NO_ENDS, Direction::Forward, PAR).unwrap();
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, Direction::Forward, PAR)
+                .unwrap();
         assert_eq!(seq, par);
     }
 
@@ -988,8 +990,8 @@ mod tests {
         let m = mesh(64);
         let dx = m.characteristic_length();
         let u = DVector::from_vec((0..64).map(|i| (i as f64 * dx).sin()).collect());
-        let seq = CenteredGradient::compute_from_dx(&u, dx, NO_ENDS, SEQ).unwrap();
-        let par = CenteredGradient::compute_from_dx(&u, dx, NO_ENDS, PAR).unwrap();
+        let seq = CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ).unwrap();
+        let par = CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, PAR).unwrap();
         assert_eq!(seq, par);
     }
 
@@ -999,8 +1001,8 @@ mod tests {
         let m = mesh(64);
         let dx = m.characteristic_length();
         let u = DVector::from_vec((0..64).map(|i| (i as f64 * dx).sin()).collect());
-        let seq = CenteredLaplacian::compute_from_dx(&u, dx, NO_ENDS, SEQ).unwrap();
-        let par = CenteredLaplacian::compute_from_dx(&u, dx, NO_ENDS, PAR).unwrap();
+        let seq = CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ).unwrap();
+        let par = CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS, PAR).unwrap();
         assert_eq!(seq, par);
     }
 

@@ -336,7 +336,8 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `ContextValue::scalar_component` copies a component of a `VectorField` as
   one block, no longer value by value
   ([#246](https://github.com/biface/oxiflow/issues/246)). The
-  finite-difference calculators go through it at each evaluation.
+  finite-difference calculators no longer go through it: they read the
+  component in place, without a copy.
 - `CoefficientField` accepts a state of any shape, which it does not read
   ([#268](https://github.com/biface/oxiflow/issues/268)). Its nodes are
   compared with those of the domain once, at the start of a run.

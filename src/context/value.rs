@@ -308,29 +308,14 @@ impl ContextValue {
         }
     }
 
-    /// Extracts a single per-node scalar field to run stencil math against,
-    /// whether stored directly (`ScalarField`, `component` must be `None`)
-    /// or as one column of a per-node `VectorField` (`component` must be
-    /// `Some(i)`, one column per component -- see `VectorField`'s own
-    /// docs on row/column layout).
+    /// Extracts a single per-node scalar field, whether stored directly
+    /// (`ScalarField`, `component` must be `None`) or as one column of a
+    /// per-node `VectorField` (`component` must be `Some(i)`, one column per
+    /// component -- see `VectorField`'s own docs on row/column layout).
     ///
-    /// This is the shared entry point for any calculator that operates
-    /// node-by-node on one field at a time: `FDGradientCalculator` and
-    /// `FDLaplacianCalculator` both go through it, so a future
-    /// per-component calculator does too, rather than re-deriving the same
-    /// match independently.
-    ///
-    /// Returns `Cow` rather than an owned `DVector`: the `ScalarField`
-    /// case borrows for free (this is the path every existing caller
-    /// before [#138](https://github.com/biface/oxiflow/issues/138) uses -- an unconditional clone here would have added a
-    /// full-length copy to every calculator call, on top of the stencil
-    /// computation itself. Measured directly: at n=1,000,000, cloning a
-    /// buffer this size costs ~650µs, comparable to the ~950µs the
-    /// Laplacian stencil itself took at that size in the v0.9.0
-    /// measurements ([#53](https://github.com/biface/oxiflow/issues/53)) -- close to doubling each of them). Only the
-    /// `VectorField` column-extraction case actually copies, since
-    /// `compute_from_dx` and friends take `&DVector<f64>` specifically,
-    /// not a slice. The column is contiguous, so it is copied as one block.
+    /// Borrows a `ScalarField`; copies the column of a `VectorField`, which
+    /// is not a `DVector`. The finite-difference calculators read the column
+    /// in place instead, see `Self::component_slice`.
     ///
     /// # Errors
     ///
@@ -346,6 +331,25 @@ impl ContextValue {
     ) -> Result<Cow<'_, DVector<f64>>, OxiflowError> {
         match (self, component) {
             (Self::ScalarField(v), None) => Ok(Cow::Borrowed(v)),
+            _ => self
+                .component_slice(component)
+                .map(|column| Cow::Owned(DVector::from_column_slice(column))),
+        }
+    }
+
+    /// The values [`Self::scalar_component`] designates, read in place: a
+    /// matrix is stored column by column, so a component of a `VectorField`
+    /// is contiguous and never needs a copy.
+    ///
+    /// The shared entry point of any calculator that reads one field at a
+    /// time node by node.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::scalar_component`].
+    pub(crate) fn component_slice(&self, component: Option<usize>) -> Result<&[f64], OxiflowError> {
+        match (self, component) {
+            (Self::ScalarField(v), None) => Ok(v.as_slice()),
             (Self::ScalarField(_), Some(c)) => Err(OxiflowError::PreconditionFailed {
                 context: "ContextValue::scalar_component",
                 message: format!(
@@ -354,6 +358,7 @@ impl ContextValue {
                 ),
             }),
             (Self::VectorField(m), Some(c)) => {
+                let n = m.nrows();
                 if c >= m.ncols() {
                     return Err(OxiflowError::PreconditionFailed {
                         context: "ContextValue::scalar_component",
@@ -363,11 +368,7 @@ impl ContextValue {
                         ),
                     });
                 }
-                // Column-major storage: the column is one slice, copied as a
-                // block. `into_owned` would go through it value by value.
-                Ok(Cow::Owned(DVector::from_column_slice(
-                    m.column(c).as_slice(),
-                )))
+                Ok(&m.as_slice()[c * n..(c + 1) * n])
             }
             (Self::VectorField(_), None) => Err(OxiflowError::PreconditionFailed {
                 context: "ContextValue::scalar_component",
@@ -778,7 +779,12 @@ mod tests {
         let state = ContextValue::VectorField(DMatrix::from_vec(3, 2, columns.concat()));
         for (component, expected) in columns.into_iter().enumerate() {
             let read = state.scalar_component(Some(component)).unwrap();
-            assert_eq!(read.into_owned(), DVector::from_vec(expected));
+            assert_eq!(read.into_owned(), DVector::from_vec(expected.clone()));
+            // Read in place: the slice points into the matrix.
+            let slice = state.component_slice(Some(component)).unwrap();
+            assert_eq!(slice, expected);
+            let stored = state.as_vector_field().unwrap().column(component);
+            assert!(std::ptr::eq(slice.as_ptr(), stored.as_ptr()));
         }
         assert!(state.scalar_component(Some(2)).is_err());
     }
