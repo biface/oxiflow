@@ -45,7 +45,9 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::solver::chain::domain_chain;
 use crate::solver::initialisation::initial_state;
-use crate::solver::methods::{check_finite, divergence_snapshot, SteppableSolver};
+use crate::solver::methods::{
+    check_finite, divergence_snapshot, report_failed_step, SteppableSolver,
+};
 use crate::solver::prepared::PreparedDomain;
 use crate::solver::scenario::{Domain, Scenario};
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
@@ -268,8 +270,9 @@ impl Solver for OperatorSplittingSolver {
     /// reopening multi-domain orchestration for a need [#45](https://github.com/biface/oxiflow/issues/45) doesn't raise).
     /// The loop below deliberately mirrors `solve_fixed_step`'s shape to
     /// stay consistent with the other fixed-step solvers, divergence
-    /// included: a non-finite state hands a `SimulationSnapshot` to
-    /// [`Solver::on_divergence`] before `SolverDivergence` is returned
+    /// included: a non-finite state, or a sub-step whose Newton iteration does
+    /// not converge, hands a `SimulationSnapshot` to
+    /// [`Solver::on_divergence`] before the error is returned
     /// ([DT-025](https://github.com/biface/oxiflow/issues/66), [#134](https://github.com/biface/oxiflow/issues/134)).
     fn solve(
         &self,
@@ -311,7 +314,11 @@ impl Solver for OperatorSplittingSolver {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
-            u = self.apply_step(&operators, &mut u, t, dt)?;
+            u = self
+                .apply_step(&operators, &mut u, t, dt)
+                .inspect_err(|e| {
+                    report_failed_step(self, config, e, (&u, t, step), &states, &times)
+                })?;
             // Saved states satisfy the outer domain's boundary conditions
             // (DD-070); the sub-steps only re-apply them per evaluation.
             prepared.enforce_boundary_conditions(&mut u, t_next, dt)?;

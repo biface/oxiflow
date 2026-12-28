@@ -173,9 +173,8 @@ pub(crate) fn check_finite(state: &ContextValue, t: f64) -> Result<(), OxiflowEr
 }
 
 /// Snapshot handed to [`Solver::on_divergence`] when a run stops on
-/// divergence after `n_steps` steps: the offending `state` at time `t`, the
-/// `error` that stopped the run, and the states saved so far as a partial
-/// result.
+/// divergence after `n_steps` steps: the `state` at time `t`, the `error` that
+/// stopped the run, and the states saved so far as a partial result.
 ///
 /// Shared by every solver loop (fixed-step, DoPri45, operator splitting) so
 /// that the snapshot contract stays the same everywhere ([DT-025](https://github.com/biface/oxiflow/issues/66), [#134](https://github.com/biface/oxiflow/issues/134)).
@@ -201,6 +200,31 @@ pub(crate) fn divergence_snapshot(
             n_steps,
             metadata: HashMap::new(),
         }),
+    }
+}
+
+/// Hands `solver` a [`divergence_snapshot`] if `error`, returned by a step
+/// from `state` at time `t`, belongs to the errors
+/// [`Solver::on_divergence`] is called for; the caller then returns `error`.
+///
+/// A step that fails returns no state: the snapshot holds the one it started
+/// from, at the end of the `n_steps` steps completed before it.
+pub(crate) fn report_failed_step<S: Solver + ?Sized>(
+    solver: &S,
+    config: &SolverConfiguration,
+    error: &OxiflowError,
+    (state, t, n_steps): (&ContextValue, f64, usize),
+    states: &[ContextValue],
+    times: &[f64],
+) {
+    if matches!(
+        error,
+        OxiflowError::NewtonNotConverged { .. } | OxiflowError::SolverDivergence { .. }
+    ) {
+        let error = error.to_string();
+        solver.on_divergence(&divergence_snapshot(
+            config, state, t, n_steps, error, states, times,
+        ));
     }
 }
 
@@ -317,7 +341,11 @@ pub trait SteppableSolver: Solver {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
-            let mut next = self.step(&prepared, &mut u, &history, t, dt)?;
+            let mut next = self
+                .step(&prepared, &mut u, &history, t, dt)
+                .inspect_err(|e| {
+                    report_failed_step(self, config, e, (&u, t, step), &states, &times)
+                })?;
             prepared.enforce_boundary_conditions(&mut next, t_next, dt)?;
 
             if depth > 0 {
@@ -459,6 +487,56 @@ mod tests {
         assert_eq!(partial.states, saved);
         assert_eq!(partial.times, vec![0.0]);
         assert_eq!(partial.n_steps, 3);
+    }
+
+    #[test]
+    fn a_failed_step_is_reported_for_the_divergence_errors_only() {
+        use std::sync::Mutex;
+
+        use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
+
+        struct Recorder(Mutex<Vec<SimulationSnapshot>>);
+        impl Solver for Recorder {
+            fn solve(
+                &self,
+                _scenario: &Scenario,
+                _config: &SolverConfiguration,
+            ) -> Result<SimulationResult, OxiflowError> {
+                unreachable!("the test calls the report itself")
+            }
+            fn on_divergence(&self, snapshot: &SimulationSnapshot) {
+                self.0.lock().unwrap().push(snapshot.clone());
+            }
+        }
+
+        let config = SolverConfiguration::new(
+            TimeConfiguration::new(1.0, StepControl::Fixed { dt: 0.1 }),
+            IntegratorKind::BackwardEuler,
+        );
+        let start = ContextValue::ScalarField(DVector::from_element(2, 1.0));
+        let reported = |error: &OxiflowError| {
+            let recorder = Recorder(Mutex::default());
+            report_failed_step(&recorder, &config, error, (&start, 0.2, 2), &[], &[]);
+            recorder.0.into_inner().unwrap()
+        };
+
+        for error in [
+            OxiflowError::NewtonNotConverged {
+                iterations: 1,
+                residual: 0.5,
+            },
+            OxiflowError::SolverDivergence {
+                time: 0.2,
+                reason: "of the step".into(),
+            },
+        ] {
+            let snapshots = reported(&error);
+            assert_eq!(snapshots.len(), 1, "{error}");
+            assert_eq!(snapshots[0].state, start);
+            assert_eq!((snapshots[0].t, snapshots[0].n_steps), (0.2, 2));
+            assert_eq!(snapshots[0].error, Some(error.to_string()));
+        }
+        assert!(reported(&OxiflowError::InvalidDomain("a setting".into())).is_empty());
     }
 
     // ── evaluate_derivative ───────────────────────────────────────────────────

@@ -408,6 +408,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error on the initial state alone; a NaN bound of an adaptive step was
   accepted too, and an infinite end time panicked or never ended. The fixed-step solvers, `OperatorSplittingSolver`, `DoPri45Solver` and
   `MultiDomainOrchestrator` now share these checks.
+- `Solver::on_divergence` is called when Newton's method does not converge
+  (`OxiflowError::NewtonNotConverged`), as its documentation says: the error
+  left the time loop before the call. The snapshot holds the state at the
+  start of the step that failed, from which the run can be resumed with other
+  settings, and the states saved so far. The fixed-step solvers and
+  `OperatorSplittingSolver` are concerned; `MultiDomainOrchestrator` calls no
+  hook, which is now documented.
 
 ### Security
 

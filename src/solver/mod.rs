@@ -434,10 +434,19 @@ pub trait Solver: Send + Sync {
     ///   necessarily a non-finite state — the last iterate may still be
     ///   finite, just not accepted as converged.
     ///
-    /// Both cases reuse the same [`SimulationSnapshot`] checkpoint
-    /// infrastructure; implementations that override this hook to
-    /// persist or log should not assume the snapshot's `error` field
-    /// always describes a non-finite value.
+    /// The snapshot does not hold the same state in both cases:
+    ///
+    /// | Error | `state`, `t` and `n_steps` |
+    /// |---|---|
+    /// | `SolverDivergence`, non-finite value | the state found, at the end of the step |
+    /// | `SolverDivergence`, tolerance out of reach (`DoPri45Solver`) | the last accepted state |
+    /// | `NewtonNotConverged` | the state at the start of the step that failed |
+    ///
+    /// After `NewtonNotConverged` the run can thus be resumed from the
+    /// snapshot with other settings. Implementations that override this hook
+    /// should not assume that the snapshot's `error` field always describes a
+    /// non-finite value. `MultiDomainOrchestrator` does not call it: it
+    /// returns the error alone.
     ///
     /// Default implementation is a no-op — override to persist (e.g. via
     /// `snapshot::write_snapshot`, `serde` feature) or log. There is no `checkpoint()`
