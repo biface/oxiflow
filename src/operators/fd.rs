@@ -596,10 +596,13 @@ impl CenteredLaplacian {
             // was large enough to erase the entire parallel benefit at
             // every problem size tested on real multi-core hardware, not
             // just a theoretical inefficiency).
+            // Zipped with the windows of `u`, not indexed: the speed of the
+            // indexed loop depended on how the compiler treated the code
+            // around it, and halved when only that code changed.
             lap.as_mut_slice()[1..n - 1]
                 .par_iter_mut()
-                .enumerate()
-                .for_each(|(offset, slot)| *slot = interior_stencil(1 + offset));
+                .zip(u.as_slice().par_windows(3))
+                .for_each(|(slot, w)| *slot = (w[0] - 2.0 * w[1] + w[2]) / dx2);
             return Ok(lap);
         }
 
