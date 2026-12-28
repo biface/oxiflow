@@ -10,6 +10,7 @@
 //! have occurred at J4, when the adaptive integrator (DoPri45) arrived ([DA-021](https://github.com/biface/oxiflow/issues/58)).
 
 use crate::context::calculator::ContextCalculator;
+use crate::context::error::OxiflowError;
 
 // ── StepControl ───────────────────────────────────────────────────────────────
 
@@ -156,14 +157,15 @@ impl IntegratorKind {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimeConfiguration {
-    /// End time of the simulation.
+    /// End time of the simulation, after its start time and finite.
     pub t_end: f64,
     /// Step control strategy.
     pub step_control: StepControl,
     /// Save state every N steps into `SimulationResult`.
     ///
     /// `None` — save every step (default; suitable for short simulations).
-    /// `Some(n)` — save every n-th step (avoids large result vectors).
+    /// `Some(n)` — save every n-th step (avoids large result vectors); `n` is at
+    /// least 1.
     pub save_every: Option<usize>,
 }
 
@@ -177,7 +179,8 @@ impl TimeConfiguration {
         }
     }
 
-    /// Sets the save frequency.
+    /// Sets the save frequency: every `n`-th step, `n` at least 1. A run refuses
+    /// 0 before its first step, with `OxiflowError::InvalidDomain`.
     pub fn saving_every(mut self, n: usize) -> Self {
         self.save_every = Some(n);
         self
@@ -197,6 +200,78 @@ impl TimeConfiguration {
             }
             StepControl::Adaptive { .. } => 0,
         }
+    }
+
+    /// The steps of a run from `t_start` at a fixed step, for `solver`, named
+    /// in the error.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` if the step control is not
+    /// [`StepControl::Fixed`], if `dt` is not finite and strictly positive,
+    /// and those of [`save_interval`](Self::save_interval).
+    pub(crate) fn fixed_steps(
+        &self,
+        t_start: f64,
+        solver: &str,
+    ) -> Result<FixedSteps, OxiflowError> {
+        let StepControl::Fixed { dt } = self.step_control else {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "{solver} only supports StepControl::Fixed"
+            )));
+        };
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "dt must be finite and strictly positive, got {dt}"
+            )));
+        }
+        let save_every = self.save_interval(t_start)?;
+        Ok(FixedSteps {
+            dt,
+            n_steps: ((self.t_end - t_start) / dt).round() as usize,
+            save_every,
+        })
+    }
+
+    /// The number of steps from one saved state to the next, for a run from
+    /// `t_start`, once the settings every step control shares are checked.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` if `t_start` or `t_end` is not finite, if
+    /// `t_end` is not after `t_start`, or if `save_every` is 0.
+    pub(crate) fn save_interval(&self, t_start: f64) -> Result<usize, OxiflowError> {
+        let t_end = self.t_end;
+        if !(t_start.is_finite() && t_end.is_finite() && t_end > t_start) {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "t_end must be finite and greater than t_start, got t_start = {t_start} and \
+                 t_end = {t_end}"
+            )));
+        }
+        match self.save_every {
+            Some(0) => Err(OxiflowError::InvalidDomain(
+                "save_every must be at least 1, got 0".into(),
+            )),
+            every => Ok(every.unwrap_or(1)),
+        }
+    }
+}
+
+/// The steps of a run at a fixed step, checked by
+/// [`TimeConfiguration::fixed_steps`].
+pub(crate) struct FixedSteps {
+    /// Step size, finite and strictly positive.
+    pub(crate) dt: f64,
+    /// Number of steps to the end time.
+    pub(crate) n_steps: usize,
+    /// Number of steps from one saved state to the next, at least 1.
+    pub(crate) save_every: usize,
+}
+
+impl FixedSteps {
+    /// Number of states the run saves, the initial one included.
+    pub(crate) fn n_saved(&self) -> usize {
+        self.n_steps / self.save_every + 1
     }
 }
 

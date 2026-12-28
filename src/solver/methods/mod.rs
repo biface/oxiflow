@@ -99,7 +99,6 @@ use std::collections::HashMap;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::solver::chain::domain_chain;
-use crate::solver::config::StepControl;
 use crate::solver::initialisation::initial_state;
 use crate::solver::prepared::PreparedDomain;
 use crate::solver::scenario::Scenario;
@@ -281,7 +280,8 @@ pub trait SteppableSolver: Solver {
     /// # Errors
     ///
     /// `OxiflowError::InvalidDomain` if `config.time.step_control` is not
-    /// `StepControl::Fixed`, if `dt <= 0.0`, or if `t_end <= t_start`.
+    /// `StepControl::Fixed`, if `dt` is not finite and strictly positive, if
+    /// `t_end` is not finite and after `t_start`, or if `save_every` is 0.
     fn solve_fixed_step(
         &self,
         scenario: &Scenario,
@@ -291,30 +291,9 @@ pub trait SteppableSolver: Solver {
         let domain = scenario.single_domain()?;
         let mut u = initial_state(domain, scenario.t_start)?;
 
-        let dt = match &config.time.step_control {
-            StepControl::Fixed { dt } => *dt,
-            _ => {
-                return Err(OxiflowError::InvalidDomain(
-                    "this solver only supports StepControl::Fixed (adaptive step control \
-                     not supported by this method)"
-                        .into(),
-                ))
-            }
-        };
-
-        let t_end = config.time.t_end;
         let t_start = scenario.t_start;
-
-        if dt <= 0.0 {
-            return Err(OxiflowError::InvalidDomain(
-                "dt must be strictly positive".into(),
-            ));
-        }
-        if t_end <= t_start {
-            return Err(OxiflowError::InvalidDomain(
-                "t_end must be greater than t_start".into(),
-            ));
-        }
+        let steps = config.time.fixed_steps(t_start, "this solver")?;
+        let dt = steps.dt;
 
         let requirements = scenario.context_requirements();
         let calculators = config.calculators.iter().map(|c| c.as_ref()).collect();
@@ -325,9 +304,7 @@ pub trait SteppableSolver: Solver {
         prepared.enforce_boundary_conditions(&mut u, t_start, dt)?;
         let mut history: Vec<ContextValue> = Vec::new();
 
-        let n_steps = ((t_end - t_start) / dt).round() as usize;
-        let save_every = config.time.save_every.unwrap_or(1);
-        let capacity = n_steps / save_every + 1;
+        let capacity = steps.n_saved();
         let mut states: Vec<ContextValue> = Vec::with_capacity(capacity);
         let mut times: Vec<f64> = Vec::with_capacity(capacity);
 
@@ -336,7 +313,7 @@ pub trait SteppableSolver: Solver {
 
         let depth = self.history_depth();
 
-        for step in 0..n_steps {
+        for step in 0..steps.n_steps {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
@@ -368,7 +345,7 @@ pub trait SteppableSolver: Solver {
                 return Err(e);
             }
 
-            if (step + 1) % save_every == 0 {
+            if (step + 1) % steps.save_every == 0 {
                 states.push(u.clone());
                 times.push(t_next);
             }
@@ -377,7 +354,7 @@ pub trait SteppableSolver: Solver {
         Ok(SimulationResult {
             states,
             times,
-            n_steps,
+            n_steps: steps.n_steps,
             metadata: HashMap::new(),
         })
     }
@@ -584,7 +561,7 @@ mod boundary_condition_tests {
     use crate::context::variable::ContextVariable;
     use crate::mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D};
     use crate::model::{PhysicalModel, RequiresContext};
-    use crate::solver::config::{IntegratorKind, TimeConfiguration};
+    use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
     use crate::solver::orchestrator::{MultiDomainOrchestrator, OrchestratorConfig};
     use crate::solver::scenario::DomainId;
 

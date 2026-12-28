@@ -195,16 +195,17 @@ impl Solver for DoPri45Solver {
         let t_end = config.time.t_end;
         let t_start = scenario.t_start;
 
-        if dt_init <= 0.0 || dt_min <= 0.0 || dt_max < dt_min {
-            return Err(OxiflowError::InvalidDomain(
-                "dt_init and dt_min must be strictly positive, and dt_max >= dt_min".into(),
-            ));
+        // Written so that a NaN bound is refused: it compares false.
+        let bounds_hold = dt_init > 0.0 && dt_min > 0.0 && dt_max >= dt_min;
+        if !bounds_hold {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "dt_init and dt_min must be strictly positive, and dt_max >= dt_min, got \
+                 dt_init = {dt_init}, dt_min = {dt_min} and dt_max = {dt_max}"
+            )));
         }
-        if t_end <= t_start {
-            return Err(OxiflowError::InvalidDomain(
-                "t_end must be greater than t_start".into(),
-            ));
-        }
+        // `save_every` counts *accepted* steps -- there's no fixed total
+        // step count to divide by here, unlike `solve_fixed_step`.
+        let save_every = config.time.save_interval(t_start)?;
 
         let requirements = scenario.context_requirements();
         let calculators = config.calculators.iter().map(|c| c.as_ref()).collect();
@@ -219,9 +220,6 @@ impl Solver for DoPri45Solver {
         let mut controller =
             StepSizeController::new(rtol, atol, dt_min, dt_max, ERROR_ESTIMATOR_ORDER);
 
-        // `save_every` counts *accepted* steps -- there's no fixed total
-        // step count to divide by here, unlike `solve_fixed_step`.
-        let save_every = config.time.save_every.unwrap_or(1);
         let mut accepted_since_save = 0usize;
 
         let mut states: Vec<ContextValue> = vec![u.clone()];

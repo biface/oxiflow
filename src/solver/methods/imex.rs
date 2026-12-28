@@ -44,7 +44,6 @@ use std::collections::HashMap;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::solver::chain::domain_chain;
-use crate::solver::config::StepControl;
 use crate::solver::initialisation::initial_state;
 use crate::solver::methods::{check_finite, divergence_snapshot, SteppableSolver};
 use crate::solver::prepared::PreparedDomain;
@@ -281,30 +280,11 @@ impl Solver for OperatorSplittingSolver {
         let domain = scenario.single_domain()?;
         let mut u = initial_state(domain, scenario.t_start)?;
 
-        let dt = match &config.time.step_control {
-            StepControl::Fixed { dt } => *dt,
-            _ => {
-                return Err(OxiflowError::InvalidDomain(
-                    "OperatorSplittingSolver only supports StepControl::Fixed (adaptive \
-                     step control not supported)"
-                        .into(),
-                ))
-            }
-        };
-
-        let t_end = config.time.t_end;
         let t_start = scenario.t_start;
-
-        if dt <= 0.0 {
-            return Err(OxiflowError::InvalidDomain(
-                "dt must be strictly positive".into(),
-            ));
-        }
-        if t_end <= t_start {
-            return Err(OxiflowError::InvalidDomain(
-                "t_end must be greater than t_start".into(),
-            ));
-        }
+        let steps = config
+            .time
+            .fixed_steps(t_start, "OperatorSplittingSolver")?;
+        let dt = steps.dt;
 
         let requirements = scenario.context_requirements();
         let calculators = config.calculators.iter().map(|c| c.as_ref()).collect();
@@ -320,16 +300,14 @@ impl Solver for OperatorSplittingSolver {
             .collect::<Result<Vec<_>, _>>()?;
         prepared.enforce_boundary_conditions(&mut u, t_start, dt)?;
 
-        let n_steps = ((t_end - t_start) / dt).round() as usize;
-        let save_every = config.time.save_every.unwrap_or(1);
-        let capacity = n_steps / save_every + 1;
+        let capacity = steps.n_saved();
         let mut states: Vec<ContextValue> = Vec::with_capacity(capacity);
         let mut times: Vec<f64> = Vec::with_capacity(capacity);
 
         states.push(u.clone());
         times.push(t_start);
 
-        for step in 0..n_steps {
+        for step in 0..steps.n_steps {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
@@ -351,7 +329,7 @@ impl Solver for OperatorSplittingSolver {
                 return Err(e);
             }
 
-            if (step + 1) % save_every == 0 {
+            if (step + 1) % steps.save_every == 0 {
                 states.push(u.clone());
                 times.push(t_next);
             }
@@ -360,7 +338,7 @@ impl Solver for OperatorSplittingSolver {
         Ok(SimulationResult {
             states,
             times,
-            n_steps,
+            n_steps: steps.n_steps,
             metadata: HashMap::new(),
         })
     }
@@ -373,7 +351,7 @@ mod tests {
     use super::*;
     use crate::mesh::structured::UniformGrid1D;
     use crate::model::{CompositeModel, ExponentialDecay, PhysicalModel};
-    use crate::solver::config::{IntegratorKind, TimeConfiguration};
+    use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
     use crate::solver::methods::euler::ForwardEulerSolver;
 
     fn make_mesh() -> UniformGrid1D {

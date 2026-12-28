@@ -398,6 +398,17 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   An import of its variants (`use TimeFunctionSpec::Constant`) has to be
   renamed at once. The configuration files do not change.
 
+### Fixed
+
+- A run refuses, before its first step and with `OxiflowError::InvalidDomain`,
+  the time settings it cannot follow. A save frequency of 0
+  (`TimeConfiguration::saving_every(0)`) divided by zero and panicked at a
+  fixed step, and saved every step at an adaptive one. A `dt`, a start time or
+  an end time that is NaN passed the checks, and the run ended without an
+  error on the initial state alone; a NaN bound of an adaptive step was
+  accepted too, and an infinite end time panicked or never ended. The fixed-step solvers, `OperatorSplittingSolver`, `DoPri45Solver` and
+  `MultiDomainOrchestrator` now share these checks.
+
 ### Security
 
 - The `hdf5` feature requires `hdf5-metno 0.15.5`, which fixes

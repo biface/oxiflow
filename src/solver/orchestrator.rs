@@ -82,7 +82,7 @@ use crate::context::state::MultiDomainState;
 use crate::context::{ContextCalculator, ContextValue};
 use crate::coupling::{CouplingContext, CouplingOperator, Interface};
 use crate::solver::chain::{domain_chain, only_field};
-use crate::solver::config::{StepControl, TimeConfiguration};
+use crate::solver::config::TimeConfiguration;
 use crate::solver::initialisation::initial_state;
 use crate::solver::methods::{check_finite, SteppableSolver};
 #[cfg(feature = "parallel")]
@@ -456,8 +456,9 @@ impl MultiDomainOrchestrator {
     /// # Errors
     ///
     /// - `OxiflowError::InvalidDomain` if any domain in `scenario` has no
-    ///   registered solver, if `scenario` has no domains, or if `dt`/`t_end`
-    ///   are invalid.
+    ///   registered solver, if `scenario` has no domains, if `dt` is not finite
+    ///   and strictly positive, if `t_end` is not finite and after the start
+    ///   time, or if `save_every` is 0.
     /// - `OxiflowError::InvalidDomain` if a domain registered through
     ///   [`with_solver`](Self::with_solver) has a model that defines no
     ///   field, or if one registered through
@@ -496,30 +497,11 @@ impl MultiDomainOrchestrator {
             .map(|domain| Ok((domain.id.clone(), self.state_keys(domain)?)))
             .collect::<Result<HashMap<_, _>, OxiflowError>>()?;
 
-        let dt = match &config.time.step_control {
-            StepControl::Fixed { dt } => *dt,
-            _ => {
-                return Err(OxiflowError::InvalidDomain(
-                    "MultiDomainOrchestrator only supports StepControl::Fixed \
-                     (DA-031 v1: dt synchronised across all domains)"
-                        .into(),
-                ))
-            }
-        };
-
-        let t_end = config.time.t_end;
         let t_start = scenario.t_start;
-
-        if dt <= 0.0 {
-            return Err(OxiflowError::InvalidDomain(
-                "dt must be strictly positive".into(),
-            ));
-        }
-        if t_end <= t_start {
-            return Err(OxiflowError::InvalidDomain(
-                "t_end must be greater than t_start".into(),
-            ));
-        }
+        let steps = config
+            .time
+            .fixed_steps(t_start, "MultiDomainOrchestrator")?;
+        let dt = steps.dt;
 
         let holds = |id: &DomainId| scenario.domains().iter().any(|domain| domain.id == *id);
         if let Some(id) = config.domain_calculators.keys().find(|id| !holds(id)) {
@@ -533,9 +515,7 @@ impl MultiDomainOrchestrator {
             .map(|domain| config.chain(scenario, domain))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let n_steps = ((t_end - t_start) / dt).round() as usize;
-        let save_every = config.time.save_every.unwrap_or(1);
-        let capacity = n_steps / save_every + 1;
+        let capacity = steps.n_saved();
 
         // ── Initial state — one entry per domain ────────────────────────────
         let mut multi_state = MultiDomainState::new();
@@ -570,7 +550,7 @@ impl MultiDomainOrchestrator {
         times.push(t_start);
 
         // ── Time loop ────────────────────────────────────────────────────────
-        for step in 0..n_steps {
+        for step in 0..steps.n_steps {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
@@ -645,7 +625,7 @@ impl MultiDomainOrchestrator {
                 }
             }
 
-            if (step + 1) % save_every == 0 {
+            if (step + 1) % steps.save_every == 0 {
                 states.push(multi_state.clone());
                 times.push(t_next);
             }
@@ -654,7 +634,7 @@ impl MultiDomainOrchestrator {
         Ok(MultiDomainSimulationResult {
             states,
             times,
-            n_steps,
+            n_steps: steps.n_steps,
         })
     }
 
@@ -913,6 +893,7 @@ mod tests {
     use crate::mesh::{Mesh, UniformGrid1D};
     use crate::model::traits::RequiresContext;
     use crate::model::{ExponentialDecay, ZeroDerivative};
+    use crate::solver::config::StepControl;
     use crate::solver::methods::{ForwardEulerSolver, RK4Solver};
     use crate::solver::scenario::Domain;
 
