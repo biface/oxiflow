@@ -152,6 +152,14 @@ demande un adaptateur graphique est ignoré ; le lancer avec
   affichés n'est vu qu'entre deux commits dont les exemples affichent leur empreinte
   ([#273](https://github.com/biface/oxiflow/issues/273)) ; `lahar_multifield` demande
   environ 8 Go de mémoire.
+- Quand un changement vise la vitesse, ou touche une boucle parallélisée,
+  `scripts/run-benches.sh NOM=RÉVISION[@TOOLCHAIN]...` mesure les bancs d'un ou plusieurs
+  commits, chacun compilé à part ; un commit donné sous deux noms montre le bruit de l'hôte.
+  Le lancer depuis un terminal. Il refuse de mesurer sur un hôte qui n'est pas au repos, et
+  écrit les conditions à côté des résultats. Compiler d'abord avec `--build`, arrêter
+  ensuite le bureau et les services qu'il nomme, contrôler avec `--check`, puis relancer la
+  même commande sans `--build`. `--filter REGEX` le limite à certains cas : un run complet
+  dure environ une heure.
 
 **Qualité du code**
 - `cargo fmt --all -- --check` ne signale rien.

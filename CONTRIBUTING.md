@@ -143,6 +143,13 @@ that has one.
   seen only between two commits whose examples print their fingerprint
   ([#273](https://github.com/biface/oxiflow/issues/273)); `lahar_multifield` needs about
   8 GB of memory.
+- When a change is meant to be faster, or touches a dispatched loop,
+  `scripts/run-benches.sh LABEL=REVISION[@TOOLCHAIN]...` measures the benchmarks of one or
+  several commits, each built apart; a commit given under two labels shows the noise of the
+  host. Run it from a terminal. It refuses to measure on a host that is not at rest, and
+  writes the conditions beside the results. Build first with `--build`, then stop the
+  desktop and the services it names, check with `--check`, and run the same command without
+  `--build`. `--filter REGEX` limits it to some cases: a full run takes about an hour.
 
 **Code quality**
 - `cargo fmt --all -- --check` reports nothing.
