@@ -227,6 +227,13 @@ impl OperatorSplittingSolver {
     ///
     /// For n=2: Φ₁ half-step (explicit) → Φ₂ full step (implicit) → Φ₁
     /// half-step — exactly the scheme from [#45](https://github.com/biface/oxiflow/issues/45).
+    ///
+    /// Each contribution covers the interval `[t, t + dt]` once, on its own
+    /// clock: its two half-steps start at `t` and `t + dt/2`, the full step of
+    /// the last one at `t`. The durations of different contributions do not add
+    /// up, since they describe the same interval. A contribution that reads the
+    /// time (`ctx.time()`, a coefficient, a boundary value) therefore never sees
+    /// an instant beyond `t + dt`, which second order requires.
     fn apply_strang(
         &self,
         operators: &[PreparedDomain<'_>],
@@ -238,25 +245,23 @@ impl OperatorSplittingSolver {
         let half = dt / 2.0;
 
         let mut current = state.clone();
-        let mut t_local = t;
 
         // Forward pass: half-step on operators[0..n-1].
         for (op, prepared) in self.operators.iter().zip(operators).take(n - 1) {
-            current = op.solver.step(prepared, &mut current, &[], t_local, half)?;
-            t_local += half;
+            current = op.solver.step(prepared, &mut current, &[], t, half)?;
         }
 
         // Full step on the last operator.
         let last = &self.operators[n - 1];
         current = last
             .solver
-            .step(&operators[n - 1], &mut current, &[], t_local, dt)?;
-        t_local += dt;
+            .step(&operators[n - 1], &mut current, &[], t, dt)?;
 
         // Return pass: half-step on operators[0..n-1], reverse order.
         for (op, prepared) in self.operators.iter().zip(operators).take(n - 1).rev() {
-            current = op.solver.step(prepared, &mut current, &[], t_local, half)?;
-            t_local += half;
+            current = op
+                .solver
+                .step(prepared, &mut current, &[], t + half, half)?;
         }
 
         Ok(current)
@@ -357,9 +362,10 @@ impl Solver for OperatorSplittingSolver {
 mod tests {
     use super::*;
     use crate::mesh::structured::UniformGrid1D;
-    use crate::model::{CompositeModel, ExponentialDecay, PhysicalModel};
+    use crate::model::{CompositeModel, ExponentialDecay, PhysicalModel, RequiresContext};
     use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
     use crate::solver::methods::euler::ForwardEulerSolver;
+    use crate::solver::methods::RK4Solver;
 
     fn make_mesh() -> UniformGrid1D {
         UniformGrid1D::new(5, 0.0, 1.0).unwrap()
@@ -465,6 +471,112 @@ mod tests {
         for &v in final_state.iter() {
             assert!((v - expected).abs() < 1e-2, "expected ≈{expected}, got {v}");
         }
+    }
+
+    // ── Instants of the sub-steps ───────────────────────────────────────────
+
+    /// du/dt = source · 3t² − decay · 2t · u: both coefficients depend on time.
+    #[derive(Debug, Clone, Copy)]
+    struct TimeDependent {
+        source: f64,
+        decay: f64,
+    }
+
+    impl RequiresContext for TimeDependent {
+        fn required_variables(&self) -> Vec<crate::context::variable::ContextVariable> {
+            vec![]
+        }
+    }
+
+    impl PhysicalModel for TimeDependent {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            ctx: &crate::context::compute::ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            let t = ctx.time();
+            let u = state.as_scalar_field()?;
+            Ok(ContextValue::ScalarField(u.map(|u| {
+                self.source * 3.0 * t * t - self.decay * 2.0 * t * u
+            })))
+        }
+        fn initial_state(&self, mesh: &dyn crate::mesh::Mesh) -> ContextValue {
+            ContextValue::ScalarField(nalgebra::DVector::from_element(mesh.n_dof(), 1.0))
+        }
+        fn name(&self) -> &str {
+            "time_dependent"
+        }
+    }
+
+    /// State at t = 1 of the split run of `parts`, each contribution advanced
+    /// by RK4 so that the error is that of the splitting.
+    fn split_run(parts: &[TimeDependent], n_steps: usize) -> f64 {
+        let domain = |model: TimeDependent| {
+            Domain::new("time_dependent", Box::new(model), Box::new(make_mesh()))
+        };
+        let operators = parts
+            .iter()
+            .map(|&part| SplitOperator {
+                domain: domain(part),
+                solver: Box::new(RK4Solver),
+            })
+            .collect();
+        let solver = OperatorSplittingSolver::new(operators, SplittingScheme::Strang).unwrap();
+        let whole = TimeDependent {
+            source: parts.iter().map(|p| p.source).sum(),
+            decay: parts.iter().map(|p| p.decay).sum(),
+        };
+        let scenario = Scenario::multi(vec![domain(whole)]).unwrap();
+        let dt = 1.0 / n_steps as f64;
+        let config = SolverConfiguration::new(
+            TimeConfiguration::new(1.0, StepControl::Fixed { dt }),
+            IntegratorKind::RK4,
+        );
+        let result = solver.solve(&scenario, &config).unwrap();
+        result.states.last().unwrap().as_scalar_field().unwrap()[0]
+    }
+
+    #[test]
+    fn strang_is_second_order_with_time_dependent_contributions() {
+        let source = TimeDependent {
+            source: 1.0,
+            decay: 0.0,
+        };
+        let decay = TimeDependent {
+            source: 0.0,
+            decay: 1.0,
+        };
+        let weak = TimeDependent {
+            source: 0.5,
+            decay: 0.5,
+        };
+        // The order of the contributions, and a third one, change nothing.
+        for parts in [
+            vec![source, decay],
+            vec![decay, source],
+            vec![source, decay, weak],
+        ] {
+            // Differences between successive runs: no exact solution needed.
+            let u: Vec<f64> = [20, 40, 80].map(|n| split_run(&parts, n)).to_vec();
+            let ratio = (u[0] - u[1]) / (u[1] - u[2]);
+            assert!(
+                (ratio - 4.0).abs() < 0.1,
+                "{} contributions: ratio {ratio}, 4 expected at order 2",
+                parts.len()
+            );
+        }
+    }
+
+    #[test]
+    fn each_contribution_is_integrated_over_its_own_interval() {
+        // Two sources that only depend on time commute: the splitting is exact
+        // and RK4 integrates 3t² without error, whatever the step.
+        let half = TimeDependent {
+            source: 0.5,
+            decay: 0.0,
+        };
+        let u = split_run(&[half, half], 2);
+        assert!((u - 2.0).abs() < 1e-14, "1 + 1³ expected, got {u}");
     }
 
     // ── Serde round-trip (#70) ──────────────────────────────────────────────

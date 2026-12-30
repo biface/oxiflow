@@ -415,6 +415,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   settings, and the states saved so far. The fixed-step solvers and
   `OperatorSplittingSolver` are concerned; `MultiDomainOrchestrator` calls no
   hook, which is now documented.
+- `OperatorSplittingSolver` gives each sub-step its own instant. The durations
+  of the sub-steps were added up over the contributions: with two of them, the
+  last sub-step ran from `t + 3·dt/2` to `t + 2·dt`. A contribution that depends
+  on time was thus integrated with values taken after the end of the step, and
+  the splitting was of order 1 instead of 2. Contributions that do not depend
+  on time give the same results as before.
 
 ### Security
 
