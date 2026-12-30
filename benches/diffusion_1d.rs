@@ -113,11 +113,16 @@ pub fn laplacian_dispatch(c: &mut Criterion) {
     // plateauing around 3-4% by 1e8 -- the signature of a
     // memory-bandwidth-bound kernel, not one still climbing toward a
     // larger win. Sizes beyond 1e8 were not pursued further on that
-    // basis.
+    // basis. The sizes between 1e5 and 1e6 are those of the gradient and of
+    // the pair in `viscous_burgers.rs`, whose crossovers lie there: the
+    // three share one default threshold.
     for &n in &[
         1_000usize,
         10_000,
         100_000,
+        200_000,
+        300_000,
+        500_000,
         1_000_000,
         3_000_000,
         10_000_000,

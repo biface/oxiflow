@@ -71,6 +71,7 @@ criterion_group!(
     expression::expression_evaluation,
     heat_transfer_1d::coefficient_dispatch,
     viscous_burgers::full_run,
+    viscous_burgers::gradient_dispatch,
     viscous_burgers::combined_dispatch_diagnostic,
     langmuir_multi::full_run,
     langmuir_multi::row_dispatch_diagnostic,
