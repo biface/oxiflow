@@ -36,8 +36,8 @@ use oxiflow::{
 pub(crate) struct ShallowLayerFlux {
     pub(crate) physics: LaharPhysics,
     pub(crate) limiter: Limiter,
-    /// Rayon dispatch threshold for the divergence loop (two
-    /// [`ShallowLayerFlux::rusanov_face`] evaluations per node --
+    /// Rayon dispatch threshold for the loop over the inner faces, in number
+    /// of faces (one [`ShallowLayerFlux::rusanov_face`] evaluation each --
     /// primitives + physical flux each side) -- default measured for
     /// v0.10.0, see [`default_flux_parallel_threshold`]. Per-
     /// instance, not global ([DA-048](https://github.com/biface/oxiflow/issues/140) P1/P2/P3): this site's own coupling
@@ -54,7 +54,8 @@ pub(crate) struct ShallowLayerFlux {
 /// again once `apply` no longer checked the advective stability condition
 /// itself ([#228](https://github.com/biface/oxiflow/issues/228)): parallel is 1.05x slower than sequential at
 /// 10,000 nodes and 0.69x its time at 100,000, so the default sits at
-/// 100,000. Each node reads and writes more memory than it computes, which
+/// 100,000. Both figures are from before each face was computed once
+/// instead of twice. Each node reads and writes more memory than it computes, which
 /// puts the crossover well beyond `LaharSource`'s.
 #[cfg(feature = "parallel")]
 pub(crate) fn default_flux_parallel_threshold() -> usize {
@@ -93,6 +94,12 @@ impl ShallowLayerFlux {
         (b - 0.5 * slope, b + 0.5 * slope)
     }
 
+    /// Rusanov flux through the face between two states.
+    ///
+    /// The attribute is not a hint: without it, rustc 1.100 keeps a call per
+    /// face in the loop of `apply`, which then takes more than twice the
+    /// time.
+    #[inline(always)]
     fn rusanov_face(&self, left: [f64; 3], right: [f64; 3]) -> Result<[f64; 3], OxiflowError> {
         let (hl, ul, psil) = self.physics.primitives(left[0], left[1], left[2])?;
         let (hr, ur, psir) = self.physics.primitives(right[0], right[1], right[2])?;
@@ -235,55 +242,41 @@ impl FluxDivergenceOperator for ShallowLayerFlux {
             }
         }
 
-        // Real per-node cost here: two `rusanov_face` calls (each a
-        // `primitives` solve + `physical_flux` evaluation per side) --
-        // independent across `i`, reading only the already-computed
-        // `left_edge`/`right_edge` immutably. Parallel results collected
-        // into a `Vec` first, then copied sequentially into the fields,
-        // each stored on its own.
-        let compute_divergence = |i: usize| -> Result<[f64; 3], OxiflowError> {
-            let right_face = self.rusanov_face(right_edge[i], left_edge[i + 1])?;
-            let left_face = self.rusanov_face(right_edge[i - 1], left_edge[i])?;
-            let mut d = [0.0; 3];
-            for k in 0..3 {
-                d[k] = (right_face[k] - left_face[k]) / dx;
-            }
-            Ok(d)
-        };
+        // Flux through each inner face: `faces[i]` lies between the cells `i`
+        // and `i + 1`, and is computed once for the two of them. Each one
+        // reads the edge values only, so they are independent of one another.
+        let n_faces = n - 1;
+        let face = |i: usize| self.rusanov_face(right_edge[i], left_edge[i + 1]);
 
         #[cfg(feature = "parallel")]
-        let interior: Vec<[f64; 3]> = if (n - 2) >= self.parallel_threshold {
+        let faces: Vec<[f64; 3]> = if n_faces >= self.parallel_threshold {
             use rayon::prelude::*;
-            (1..n - 1)
+            (0..n_faces)
                 .into_par_iter()
-                .map(compute_divergence)
+                .map(face)
                 .collect::<Result<Vec<_>, _>>()?
         } else {
-            (1..n - 1)
-                .map(compute_divergence)
-                .collect::<Result<Vec<_>, _>>()?
+            (0..n_faces).map(face).collect::<Result<Vec<_>, _>>()?
         };
         #[cfg(not(feature = "parallel"))]
-        let interior: Vec<[f64; 3]> = (1..n - 1)
-            .map(compute_divergence)
-            .collect::<Result<Vec<_>, _>>()?;
+        let faces: Vec<[f64; 3]> = (0..n_faces).map(face).collect::<Result<Vec<_>, _>>()?;
 
-        // The end cells, updated by their inner face and by their outer one,
-        // see `outer_face`. They are reconstructed at first order, so their
-        // edge values are the cell values.
         let from_faces = |left: [f64; 3], right: [f64; 3]| -> [f64; 3] {
             std::array::from_fn(|k| (right[k] - left[k]) / dx)
         };
+        let interior = faces.windows(2).map(|pair| from_faces(pair[0], pair[1]));
+
+        // The end cells, updated by their inner face and by their outer one,
+        // see `outer_face`. They are reconstructed at first order, so their
+        // edge values are the cell values. `n >= 3`: there are two inner
+        // faces at least.
         let first = match self.outer_face(left_edge[0], FaceSide::Lower, dx, ctx)? {
-            Some(outer) => from_faces(outer, self.rusanov_face(right_edge[0], left_edge[1])?),
-            None => interior[0],
+            Some(outer) => from_faces(outer, faces[0]),
+            None => from_faces(faces[0], faces[1]),
         };
         let last = match self.outer_face(right_edge[n - 1], FaceSide::Upper, dx, ctx)? {
-            Some(outer) => from_faces(
-                self.rusanov_face(right_edge[n - 2], left_edge[n - 1])?,
-                outer,
-            ),
-            None => interior[n - 3],
+            Some(outer) => from_faces(faces[n_faces - 1], outer),
+            None => from_faces(faces[n_faces - 2], faces[n_faces - 1]),
         };
 
         let [mut m, mut p, mut s] = std::array::from_fn(|_| Vec::with_capacity(n));
