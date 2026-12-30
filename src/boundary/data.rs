@@ -64,7 +64,9 @@ impl BoundaryData {
         match *self {
             Self::Value(_) | Self::Outflow => None,
             Self::Flux(q) => Some(q),
-            Self::Robin { alpha, beta, gamma } => (beta != 0.0).then(|| (gamma - alpha * u) / beta),
+            Self::Robin { alpha, beta, gamma } => {
+                (beta != 0.0).then_some((gamma - alpha * u) / beta)
+            }
         }
     }
 
@@ -82,7 +84,7 @@ impl BoundaryData {
             Self::Robin { alpha, beta, gamma } => {
                 let (value, gradient) = (0.5 * alpha, beta / distance);
                 let scale = value + gradient;
-                (scale != 0.0).then(|| (gamma - (value - gradient) * inner) / scale)
+                (scale != 0.0).then_some((gamma - (value - gradient) * inner) / scale)
             }
         }
     }
