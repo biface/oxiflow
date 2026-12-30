@@ -298,14 +298,17 @@ def write_per_call(
     pairs: dict[str, dict[str, list[tuple[Case, Case]]]], out: Path
 ) -> list[str]:
     fig, ax = plt.subplots(figsize=(8, 5))
-    for group, variants in sorted(pairs.items()):
-        if group in STEP_GROUPS:
-            continue
-        for variant, series in variants.items():
+    # One colour per group, one line style per variant: with a colour per
+    # series, the default cycle of ten would give two series the same one.
+    groups = [group for group in sorted(pairs) if group not in STEP_GROUPS]
+    for i, group in enumerate(groups):
+        for j, (variant, series) in enumerate(pairs[group].items()):
             ax.plot(
                 [seq.mean / 1e3 for seq, _ in series],
                 [par.mean / seq.mean for seq, par in series],
-                marker="o",
+                color=f"C{i}",
+                linestyle=("-", "--", "-.", ":")[j % 4],
+                marker="os^D"[j % 4],
                 label=f"{group}/{variant}" if variant else group,
             )
     ratio_axes(ax, "sequential time of one call (µs)", "parallel / sequential time")
