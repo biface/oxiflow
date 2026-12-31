@@ -80,6 +80,8 @@ use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, wrap,
     FluxBoundary, FluxDivergenceOperator,
 };
+#[cfg(feature = "parallel")]
+use crate::solver::parallel::ParallelThreshold;
 
 /// Regularization constant preventing division by zero when a smoothness
 /// indicator vanishes (smooth data). Kept at the standard Jiang-Shu value
@@ -231,6 +233,9 @@ pub struct WENO3 {
     velocity: f64,
     diffusion: f64,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl WENO3 {
@@ -240,6 +245,8 @@ impl WENO3 {
             velocity,
             diffusion,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 
@@ -278,6 +285,9 @@ impl WENO3 {
     }
 }
 
+#[cfg(feature = "parallel")]
+tunable_dispatch!(WENO3);
+
 impl RequiresContext for WENO3 {
     fn required_variables(&self) -> Vec<ContextVariable> {
         vec![]
@@ -300,7 +310,7 @@ impl FluxDivergenceOperator for WENO3 {
         let div = match &self.boundary {
             FluxBoundary::Periodic => {
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     periodic_wide_divergence(u, dx, 3, "WENO3", threshold, |u, n, i| {
@@ -322,7 +332,7 @@ impl FluxDivergenceOperator for WENO3 {
                 let (margin_left, margin_right) =
                     if self.velocity >= 0.0 { (1, 1) } else { (0, 2) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     truncated_wide_divergence(
@@ -357,7 +367,7 @@ impl FluxDivergenceOperator for WENO3 {
                 // the same one Truncation's own safe-range derivation uses).
                 let margins = if self.velocity >= 0.0 { (2, 1) } else { (1, 2) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     ghost_cell_wide_divergence(
@@ -410,6 +420,9 @@ pub struct WENO5 {
     velocity: f64,
     diffusion: f64,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl WENO5 {
@@ -419,6 +432,8 @@ impl WENO5 {
             velocity,
             diffusion,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 
@@ -446,6 +461,9 @@ impl WENO5 {
     }
 }
 
+#[cfg(feature = "parallel")]
+tunable_dispatch!(WENO5);
+
 impl RequiresContext for WENO5 {
     fn required_variables(&self) -> Vec<ContextVariable> {
         vec![]
@@ -468,7 +486,7 @@ impl FluxDivergenceOperator for WENO5 {
         let div = match &self.boundary {
             FluxBoundary::Periodic => {
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     periodic_wide_divergence(u, dx, 5, "WENO5", threshold, |u, n, i| {
@@ -488,7 +506,7 @@ impl FluxDivergenceOperator for WENO5 {
                 let (margin_left, margin_right) =
                     if self.velocity >= 0.0 { (2, 2) } else { (1, 3) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     truncated_wide_divergence(
@@ -519,7 +537,7 @@ impl FluxDivergenceOperator for WENO5 {
                 // margin_left + 1 here, margin_right unchanged.
                 let margins = if self.velocity >= 0.0 { (3, 2) } else { (2, 3) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     ghost_cell_wide_divergence(

@@ -40,6 +40,55 @@
 //! | [`limiters::LimitedFlux`] (`MinMod`/`VanLeer`/`Superbee`) | MUSCL | `FluxDivergenceOperator` | v0.5.0 ([#99](https://github.com/biface/oxiflow/issues/99)) ✅ |
 //! | [`adaptive::AdaptiveFlux`] (WENO3/limiter blend, Péclet-gated) | — | `FluxDivergenceOperator` | v0.5.0 ([#99](https://github.com/biface/oxiflow/issues/99)) ✅ |
 //! | `FiniteElement` | FEM P1/P2 | TBD | J12 — v0.12.0 |
+//!
+//! ## Rayon dispatch of the flux schemes (`parallel` feature)
+//!
+//! Each flux scheme holds its own dispatch threshold, in nodes, set with
+//! `with_parallel_threshold` or `set_parallel_threshold`
+//! ([DA-048](https://github.com/biface/oxiflow/issues/140)). Two domains can so dispatch the same scheme differently.
+//! Until it is set, a scheme uses the default of [`fd`], measured on stencils
+//! that cost far less per node than a WENO reconstruction: a wide scheme may
+//! gain from a lower value. `solver::parallel` explains how to size it.
+
+/// Gives a flux scheme the three methods of its `parallel_threshold` field.
+#[cfg(feature = "parallel")]
+macro_rules! tunable_dispatch {
+    ($scheme:ty) => {
+        impl $scheme {
+            /// Overrides the Rayon dispatch threshold, in nodes, at
+            /// construction time. Only exists when the crate is built with the
+            /// `parallel` feature.
+            ///
+            /// # Panics
+            ///
+            /// Panics when `threshold == 0`.
+            pub fn with_parallel_threshold(self, threshold: usize) -> Self {
+                self.set_parallel_threshold(threshold);
+                self
+            }
+
+            /// Changes the Rayon dispatch threshold, in nodes, of this
+            /// instance; a clone made earlier keeps its own. Only exists when
+            /// the crate is built with the `parallel` feature.
+            ///
+            /// # Panics
+            ///
+            /// Panics when `threshold == 0`.
+            pub fn set_parallel_threshold(&self, threshold: usize) {
+                self.parallel_threshold.set(threshold);
+            }
+
+            /// The effective Rayon dispatch threshold, in nodes: the value set,
+            /// or the default of [`operators::fd`](crate::operators::fd). A field
+            /// of that many nodes or more is dispatched. Only exists when the
+            /// crate is built with the `parallel` feature.
+            pub fn parallel_threshold(&self) -> usize {
+                self.parallel_threshold
+                    .get(crate::operators::fd::default_parallel_threshold())
+            }
+        }
+    };
+}
 
 pub mod adaptive;
 pub mod fd;

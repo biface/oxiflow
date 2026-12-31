@@ -81,6 +81,8 @@ use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, FluxBoundary,
     FluxDivergenceOperator,
 };
+#[cfg(feature = "parallel")]
+use crate::solver::parallel::ParallelThreshold;
 
 /// Adaptive blend of [`WENO3`] and [`LimitedFlux`], gated by a global
 /// mesh Péclet number and driven per-face by WENO's own smoothness
@@ -93,6 +95,9 @@ pub struct AdaptiveFlux {
     weno: WENO3,
     limited: LimitedFlux,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl AdaptiveFlux {
@@ -117,6 +122,8 @@ impl AdaptiveFlux {
             weno: WENO3::new(velocity, diffusion, boundary.clone()),
             limited: LimitedFlux::new(velocity, diffusion, limiter, boundary.clone()),
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 
@@ -138,6 +145,9 @@ impl AdaptiveFlux {
         (1.0 - gate) * f_weno + gate * f_limited
     }
 }
+
+#[cfg(feature = "parallel")]
+tunable_dispatch!(AdaptiveFlux);
 
 impl RequiresContext for AdaptiveFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -165,7 +175,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
         let div = match &self.boundary {
             FluxBoundary::Periodic => {
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     periodic_wide_divergence(u, dx, 3, "AdaptiveFlux", threshold, face)?
@@ -179,7 +189,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                 let (margin_left, margin_right) =
                     if self.velocity >= 0.0 { (1, 1) } else { (0, 2) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     truncated_wide_divergence(
@@ -208,7 +218,7 @@ impl FluxDivergenceOperator for AdaptiveFlux {
                 let edges = self.boundary.edges(mesh, ctx)?;
                 let margins = if self.velocity >= 0.0 { (2, 1) } else { (1, 2) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     ghost_cell_wide_divergence(

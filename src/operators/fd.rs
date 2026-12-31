@@ -84,7 +84,8 @@ use crate::operators::DiscreteOperator;
 /// documentation for its reasoning and limits. Used by [`DiscreteOperator::apply`], which has
 /// no per-calculator config to draw a threshold from; calculators
 /// (`FDGradientCalculator`/`FDLaplacianCalculator`) use this as their own
-/// field default but may override it via `with_parallel_threshold`. Gated
+/// field default but may override it via `with_parallel_threshold`, and so do
+/// the flux schemes of `fv`, `limiters`, `weno` and `adaptive`. Gated
 /// like everything else here: every call site already only exists under
 /// `parallel`, so an unconditional definition would sit unused (and warn)
 /// in a default build.

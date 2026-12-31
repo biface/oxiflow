@@ -53,6 +53,8 @@ use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
 use crate::operators::{close_outflows, FluxBoundary, FluxDivergenceOperator, GhostEdges};
+#[cfg(feature = "parallel")]
+use crate::solver::parallel::ParallelThreshold;
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -317,6 +319,9 @@ pub struct FVCenteredFlux {
     velocity: f64,
     diffusion: f64,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl FVCenteredFlux {
@@ -326,9 +331,14 @@ impl FVCenteredFlux {
             velocity,
             diffusion,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 }
+
+#[cfg(feature = "parallel")]
+tunable_dispatch!(FVCenteredFlux);
 
 impl RequiresContext for FVCenteredFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -356,13 +366,8 @@ impl FluxDivergenceOperator for FVCenteredFlux {
         let d = self.diffusion;
         let face_flux = |left: f64, right: f64| v * (left + right) / 2.0 - d * (right - left) / dx;
 
-        // No per-instance override, same posture as `CenteredLaplacian`
-        // (`operators::fd`): `default_parallel_threshold()` resolved fresh
-        // on every call, not stored on `self` — keeps this struct a plain
-        // `Clone`-able value (velocity/diffusion/boundary only), at the
-        // cost of no `with_parallel_threshold` for this site specifically.
         #[cfg(feature = "parallel")]
-        let threshold = crate::operators::fd::default_parallel_threshold();
+        let threshold = self.parallel_threshold();
 
         let div = match &self.boundary {
             #[cfg(feature = "parallel")]
@@ -423,6 +428,9 @@ pub struct FVUpwindFlux {
     velocity: f64,
     diffusion: f64,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl FVUpwindFlux {
@@ -432,9 +440,14 @@ impl FVUpwindFlux {
             velocity,
             diffusion,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 }
+
+#[cfg(feature = "parallel")]
+tunable_dispatch!(FVUpwindFlux);
 
 impl RequiresContext for FVUpwindFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -462,9 +475,8 @@ impl FluxDivergenceOperator for FVUpwindFlux {
             advective - d * (right - left) / dx
         };
 
-        // Same posture as `FVCenteredFlux::apply` — see its comment.
         #[cfg(feature = "parallel")]
-        let threshold = crate::operators::fd::default_parallel_threshold();
+        let threshold = self.parallel_threshold();
 
         let div = match &self.boundary {
             #[cfg(feature = "parallel")]
@@ -790,13 +802,8 @@ mod tests {
 
     // ── Parallel dispatch (DA-048 consequence) ────────────────────────────────
     //
-    // No per-instance threshold on FVCenteredFlux/FVUpwindFlux (chosen over
-    // a ParallelThreshold field specifically to keep both structs `Clone` —
-    // mirrors `operators::fd`'s CenteredLaplacian/UpwindGradient, which make
-    // the same trade for the same reason). So these tests call the shared
-    // helpers directly with an explicit threshold, exactly like fd.rs's own
-    // `SEQ`/`PAR`-driven correctness tests — bypassing `apply()` entirely
-    // rather than going through a struct that has nothing to override.
+    // The shared helpers, on a threshold given to them. The threshold of each
+    // scheme is tested for all the families in `tests/flux_dispatch.rs`.
 
     /// A threshold no test field ever reaches — forces the sequential path.
     #[cfg(feature = "parallel")]

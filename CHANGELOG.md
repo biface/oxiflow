@@ -265,6 +265,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a
   model that wraps another one must forward it.
 
+- `FVCenteredFlux`, `FVUpwindFlux`, `LimitedFlux`, `WENO3`, `WENO5` and
+  `AdaptiveFlux` have a Rayon dispatch threshold of their own, as the
+  calculators and the implicit solvers do: `with_parallel_threshold`,
+  `set_parallel_threshold` and `parallel_threshold`, with the `parallel`
+  feature ([DA-048](https://github.com/biface/oxiflow/issues/140)). The
+  default does not change.
+
 ### Changed
 
 - `Scenario::validate` checks the fields a model defines: their bindings, the

@@ -73,6 +73,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Debug, Default)]
 pub(crate) struct ParallelThreshold(AtomicUsize);
 
+/// The copy starts from the value of the original, then each has its own:
+/// `AtomicUsize` is not `Clone`, a site that is a plain value has to be.
+impl Clone for ParallelThreshold {
+    fn clone(&self) -> Self {
+        Self(AtomicUsize::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
 impl ParallelThreshold {
     /// Creates a threshold with no override — [`Self::get`] reports the
     /// caller-supplied default until [`Self::set`] is called.
@@ -199,6 +207,16 @@ mod tests {
         let t_ref = &t;
         t_ref.set(7);
         assert_eq!(t.get(0), 7);
+    }
+
+    #[test]
+    fn a_clone_keeps_the_value_and_then_its_own() {
+        assert_eq!(ParallelThreshold::unset().clone().get(12345), 12345);
+        let original = ParallelThreshold::unset();
+        original.set(7);
+        let copy = original.clone();
+        original.set(8);
+        assert_eq!((original.get(0), copy.get(0)), (8, 7));
     }
 
     // ── calibrate_parallel_threshold ───────────────────────────────────────────
