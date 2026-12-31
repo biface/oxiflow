@@ -175,6 +175,22 @@ fn a_fixed_step_that_is_not_finite_and_positive_is_refused() {
 }
 
 #[test]
+fn a_fixed_step_too_long_to_be_taken_once_is_refused() {
+    // From 1 to 2: the duration counts, not the end time.
+    for (name, run) in FIXED_STEP_LOOPS {
+        for dt in [2.1, 5.0] {
+            let time = TimeConfiguration::new(2.0, fixed(dt));
+            assert_refused(run(time, 1.0), "dt", &format!("{name}, dt = {dt}"));
+        }
+        // The nearest number of steps, whether the run ends before or after 2.
+        for (dt, states) in [(2.0, 2), (0.7, 2), (0.4, 4), (0.3, 4)] {
+            let time = TimeConfiguration::new(2.0, fixed(dt));
+            assert_eq!(run(time, 1.0).unwrap(), states, "{name}, dt = {dt}");
+        }
+    }
+}
+
+#[test]
 fn adaptive_bounds_that_are_not_a_number_are_refused() {
     let nan = f64::NAN;
     for (dt_init, dt_min, dt_max) in [(nan, 1e-8, 0.5), (0.1, nan, 0.5), (0.1, 1e-8, nan)] {

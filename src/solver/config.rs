@@ -158,6 +158,11 @@ impl IntegratorKind {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimeConfiguration {
     /// End time of the simulation, after its start time and finite.
+    ///
+    /// At a fixed step, a run takes the whole number of steps nearest to the
+    /// duration divided by `dt`: if `dt` does not divide the duration, the last
+    /// time differs from `t_end` by up to half a step. A run refuses a `dt` more
+    /// than twice as long as the duration, for which that number is 0.
     pub t_end: f64,
     /// Step control strategy.
     pub step_control: StepControl,
@@ -186,7 +191,8 @@ impl TimeConfiguration {
         self
     }
 
-    /// Estimates the number of steps for fixed step control.
+    /// Estimates the number of steps for fixed step control, from a start at 0
+    /// and rounded up: a run can take one step fewer.
     ///
     /// Returns 0 for adaptive step control (unknown a priori).
     pub fn n_steps_estimate(&self) -> usize {
@@ -208,8 +214,9 @@ impl TimeConfiguration {
     /// # Errors
     ///
     /// `OxiflowError::InvalidDomain` if the step control is not
-    /// [`StepControl::Fixed`], if `dt` is not finite and strictly positive,
-    /// and those of [`save_interval`](Self::save_interval).
+    /// [`StepControl::Fixed`], if `dt` is not finite and strictly positive, if
+    /// it is so long that the run would take no step, and those of
+    /// [`save_interval`](Self::save_interval).
     pub(crate) fn fixed_steps(
         &self,
         t_start: f64,
@@ -226,9 +233,17 @@ impl TimeConfiguration {
             )));
         }
         let save_every = self.save_interval(t_start)?;
+        let duration = self.t_end - t_start;
+        let n_steps = (duration / dt).round() as usize;
+        if n_steps == 0 {
+            return Err(OxiflowError::InvalidDomain(format!(
+                "dt must not exceed twice the duration of the run, got dt = {dt} for a \
+                 duration of {duration}: no step would be taken"
+            )));
+        }
         Ok(FixedSteps {
             dt,
-            n_steps: ((self.t_end - t_start) / dt).round() as usize,
+            n_steps,
             save_every,
         })
     }
