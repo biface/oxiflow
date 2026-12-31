@@ -338,6 +338,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#246](https://github.com/biface/oxiflow/issues/246)). The
   finite-difference calculators no longer go through it: they read the
   component in place, without a copy.
+- The finite-difference gradients, centred and upwind, run over the windows
+  of the field and write their result without filling it with zeros first.
+  Their values are unchanged, bit for bit.
 - `CoefficientField` accepts a state of any shape, which it does not read
   ([#268](https://github.com/biface/oxiflow/issues/268)). Its nodes are
   compared with those of the domain once, at the start of a run.

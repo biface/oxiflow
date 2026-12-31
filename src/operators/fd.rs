@@ -35,8 +35,8 @@
 //! ## Rayon dispatch (`parallel` feature, [DT-014](https://github.com/biface/oxiflow/issues/14), [#51](https://github.com/biface/oxiflow/issues/51))
 //!
 //! Each `compute_from_dx` takes an explicit `parallel_threshold: usize`. Past
-//! that node count, the per-index stencil closure runs through Rayon's
-//! `IntoParallelIterator` instead of a plain `for` loop; below it, the
+//! that node count, the stencil runs over the field through Rayon instead of
+//! a sequential loop; below it, the
 //! sequential path always runs, `parallel` feature or not. The
 //! threshold is a parameter rather than a field on these operator structs —
 //! the actual value is owned by the calculators that call this function
@@ -281,6 +281,44 @@ impl GridEnds {
     }
 }
 
+// ── Stencil loops ─────────────────────────────────────────────────────────────
+
+/// The field made of `lower`, of `stencil` applied to each window of `width`
+/// consecutive nodes of `u`, then of `upper`: the ends that a window does not
+/// reach.
+///
+/// The values are appended to the allocation, which is not filled with zeros
+/// first. That fill is one more pass over the whole field, of a cost comparable
+/// to the stencil's, and sequential even when the stencil is dispatched.
+fn map_windows(
+    u: &[f64],
+    width: usize,
+    (lower, upper): (Option<f64>, Option<f64>),
+    stencil: impl Fn(&[f64]) -> f64,
+) -> DVector<f64> {
+    let mut values = Vec::with_capacity(u.len());
+    values.extend(lower);
+    values.extend(u.windows(width).map(stencil));
+    values.extend(upper);
+    DVector::from_vec(values)
+}
+
+/// [`map_windows`] through Rayon: same values, bit for bit.
+#[cfg(feature = "parallel")]
+fn par_map_windows(
+    u: &[f64],
+    width: usize,
+    (lower, upper): (Option<f64>, Option<f64>),
+    stencil: impl Fn(&[f64]) -> f64 + Sync + Send,
+) -> DVector<f64> {
+    let values: Vec<f64> = lower
+        .into_par_iter()
+        .chain(u.par_windows(width).map(stencil))
+        .chain(upper)
+        .collect();
+    DVector::from_vec(values)
+}
+
 // ── Direction ───────────────────────────────────────────────────────────────
 
 /// Direction of a 1st-order upwind (decentered) stencil.
@@ -337,36 +375,16 @@ impl UpwindGradient {
         }
 
         let (first, last) = ends.one_sided(u, dx);
-
-        let stencil = |i: usize| -> f64 {
-            match direction {
-                Direction::Forward => {
-                    if i < n - 1 {
-                        (u[i + 1] - u[i]) / dx
-                    } else {
-                        last
-                    }
-                }
-                Direction::Backward => {
-                    if i > 0 {
-                        (u[i] - u[i - 1]) / dx
-                    } else {
-                        first
-                    }
-                }
-            }
+        let ends = match direction {
+            Direction::Forward => (None, Some(last)),
+            Direction::Backward => (Some(first), None),
         };
+        let stencil = |w: &[f64]| (w[1] - w[0]) / dx;
 
         if n >= parallel_threshold {
-            let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-            return Ok(DVector::from_vec(values));
+            return Ok(par_map_windows(u, 2, ends, stencil));
         }
-
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = stencil(i);
-        }
-        Ok(grad)
+        Ok(map_windows(u, 2, ends, stencil))
     }
 
     /// Sequential-only counterpart of the function above, compiled when the
@@ -387,27 +405,12 @@ impl UpwindGradient {
         }
 
         let (first, last) = ends.one_sided(u, dx);
-
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = match direction {
-                Direction::Forward => {
-                    if i < n - 1 {
-                        (u[i + 1] - u[i]) / dx
-                    } else {
-                        last
-                    }
-                }
-                Direction::Backward => {
-                    if i > 0 {
-                        (u[i] - u[i - 1]) / dx
-                    } else {
-                        first
-                    }
-                }
-            };
-        }
-        Ok(grad)
+        let ends = match direction {
+            Direction::Forward => (None, Some(last)),
+            Direction::Backward => (Some(first), None),
+        };
+        let stencil = |w: &[f64]| (w[1] - w[0]) / dx;
+        Ok(map_windows(u, 2, ends, stencil))
     }
 }
 
@@ -469,29 +472,14 @@ impl CenteredGradient {
             )));
         }
 
-        let (first, last) = ends.centered(u, dx);
-
-        let stencil = |i: usize| -> f64 {
-            if i == 0 {
-                first
-            } else if i == n - 1 {
-                last
-            } else {
-                // Interior: 2nd-order central.
-                (u[i + 1] - u[i - 1]) / (2.0 * dx)
-            }
-        };
+        let ends = ends.centered(u, dx);
+        let ends = (Some(ends.0), Some(ends.1));
+        let stencil = |w: &[f64]| (w[2] - w[0]) / (2.0 * dx);
 
         if n >= parallel_threshold {
-            let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-            return Ok(DVector::from_vec(values));
+            return Ok(par_map_windows(u, 3, ends, stencil));
         }
-
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = stencil(i);
-        }
-        Ok(grad)
+        Ok(map_windows(u, 3, ends, stencil))
     }
 
     /// Sequential-only counterpart, compiled when the `parallel` feature is
@@ -509,19 +497,10 @@ impl CenteredGradient {
             )));
         }
 
-        let (first, last) = ends.centered(u, dx);
-
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = if i == 0 {
-                first
-            } else if i == n - 1 {
-                last
-            } else {
-                (u[i + 1] - u[i - 1]) / (2.0 * dx)
-            };
-        }
-        Ok(grad)
+        let ends = ends.centered(u, dx);
+        let ends = (Some(ends.0), Some(ends.1));
+        let stencil = |w: &[f64]| (w[2] - w[0]) / (2.0 * dx);
+        Ok(map_windows(u, 3, ends, stencil))
     }
 }
 
@@ -741,6 +720,60 @@ mod tests {
         assert!((last - (6.0 * at(8.0) - 1.0)).abs() < 1e-12);
         let (first, last) = ends.laplacian(field.as_slice(), dx);
         assert!((first - 6.0).abs() < 1e-11 && (last - 6.0).abs() < 1e-11);
+    }
+
+    #[test]
+    fn gradients_are_those_of_the_formula_node_by_node() {
+        let opened = |lower, upper| GridEnds::Open { lower, upper };
+        let dx = 0.3;
+        for n in [2, 3, 4, 7, 1_000] {
+            let field: Vec<f64> = (0..n).map(|i| (0.7 * i as f64).sin()).collect();
+            let u = field.as_slice();
+            for ends in [
+                NO_ENDS,
+                GridEnds::Periodic,
+                opened(Some(Beyond::Slope(1.5)), Some(Beyond::Value(-0.4))),
+                opened(Some(Beyond::Value(0.6)), Some(Beyond::Slope(-2.5))),
+            ] {
+                let (backward_first, forward_last) = ends.one_sided(u, dx);
+                let (first, last) = ends.centered(u, dx);
+                let forward = DVector::from_fn(n, |i, _| match i {
+                    i if i == n - 1 => forward_last,
+                    i => (u[i + 1] - u[i]) / dx,
+                });
+                let backward = DVector::from_fn(n, |i, _| match i {
+                    0 => backward_first,
+                    i => (u[i] - u[i - 1]) / dx,
+                });
+                let central = DVector::from_fn(n, |i, _| match i {
+                    0 => first,
+                    i if i == n - 1 => last,
+                    i => (u[i + 1] - u[i - 1]) / (2.0 * dx),
+                });
+
+                #[cfg(feature = "parallel")]
+                for threshold in [SEQ, PAR] {
+                    let upwind = |direction| {
+                        UpwindGradient::compute_from_dx(u, dx, ends, direction, threshold).unwrap()
+                    };
+                    let centered =
+                        CenteredGradient::compute_from_dx(u, dx, ends, threshold).unwrap();
+                    assert_eq!(upwind(Direction::Forward), forward, "{n}, {ends:?}");
+                    assert_eq!(upwind(Direction::Backward), backward, "{n}, {ends:?}");
+                    assert_eq!(centered, central, "{n}, {ends:?}");
+                }
+                #[cfg(not(feature = "parallel"))]
+                {
+                    let upwind = |direction| {
+                        UpwindGradient::compute_from_dx(u, dx, ends, direction).unwrap()
+                    };
+                    let centered = CenteredGradient::compute_from_dx(u, dx, ends).unwrap();
+                    assert_eq!(upwind(Direction::Forward), forward, "{n}, {ends:?}");
+                    assert_eq!(upwind(Direction::Backward), backward, "{n}, {ends:?}");
+                    assert_eq!(centered, central, "{n}, {ends:?}");
+                }
+            }
+        }
     }
 
     /// A threshold no test field ever reaches — forces the sequential path
