@@ -100,13 +100,16 @@ pub mod weno;
 
 pub use spec::{FluxBoundarySpec, FluxSchemeSpec};
 
-pub(crate) use ghost::{close_outflows, GhostEdges};
+pub(crate) use ghost::GhostEdges;
+
+use std::ops::Range;
 
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
+use ghost::close_outflows;
 use nalgebra::DVector;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -333,6 +336,92 @@ pub(crate) fn wrap(i: usize, k: isize, n: usize) -> usize {
     (i as isize + k).rem_euclid(n as isize) as usize
 }
 
+/// The divergence of a flux on `n` cells, `(F(k + 1) − F(k)) / dx` in the cell
+/// `k`, for the cells of `cells`; the cells before and after take the value of
+/// the nearest one.
+///
+/// `face(k)` is the flux through the face between the cells `k − 1` and `k`,
+/// asked for `k` from `cells.start` to `cells.end` included. It is the most
+/// expensive part of a scheme and serves two cells, so it is kept from one
+/// cell to the next instead of being computed for each of them.
+///
+/// From `parallel_threshold` cells on, the cells go through Rayon. Each task
+/// carries the last face it computed; only the first face of a task is
+/// computed twice. The values are those of the sequential loop, bit for bit.
+#[cfg(feature = "parallel")]
+pub(crate) fn divergence_of_faces(
+    n: usize,
+    cells: Range<usize>,
+    dx: f64,
+    parallel_threshold: usize,
+    face: impl Fn(usize) -> f64 + Sync,
+) -> DVector<f64> {
+    if n < parallel_threshold {
+        return sequential_divergence_of_faces(n, cells, dx, face);
+    }
+    let mut div: Vec<f64> = (0..n)
+        .into_par_iter()
+        .map_init(
+            || None,
+            |last: &mut Option<(usize, f64)>, k| {
+                if !cells.contains(&k) {
+                    return 0.0;
+                }
+                let left = match *last {
+                    Some((index, flux)) if index == k => flux,
+                    _ => face(k),
+                };
+                let right = face(k + 1);
+                *last = Some((k + 1, right));
+                (right - left) / dx
+            },
+        )
+        .collect();
+    close_outflows(&mut div, &cells);
+    DVector::from_vec(div)
+}
+
+/// The function above without the `parallel` feature: no threshold.
+#[cfg(not(feature = "parallel"))]
+pub(crate) fn divergence_of_faces(
+    n: usize,
+    cells: Range<usize>,
+    dx: f64,
+    face: impl Fn(usize) -> f64,
+) -> DVector<f64> {
+    sequential_divergence_of_faces(n, cells, dx, face)
+}
+
+/// The sequential loop of [`divergence_of_faces`].
+fn sequential_divergence_of_faces(
+    n: usize,
+    cells: Range<usize>,
+    dx: f64,
+    face: impl Fn(usize) -> f64,
+) -> DVector<f64> {
+    let mut div = Vec::with_capacity(n);
+    div.resize(cells.start, 0.0);
+    let mut left = face(cells.start);
+    div.extend(cells.clone().map(|k| {
+        let right = face(k + 1);
+        let value = (right - left) / dx;
+        left = right;
+        value
+    }));
+    div.resize(n, 0.0);
+    close_outflows(&mut div, &cells);
+    DVector::from_vec(div)
+}
+
+/// The cells on each side of the face `k` of a ring of `n` cells, `k` from 0
+/// to `n` included: the faces 0 and `n` are the same one.
+pub(crate) fn ring_neighbours(k: usize, n: usize) -> (usize, usize) {
+    (
+        if k == 0 { n - 1 } else { k - 1 },
+        if k == n { 0 } else { k },
+    )
+}
+
 /// Computes the divergence of a wide-stencil face flux for a periodic
 /// domain — analogous to `operators::fv`'s two-point `periodic_divergence`,
 /// generalized to a `face_flux` that reads an arbitrary window of `u`
@@ -343,8 +432,8 @@ pub(crate) fn wrap(i: usize, k: isize, n: usize) -> usize {
 ///
 /// Two versions exist, split by `#[cfg(feature = "parallel")]` rather than
 /// one that sometimes ignores the threshold — see `operators::fv`'s
-/// `periodic_divergence` for the same split. The full `0..n` loop is the
-/// dispatch candidate here, same as `periodic_divergence`.
+/// `periodic_divergence` for the same split. The loop and its dispatch are
+/// those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 pub(crate) fn periodic_wide_divergence(
     u: &DVector<f64>,
@@ -361,22 +450,9 @@ pub(crate) fn periodic_wide_divergence(
         )));
     }
 
-    let stencil = |i: usize| -> f64 {
-        let flux_right = face_flux(u, n, i);
-        let flux_left = face_flux(u, n, (i + n - 1) % n);
-        (flux_right - flux_left) / dx
-    };
-
-    if n >= parallel_threshold {
-        let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-        return Ok(DVector::from_vec(values));
-    }
-
-    let mut div = DVector::zeros(n);
-    for i in 0..n {
-        div[i] = stencil(i);
-    }
-    Ok(div)
+    Ok(divergence_of_faces(n, 0..n, dx, parallel_threshold, |k| {
+        face_flux(u, n, ring_neighbours(k, n).0)
+    }))
 }
 
 /// Sequential-only counterpart of [`periodic_wide_divergence`], compiled
@@ -396,13 +472,9 @@ pub(crate) fn periodic_wide_divergence(
         )));
     }
 
-    let mut div = DVector::zeros(n);
-    for i in 0..n {
-        let flux_right = face_flux(u, n, i);
-        let flux_left = face_flux(u, n, (i + n - 1) % n);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    Ok(div)
+    Ok(divergence_of_faces(n, 0..n, dx, |k| {
+        face_flux(u, n, ring_neighbours(k, n).0)
+    }))
 }
 
 /// Computes the one-sided (decentered) divergence for a non-periodic domain
@@ -426,12 +498,7 @@ pub(crate) fn periodic_wide_divergence(
 /// an inherent consequence of `face(i)` and `face(i−1)` both needing to be
 /// safe for cell `i`, not an asymmetry bug.
 ///
-/// Only the interior loop (`safe_start..=safe_end`) is a dispatch
-/// candidate — the two boundary-fill loops copy O(margin) values, where
-/// margin is bounded by the stencil width in use (2-3 cells even for
-/// WENO5), never proportional to mesh size — not worth Rayon's overhead at
-/// any threshold this module would pick, same conclusion as
-/// `operators::fv::truncated_divergence`/`CenteredLaplacian::compute_from_dx`.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 pub(crate) fn truncated_wide_divergence(
     u: &DVector<f64>,
@@ -452,36 +519,10 @@ pub(crate) fn truncated_wide_divergence(
         )));
     }
 
-    let safe_start = margin_left + 1;
-    let safe_end = n - 1 - margin_right; // inclusive
-
-    let interior_stencil = |i: usize| -> f64 {
-        let flux_right = face_flux(u, n, i);
-        let flux_left = face_flux(u, n, i - 1);
-        (flux_right - flux_left) / dx
-    };
-
-    let mut div = DVector::zeros(n);
-    if n >= parallel_threshold {
-        // Direct write into div's interior slice -- no temporary Vec, no
-        // separate sequential copy pass (sub-issue of #136 -- see
-        // CenteredLaplacian::compute_from_dx's equivalent fix).
-        div.as_mut_slice()[safe_start..=safe_end]
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(offset, slot)| *slot = interior_stencil(safe_start + offset));
-    } else {
-        for i in safe_start..=safe_end {
-            div[i] = interior_stencil(i);
-        }
-    }
-    for i in 0..safe_start {
-        div[i] = div[safe_start];
-    }
-    for i in (safe_end + 1)..n {
-        div[i] = div[safe_end];
-    }
-    Ok(div)
+    let cells = margin_left + 1..n - margin_right;
+    Ok(divergence_of_faces(n, cells, dx, parallel_threshold, |k| {
+        face_flux(u, n, k - 1)
+    }))
 }
 
 /// Sequential-only counterpart of [`truncated_wide_divergence`], compiled
@@ -505,22 +546,10 @@ pub(crate) fn truncated_wide_divergence(
         )));
     }
 
-    let safe_start = margin_left + 1;
-    let safe_end = n - 1 - margin_right; // inclusive
-
-    let mut div = DVector::zeros(n);
-    for i in safe_start..=safe_end {
-        let flux_right = face_flux(u, n, i);
-        let flux_left = face_flux(u, n, i - 1);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    for i in 0..safe_start {
-        div[i] = div[safe_start];
-    }
-    for i in (safe_end + 1)..n {
-        div[i] = div[safe_end];
-    }
-    Ok(div)
+    let cells = margin_left + 1..n - margin_right;
+    Ok(divergence_of_faces(n, cells, dx, |k| {
+        face_flux(u, n, k - 1)
+    }))
 }
 
 /// Builds a ghost-padded copy of `u` for [`FluxBoundary::GhostCell`] —
@@ -561,11 +590,9 @@ pub(crate) fn ghost_padded_field(
 ///
 /// Two versions exist, split by `#[cfg(feature = "parallel")]` rather than
 /// one that sometimes ignores the threshold — see `operators::fv`'s
-/// `ghost_cell_divergence` for the same split. Unlike that function, the
-/// full `0..n` loop here is the dispatch candidate, with no boundary
-/// carve-out at all: the padding already makes every cell's stencil
-/// uniform. [`ghost_padded_field`] itself runs first regardless of the
-/// threshold — it is O(margin), sequential prep, not a dispatch site.
+/// `ghost_cell_divergence` for the same split. The loop and its dispatch are
+/// those of [`divergence_of_faces`]; [`ghost_padded_field`] runs first, in
+/// sequence.
 #[cfg(feature = "parallel")]
 pub(crate) fn ghost_cell_wide_divergence(
     u: &DVector<f64>,
@@ -584,27 +611,13 @@ pub(crate) fn ghost_cell_wide_divergence(
     let extended = DVector::from_vec(extended);
     let m = extended.len();
 
-    let stencil = |i: usize| -> f64 {
-        let k = i + margin_left;
-        let flux_right = face_flux(&extended, m, k);
-        let flux_left = face_flux(&extended, m, k - 1);
-        (flux_right - flux_left) / dx
-    };
-
-    let mut div = DVector::zeros(n);
-    let slots = &mut div.as_mut_slice()[computed.clone()];
-    if n >= parallel_threshold {
-        slots
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(offset, slot)| *slot = stencil(computed.start + offset));
-    } else {
-        for (offset, slot) in slots.iter_mut().enumerate() {
-            *slot = stencil(computed.start + offset);
-        }
-    }
-    close_outflows(div.as_mut_slice(), &computed);
-    Ok(div)
+    Ok(divergence_of_faces(
+        n,
+        computed,
+        dx,
+        parallel_threshold,
+        |k| face_flux(&extended, m, k + margin_left - 1),
+    ))
 }
 
 /// Sequential-only counterpart of [`ghost_cell_wide_divergence`], compiled
@@ -626,15 +639,9 @@ pub(crate) fn ghost_cell_wide_divergence(
     let extended = DVector::from_vec(extended);
     let m = extended.len();
 
-    let mut div = DVector::zeros(n);
-    for i in computed.clone() {
-        let k = i + margin_left;
-        let flux_right = face_flux(&extended, m, k);
-        let flux_left = face_flux(&extended, m, k - 1);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    close_outflows(div.as_mut_slice(), &computed);
-    Ok(div)
+    Ok(divergence_of_faces(n, computed, dx, |k| {
+        face_flux(&extended, m, k + margin_left - 1)
+    }))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -692,6 +699,38 @@ mod tests {
             _ctx: &ComputeContext,
         ) -> Option<f64> {
             Some(self.0)
+        }
+    }
+
+    #[test]
+    fn a_face_serves_the_two_cells_it_separates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (n, dx) = (5_000, 0.3);
+        let flux = |k: usize| (0.7 * k as f64).sin();
+        for cells in [0..n, 1..n - 1, 3..n - 2, 7..8] {
+            let nearest = |i: usize| i.clamp(cells.start, cells.end - 1);
+            let expected = DVector::from_fn(n, |i, _| {
+                let k = nearest(i);
+                (flux(k + 1) - flux(k)) / dx
+            });
+            for threshold in [SEQ, PAR] {
+                let calls = AtomicUsize::new(0);
+                let div = divergence_of_faces(n, cells.clone(), dx, threshold, |k| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    flux(k)
+                });
+                assert_eq!(div, expected, "{cells:?}, threshold {threshold}");
+                let (calls, once) = (calls.into_inner(), cells.len() + 1);
+                if threshold == SEQ {
+                    assert_eq!(calls, once, "{cells:?}");
+                } else {
+                    // One more at the start of each task, less than twice.
+                    assert!(
+                        (once..=2 * cells.len()).contains(&calls),
+                        "{cells:?}: {calls}"
+                    );
+                }
+            }
         }
     }
 

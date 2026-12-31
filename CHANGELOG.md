@@ -348,6 +348,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The finite-difference gradients, centred and upwind, run over the windows
   of the field and write their result without filling it with zeros first.
   Their values are unchanged, bit for bit.
+- The finite-volume, limited, WENO and adaptive schemes compute the flux of
+  each face once, for the two cells it separates, instead of once per cell.
+  Their values are unchanged, bit for bit.
 - `CoefficientField` accepts a state of any shape, which it does not read
   ([#268](https://github.com/biface/oxiflow/issues/268)). Its nodes are
   compared with those of the domain once, at the start of a run.

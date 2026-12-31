@@ -42,8 +42,6 @@
 //! [`UniformGrid1D`]: crate::mesh::structured::UniformGrid1D
 
 use nalgebra::DVector;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
@@ -52,7 +50,9 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
-use crate::operators::{close_outflows, FluxBoundary, FluxDivergenceOperator, GhostEdges};
+use crate::operators::{
+    divergence_of_faces, ring_neighbours, FluxBoundary, FluxDivergenceOperator, GhostEdges,
+};
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
 
@@ -68,9 +68,7 @@ use crate::solver::parallel::ParallelThreshold;
 /// Two versions exist, split by `#[cfg(feature = "parallel")]` rather than
 /// one that sometimes ignores the threshold — see `operators::fd`'s
 /// `UpwindGradient::compute_from_dx` for the same split and its rationale.
-/// The full `0..n` loop is the dispatch candidate here (no boundary
-/// carve-out, unlike `truncated_divergence`/`ghost_cell_divergence`):
-/// periodic wrap-around gives every cell the same two-face formula.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 pub(crate) fn periodic_divergence(
     u: &DVector<f64>,
@@ -85,22 +83,10 @@ pub(crate) fn periodic_divergence(
         )));
     }
 
-    let stencil = |i: usize| -> f64 {
-        let next = (i + 1) % n;
-        let prev = (i + n - 1) % n;
-        (face_flux(u[i], u[next]) - face_flux(u[prev], u[i])) / dx
-    };
-
-    if n >= parallel_threshold {
-        let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-        return Ok(DVector::from_vec(values));
-    }
-
-    let mut div = DVector::zeros(n);
-    for i in 0..n {
-        div[i] = stencil(i);
-    }
-    Ok(div)
+    Ok(divergence_of_faces(n, 0..n, dx, parallel_threshold, |k| {
+        let (left, right) = ring_neighbours(k, n);
+        face_flux(u[left], u[right])
+    }))
 }
 
 /// Sequential-only counterpart of [`periodic_divergence`], compiled when the
@@ -119,15 +105,10 @@ pub(crate) fn periodic_divergence(
         )));
     }
 
-    let mut div = DVector::zeros(n);
-    for i in 0..n {
-        let next = (i + 1) % n;
-        let prev = (i + n - 1) % n;
-        let flux_right = face_flux(u[i], u[next]);
-        let flux_left = face_flux(u[prev], u[i]);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    Ok(div)
+    Ok(divergence_of_faces(n, 0..n, dx, |k| {
+        let (left, right) = ring_neighbours(k, n);
+        face_flux(u[left], u[right])
+    }))
 }
 
 /// Computes the one-sided (decentered) flux divergence for a non-periodic
@@ -142,10 +123,7 @@ pub(crate) fn periodic_divergence(
 /// posture. Requires at least 3 cells: 2 boundary cells plus 1 interior cell
 /// to borrow from.
 ///
-/// Only the interior loop (`1..n-1`) is a dispatch candidate — the two
-/// boundary values are O(1) copies, not worth Rayon's overhead at any
-/// threshold this module would pick, mirroring
-/// `CenteredLaplacian::compute_from_dx`'s identical boundary/interior split.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 pub(crate) fn truncated_divergence(
     u: &DVector<f64>,
@@ -160,26 +138,13 @@ pub(crate) fn truncated_divergence(
         )));
     }
 
-    let interior_stencil =
-        |i: usize| -> f64 { (face_flux(u[i], u[i + 1]) - face_flux(u[i - 1], u[i])) / dx };
-
-    let mut div = DVector::zeros(n);
-    if n >= parallel_threshold {
-        // Direct write into div's interior slice -- no temporary Vec, no
-        // separate sequential copy pass (sub-issue of #136 -- see
-        // CenteredLaplacian::compute_from_dx's equivalent fix).
-        div.as_mut_slice()[1..n - 1]
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(offset, slot)| *slot = interior_stencil(1 + offset));
-    } else {
-        for i in 1..n - 1 {
-            div[i] = interior_stencil(i);
-        }
-    }
-    div[0] = div[1];
-    div[n - 1] = div[n - 2];
-    Ok(div)
+    Ok(divergence_of_faces(
+        n,
+        1..n - 1,
+        dx,
+        parallel_threshold,
+        |k| face_flux(u[k - 1], u[k]),
+    ))
 }
 
 /// Sequential-only counterpart of [`truncated_divergence`], compiled when
@@ -197,15 +162,9 @@ pub(crate) fn truncated_divergence(
         )));
     }
 
-    let mut div = DVector::zeros(n);
-    for i in 1..n - 1 {
-        let flux_right = face_flux(u[i], u[i + 1]);
-        let flux_left = face_flux(u[i - 1], u[i]);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    div[0] = div[1];
-    div[n - 1] = div[n - 2];
-    Ok(div)
+    Ok(divergence_of_faces(n, 1..n - 1, dx, |k| {
+        face_flux(u[k - 1], u[k])
+    }))
 }
 
 /// Computes the flux divergence using ghost-cell values supplied by real
@@ -217,11 +176,7 @@ pub(crate) fn truncated_divergence(
 /// instead of wrapping (`Periodic`) or reusing an interior formula
 /// (`Truncation`).
 ///
-/// Only the interior loop (`1..n-1`) is a dispatch candidate — the two
-/// boundary formulas are O(1) each (one ghost value plus one
-/// `face_flux` call per side), not worth Rayon's overhead at any threshold
-/// this module would pick, mirroring `CenteredLaplacian::compute_from_dx`'s
-/// identical boundary/interior split.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 fn ghost_cell_divergence(
     u: &DVector<f64>,
@@ -243,31 +198,17 @@ fn ghost_cell_divergence(
     let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
     let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
-    let interior_stencil =
-        |i: usize| -> f64 { (face_flux(u[i], u[i + 1]) - face_flux(u[i - 1], u[i])) / dx };
-
-    let mut div = DVector::zeros(n);
-    if n >= parallel_threshold {
-        // Direct write into div's interior slice -- no temporary Vec, no
-        // separate sequential copy pass (sub-issue of #136 -- see
-        // CenteredLaplacian::compute_from_dx's equivalent fix).
-        div.as_mut_slice()[1..n - 1]
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(offset, slot)| *slot = interior_stencil(1 + offset));
-    } else {
-        for i in 1..n - 1 {
-            div[i] = interior_stencil(i);
-        }
-    }
-    if computed.contains(&0) {
-        div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
-    }
-    if computed.contains(&(n - 1)) {
-        div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
-    }
-    close_outflows(div.as_mut_slice(), &computed);
-    Ok(div)
+    Ok(divergence_of_faces(
+        n,
+        computed,
+        dx,
+        parallel_threshold,
+        |k| {
+            let left = if k == 0 { ghost_left } else { u[k - 1] };
+            let right = if k == n { ghost_right } else { u[k] };
+            face_flux(left, right)
+        },
+    ))
 }
 
 /// Sequential-only counterpart of [`ghost_cell_divergence`], compiled when
@@ -292,20 +233,11 @@ fn ghost_cell_divergence(
     let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
     let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
-    let mut div = DVector::zeros(n);
-    for i in 1..n - 1 {
-        let flux_right = face_flux(u[i], u[i + 1]);
-        let flux_left = face_flux(u[i - 1], u[i]);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    if computed.contains(&0) {
-        div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
-    }
-    if computed.contains(&(n - 1)) {
-        div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
-    }
-    close_outflows(div.as_mut_slice(), &computed);
-    Ok(div)
+    Ok(divergence_of_faces(n, computed, dx, |k| {
+        let left = if k == 0 { ghost_left } else { u[k - 1] };
+        let right = if k == n { ghost_right } else { u[k] };
+        face_flux(left, right)
+    }))
 }
 
 // ── FVCenteredFlux ────────────────────────────────────────────────────────────
