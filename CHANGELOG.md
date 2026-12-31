@@ -345,8 +345,9 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#246](https://github.com/biface/oxiflow/issues/246)). The
   finite-difference calculators no longer go through it: they read the
   component in place, without a copy.
-- The finite-difference gradients, centred and upwind, run over the windows
-  of the field and write their result without filling it with zeros first.
+- The finite-difference gradients, centred and upwind, and the Laplacian run
+  over the windows of the field and write their result without filling it with
+  zeros first.
   Their values are unchanged, bit for bit.
 - The finite-volume, limited, WENO and adaptive schemes compute the flux of
   each face once, for the two cells it separates, instead of once per cell.

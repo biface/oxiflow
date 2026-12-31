@@ -543,10 +543,6 @@ impl CenteredLaplacian {
     /// documentation for why this bypasses `Self::MeshType`, and for why
     /// `parallel_threshold` ([DT-014](https://github.com/biface/oxiflow/issues/14), [#51](https://github.com/biface/oxiflow/issues/51)) is split across two cfg-gated
     /// versions rather than a single one that sometimes ignores it.
-    ///
-    /// Only the interior loop is dispatched through Rayon: the two boundary
-    /// nodes are O(1) work each and not worth the dispatch overhead at any
-    /// threshold this module would ever pick.
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
         u: &[f64],
@@ -562,35 +558,14 @@ impl CenteredLaplacian {
         }
 
         let dx2 = dx * dx;
-        let mut lap = DVector::zeros(n);
-
-        (lap[0], lap[n - 1]) = ends.laplacian(u, dx);
-
-        let interior_stencil = |i: usize| -> f64 { (u[i - 1] - 2.0 * u[i] + u[i + 1]) / dx2 };
+        let (first, last) = ends.laplacian(u, dx);
+        let ends = (Some(first), Some(last));
+        let stencil = |w: &[f64]| (w[0] - 2.0 * w[1] + w[2]) / dx2;
 
         if n >= parallel_threshold {
-            // Writes directly into lap's interior slice in parallel -- no
-            // temporary Vec, no separate sequential copy pass afterward
-            // (sub-issue of #136: collect()-into-a-Vec then copy-into-lap
-            // was large enough to erase the entire parallel benefit at
-            // every problem size tested on real multi-core hardware, not
-            // just a theoretical inefficiency).
-            // Zipped with the windows of `u`, not indexed: the speed of the
-            // indexed loop depended on how the compiler treated the code
-            // around it, and halved when only that code changed.
-            lap.as_mut_slice()[1..n - 1]
-                .par_iter_mut()
-                .zip(u.par_windows(3))
-                .for_each(|(slot, w)| *slot = (w[0] - 2.0 * w[1] + w[2]) / dx2);
-            return Ok(lap);
+            return Ok(par_map_windows(u, 3, ends, stencil));
         }
-
-        // Interior: standard 3-point central difference.
-        for i in 1..n - 1 {
-            lap[i] = interior_stencil(i);
-        }
-
-        Ok(lap)
+        Ok(map_windows(u, 3, ends, stencil))
     }
 
     /// Sequential-only counterpart, compiled when the `parallel` feature is
@@ -609,15 +584,10 @@ impl CenteredLaplacian {
         }
 
         let dx2 = dx * dx;
-        let mut lap = DVector::zeros(n);
-
-        (lap[0], lap[n - 1]) = ends.laplacian(u, dx);
-
-        for i in 1..n - 1 {
-            lap[i] = (u[i - 1] - 2.0 * u[i] + u[i + 1]) / dx2;
-        }
-
-        Ok(lap)
+        let (first, last) = ends.laplacian(u, dx);
+        let ends = (Some(first), Some(last));
+        let stencil = |w: &[f64]| (w[0] - 2.0 * w[1] + w[2]) / dx2;
+        Ok(map_windows(u, 3, ends, stencil))
     }
 }
 
@@ -724,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn gradients_are_those_of_the_formula_node_by_node() {
+    fn stencils_are_those_of_the_formula_node_by_node() {
         let opened = |lower, upper| GridEnds::Open { lower, upper };
         let dx = 0.3;
         for n in [2, 3, 4, 7, 1_000] {
@@ -751,6 +721,15 @@ mod tests {
                     i if i == n - 1 => last,
                     i => (u[i + 1] - u[i - 1]) / (2.0 * dx),
                 });
+                // The free ends of the Laplacian read three nodes.
+                let laplacian = (n >= 3).then(|| {
+                    let (first, last) = ends.laplacian(u, dx);
+                    DVector::from_fn(n, |i, _| match i {
+                        0 => first,
+                        i if i == n - 1 => last,
+                        i => (u[i - 1] - 2.0 * u[i] + u[i + 1]) / (dx * dx),
+                    })
+                });
 
                 #[cfg(feature = "parallel")]
                 for threshold in [SEQ, PAR] {
@@ -762,6 +741,8 @@ mod tests {
                     assert_eq!(upwind(Direction::Forward), forward, "{n}, {ends:?}");
                     assert_eq!(upwind(Direction::Backward), backward, "{n}, {ends:?}");
                     assert_eq!(centered, central, "{n}, {ends:?}");
+                    let second = CenteredLaplacian::compute_from_dx(u, dx, ends, threshold).ok();
+                    assert_eq!(second, laplacian, "{n}, {ends:?}");
                 }
                 #[cfg(not(feature = "parallel"))]
                 {
@@ -772,6 +753,8 @@ mod tests {
                     assert_eq!(upwind(Direction::Forward), forward, "{n}, {ends:?}");
                     assert_eq!(upwind(Direction::Backward), backward, "{n}, {ends:?}");
                     assert_eq!(centered, central, "{n}, {ends:?}");
+                    let second = CenteredLaplacian::compute_from_dx(u, dx, ends).ok();
+                    assert_eq!(second, laplacian, "{n}, {ends:?}");
                 }
             }
         }
