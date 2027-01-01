@@ -4,14 +4,15 @@
 //!
 //! ## J1 (v0.1.0)
 //!
-//! - [`UniformGrid1D`] — 1D uniform grid, the first `Mesh` implementation.
+//! - [`UniformGrid1D`] — 1D uniform grid, the first `Mesh` implementation,
+//!   with two ends or periodic.
 //!
 //! ## Future (v0.11.5 (J11))
 //!
 //! - Generalisation of `UniformGrid1D` to nD ([DD-051](https://github.com/biface/oxiflow/issues/152)).
 
 use crate::context::error::OxiflowError;
-use crate::mesh::Mesh;
+use crate::mesh::{is_new_name, BoundaryRegion, Discretization, Mesh, NodeCoordinates};
 
 /// 1D uniform grid — first concrete implementation of [`Mesh`] (INV-1, J1).
 ///
@@ -25,14 +26,15 @@ use crate::mesh::Mesh;
 ///
 /// # Invariant compliance (INV-1)
 ///
-/// `dx` and `n_points` are private. Callers access spatial information only
-/// through the `Mesh` trait methods — `n_dof()`, `coordinates()`,
-/// `spatial_dimension()`, `characteristic_length()`.
+/// `dx` and the node storage are private. Callers access spatial information only
+/// through trait methods — `n_dof()` and `spatial_dimension()` of
+/// [`Discretization`], `coordinates()` and `characteristic_length()` of
+/// [`Mesh`].
 ///
 /// # Examples
 ///
 /// ```rust
-/// use oxiflow::mesh::{Mesh, UniformGrid1D};
+/// use oxiflow::mesh::{Discretization, Mesh, UniformGrid1D};
 ///
 /// let grid = UniformGrid1D::new(5, 0.0, 1.0).unwrap();
 ///
@@ -47,12 +49,14 @@ use crate::mesh::Mesh;
 /// ```
 #[derive(Debug)]
 pub struct UniformGrid1D {
-    /// Number of nodes.
-    n_points: usize,
     /// Spatial step — private per INV-1.
     dx: f64,
-    /// Pre-computed node coordinates, length = n_points.
-    nodes: Vec<[f64; 1]>,
+    /// Pre-computed node coordinates.
+    nodes: NodeCoordinates,
+    /// Length of the ring, for a periodic grid.
+    period: Option<f64>,
+    /// Names given to its ends.
+    region_aliases: Vec<(BoundaryRegion, String)>,
 }
 
 impl UniformGrid1D {
@@ -71,7 +75,7 @@ impl UniformGrid1D {
     /// # Examples
     ///
     /// ```rust
-    /// use oxiflow::mesh::{Mesh, UniformGrid1D};
+    /// use oxiflow::mesh::{Discretization, UniformGrid1D};
     ///
     /// let grid = UniformGrid1D::new(100, 0.0, 1.0).unwrap();
     /// assert_eq!(grid.n_dof(), 100);
@@ -81,57 +85,128 @@ impl UniformGrid1D {
     /// assert!(UniformGrid1D::new(10, 0.0, f64::NAN).is_err()); // non-finite bound
     /// ```
     pub fn new(n_points: usize, x_start: f64, x_end: f64) -> Result<Self, OxiflowError> {
-        let invalid = |message: String| OxiflowError::PreconditionFailed {
+        check_bounds(n_points, 2, x_start, x_end)?;
+        let dx = (x_end - x_start) / (n_points - 1) as f64;
+        Ok(Self::with_step(n_points, x_start, dx, None))
+    }
+
+    /// Creates a periodic grid of `n_points` nodes on a ring of length
+    /// `x_end − x_start`.
+    ///
+    /// The nodes are at $x_i = x_{\text{start}} + i \cdot \Delta x$ with
+    /// $\Delta x = (x_{\text{end}} - x_{\text{start}}) / n$: `x_end` is the
+    /// same point as `x_start` and is not repeated. The grid has no boundary,
+    /// so a condition on `x_min` or `x_max` is refused. On it, the
+    /// finite-difference operators and calculators wrap around, and a flux
+    /// scheme must be closed by
+    /// [`FluxBoundary::Periodic`](crate::operators::FluxBoundary::Periodic).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`new`](Self::new), with at least 3 nodes, so that the two
+    /// neighbours of a node are distinct.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use oxiflow::mesh::{Mesh, UniformGrid1D};
+    ///
+    /// let ring = UniformGrid1D::periodic(4, 0.0, 1.0)?;
+    /// assert_eq!(ring.coordinates(3), [0.75]);
+    /// assert_eq!(ring.period(0), Some(1.0));
+    /// assert!(ring.boundary_regions()?.is_empty());
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn periodic(n_points: usize, x_start: f64, x_end: f64) -> Result<Self, OxiflowError> {
+        check_bounds(n_points, 3, x_start, x_end)?;
+        let period = x_end - x_start;
+        let dx = period / n_points as f64;
+        Ok(Self::with_step(n_points, x_start, dx, Some(period)))
+    }
+
+    fn with_step(n_points: usize, x_start: f64, dx: f64, period: Option<f64>) -> Self {
+        Self {
+            dx,
+            nodes: NodeCoordinates::new((0..n_points).map(|i| [x_start + i as f64 * dx])),
+            period,
+            region_aliases: Vec::new(),
+        }
+    }
+
+    /// Gives the name `alias` to the end designated by `name`, its automatic
+    /// name `x_min` or `x_max`, or one it was given.
+    ///
+    /// [`Mesh::region`] then finds it by either.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if `name` designates no region;
+    /// `OxiflowError::InvalidDomain` if `alias` is empty or designates the
+    /// other end.
+    pub fn with_region_name(
+        mut self,
+        name: &str,
+        alias: impl Into<String>,
+    ) -> Result<Self, OxiflowError> {
+        let (region, alias) = (self.region(name)?, alias.into());
+        if is_new_name(&self, region, &alias)? {
+            self.region_aliases.push((region, alias));
+        }
+        Ok(self)
+    }
+}
+
+/// Checks the parameters of a grid of at least `min_points` nodes.
+fn check_bounds(
+    n_points: usize,
+    min_points: usize,
+    x_start: f64,
+    x_end: f64,
+) -> Result<(), OxiflowError> {
+    let invalid = |message: String| {
+        Err(OxiflowError::PreconditionFailed {
             context: "UniformGrid1D",
             message,
-        };
-        if n_points < 2 {
-            return Err(invalid(format!(
-                "requires at least 2 nodes, got {n_points}"
-            )));
-        }
-        // NaN fails every comparison: without this check, `x_end <= x_start`
-        // would let a NaN bound through and produce a grid of NaN nodes.
-        if !x_start.is_finite() || !x_end.is_finite() {
-            return Err(invalid(format!(
-                "requires finite bounds, got [{x_start}, {x_end}]"
-            )));
-        }
-        if x_end <= x_start {
-            return Err(invalid(format!(
-                "requires x_end > x_start, got [{x_start}, {x_end}]"
-            )));
-        }
-
-        let dx = (x_end - x_start) / (n_points - 1) as f64;
-        let nodes = (0..n_points).map(|i| [x_start + i as f64 * dx]).collect();
-
-        Ok(Self {
-            n_points,
-            dx,
-            nodes,
         })
+    };
+    if n_points < min_points {
+        return invalid(format!(
+            "requires at least {min_points} nodes, got {n_points}"
+        ));
+    }
+    // NaN fails every comparison: without this check, `x_end <= x_start`
+    // would let a NaN bound through and produce a grid of NaN nodes.
+    if !x_start.is_finite() || !x_end.is_finite() {
+        return invalid(format!("requires finite bounds, got [{x_start}, {x_end}]"));
+    }
+    if x_end <= x_start {
+        return invalid(format!(
+            "requires x_end > x_start, got [{x_start}, {x_end}]"
+        ));
+    }
+    Ok(())
+}
+
+impl Discretization for UniformGrid1D {
+    fn n_dof(&self) -> usize {
+        self.nodes.len()
+    }
+
+    fn spatial_dimension(&self) -> usize {
+        1
     }
 }
 
 impl Mesh for UniformGrid1D {
-    fn n_dof(&self) -> usize {
-        self.n_points
-    }
-
     /// Returns the coordinate of node `i` as a single-element slice `[x_i]`.
     ///
-    /// Zero allocation — the slice points into the pre-computed `nodes` table.
+    /// Zero allocation — the slice points into the pre-computed node storage.
     ///
     /// # Panics
     ///
     /// Panics if `i >= n_dof()`.
     fn coordinates(&self, i: usize) -> &[f64] {
-        &self.nodes[i]
-    }
-
-    fn spatial_dimension(&self) -> usize {
-        1
+        self.nodes.node(i)
     }
 
     /// Returns `dx` — the uniform node spacing.
@@ -139,6 +214,14 @@ impl Mesh for UniformGrid1D {
     /// Used by integrators for CFL and Péclet estimates.
     fn characteristic_length(&self) -> f64 {
         self.dx
+    }
+
+    fn period(&self, axis: usize) -> Option<f64> {
+        self.period.filter(|_| axis == 0)
+    }
+
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        &self.region_aliases
     }
 }
 
@@ -307,6 +390,73 @@ mod tests {
         let large = UniformGrid1D::new(5, 0.0, 4.0).unwrap();
         let ratio = large.characteristic_length() / unit.characteristic_length();
         assert!((ratio - 4.0).abs() < 1e-12);
+    }
+
+    // ── Regions ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn the_ends_are_found_by_automatic_and_given_names() {
+        let grid = UniformGrid1D::new(5, 0.0, 1.0)
+            .and_then(|g| g.with_region_name("x_min", "inlet"))
+            .and_then(|g| g.with_region_name("inlet", "feed"))
+            .and_then(|g| g.with_region_name("x_min", "feed"))
+            .unwrap();
+        let [lower, upper] = grid.boundary_regions().unwrap()[..] else {
+            panic!("a 1D grid has two ends");
+        };
+        for name in ["x_min", "inlet", "feed"] {
+            assert_eq!(grid.region(name).unwrap(), lower, "{name}");
+        }
+        assert_eq!(grid.region("x_max").unwrap(), upper);
+        assert_eq!(grid.region_aliases().len(), 2);
+        assert_eq!(grid.region_name(&lower), "inlet");
+        assert_eq!(grid.region_name(&upper), "x_max");
+        assert_eq!(grid.boundary_nodes(&upper).unwrap(), [4]);
+        // A shared grid keeps its names.
+        let shared: std::sync::Arc<dyn Mesh> = std::sync::Arc::new(grid);
+        assert_eq!(Mesh::region_name(&shared, &lower), "inlet");
+        assert_eq!(Mesh::region(&shared, "feed").unwrap(), lower);
+        assert_eq!(Mesh::region_aliases(&shared).len(), 2);
+    }
+
+    #[test]
+    fn an_unknown_or_ambiguous_name_is_refused() {
+        let grid = || UniformGrid1D::new(5, 0.0, 1.0).unwrap();
+        let message = |error: OxiflowError| error.to_string();
+        let unknown = grid().with_region_name("x_min", "inlet").unwrap();
+        let unknown = message(unknown.region("y_min").unwrap_err());
+        assert!(unknown.contains("'y_min'") && unknown.contains("inlet, x_max"));
+        for (name, alias) in [("x_min", ""), ("x_min", "x_max"), ("y_min", "wall")] {
+            assert!(grid().with_region_name(name, alias).is_err(), "{alias}");
+        }
+        let grid = grid().with_region_name("x_min", "wall").unwrap();
+        let error = message(grid.with_region_name("x_max", "wall").unwrap_err());
+        assert!(error.contains("designates region x_min"), "{error}");
+    }
+
+    // ── Periodic grid ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_periodic_grid_closes_on_itself_without_a_boundary() {
+        let ring = UniformGrid1D::periodic(10, -1.0, 4.0).unwrap();
+        assert_eq!((ring.n_dof(), ring.characteristic_length()), (10, 0.5));
+        assert_eq!((ring.period(0), ring.period(1)), (Some(5.0), None));
+        assert_eq!(ring.coordinates(9), [3.5]);
+        assert_eq!(crate::mesh::uniform_spacing(&ring), Some(0.5));
+        let end = BoundaryRegion::Face {
+            axis: 0,
+            side: crate::mesh::FaceSide::Lower,
+        };
+        assert!(ring.boundary_nodes(&end).is_err());
+        assert!(ring.boundary_neighbours(&end).is_err());
+        assert!(ring.region("x_min").is_err());
+        assert!(ring.with_region_name("x_min", "inlet").is_err());
+        let shared = std::sync::Arc::new(UniformGrid1D::periodic(10, 0.0, 5.0).unwrap());
+        assert_eq!(Mesh::period(&shared, 0), Some(5.0));
+
+        assert!(UniformGrid1D::periodic(2, 0.0, 1.0).is_err());
+        assert!(UniformGrid1D::periodic(10, 1.0, 0.0).is_err());
+        assert_eq!(UniformGrid1D::new(3, 0.0, 1.0).unwrap().period(0), None);
     }
 
     // ── Mesh trait via dyn ────────────────────────────────────────────────────

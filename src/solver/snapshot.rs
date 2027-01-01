@@ -30,7 +30,8 @@
 //!
 //! - **Automatic** — [`Solver::on_divergence`](super::Solver::on_divergence)
 //!   is called with a snapshot right before a
-//!   [`SolverDivergence`](crate::context::OxiflowError::SolverDivergence)
+//!   [`SolverDivergence`](crate::context::OxiflowError::SolverDivergence) or a
+//!   [`NewtonNotConverged`](crate::context::OxiflowError::NewtonNotConverged)
 //!   error is returned. Default implementation is a no-op; override to persist.
 //! - **Explicit** — normal pause/resume checkpointing. There is no
 //!   `Solver::checkpoint()` method: every field of `SimulationSnapshot` is

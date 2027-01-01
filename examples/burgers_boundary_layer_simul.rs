@@ -20,6 +20,8 @@
 
 use std::error::Error;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 // The animation uses the runs, not the steady solution.
 #[allow(dead_code)]
 #[path = "../rsc/models/burgers_boundary_layer.rs"]
@@ -31,6 +33,7 @@ mod viscous_burgers_model;
 
 use burgers_boundary_layer::{grid, positions, solve, END_TIME, REYNOLDS};
 use svg_animation::{animated_curve, begin, end, legend, ticks, time_bar, Panel};
+use viscous_burgers_model::velocity;
 
 // Drawing.
 const WIDTH: f64 = 900.0;
@@ -76,14 +79,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut frames_len = 0;
     for (&reynolds, color) in REYNOLDS.iter().zip(COLORS) {
         let result = solve(1.0 / reynolds, SAVES)?;
+        fingerprint::print(&result);
         let mut frames = Vec::with_capacity(result.states.len());
         for state in &result.states {
-            let u: Vec<f64> = state
-                .as_scalar_field()?
-                .iter()
-                .copied()
-                .step_by(STRIDE)
-                .collect();
+            let u: Vec<f64> = velocity(state)?.iter().copied().step_by(STRIDE).collect();
             frames.push(panel.open_points(&xs, &u));
         }
         frames_len = frames.len();

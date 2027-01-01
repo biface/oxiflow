@@ -26,6 +26,9 @@ mod lahar_validation;
 mod langmuir_multi_model;
 
 mod diffusion_1d;
+mod expression;
+#[cfg(feature = "parallel")]
+mod flux_schemes;
 #[cfg(feature = "parallel")]
 mod heat_transfer_1d;
 #[cfg(feature = "parallel")]
@@ -67,8 +70,11 @@ criterion_group!(
     diffusion_1d::raw_rayon_dispatch_diagnostic,
     diffusion_1d::implicit_jacobian_dispatch,
     diffusion_1d::boundary_condition_overhead,
+    expression::expression_evaluation,
+    flux_schemes::scheme_dispatch,
     heat_transfer_1d::coefficient_dispatch,
     viscous_burgers::full_run,
+    viscous_burgers::gradient_dispatch,
     viscous_burgers::combined_dispatch_diagnostic,
     langmuir_multi::full_run,
     langmuir_multi::row_dispatch_diagnostic,
@@ -85,6 +91,7 @@ criterion_group!(
     benches,
     diffusion_1d::full_run,
     diffusion_1d::boundary_condition_overhead,
+    expression::expression_evaluation,
     viscous_burgers::full_run,
     langmuir_multi::full_run,
     lahar_multifield::full_run

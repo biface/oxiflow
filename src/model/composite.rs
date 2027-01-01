@@ -34,7 +34,8 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
-use crate::model::traits::{PhysicalModel, RequiresContext};
+use crate::model::fields::FieldDefinition;
+use crate::model::traits::{PhysicalModel, PointwiseField, RequiresContext};
 
 /// Sum of multiple [`PhysicalModel`] evaluated on the same state.
 ///
@@ -50,7 +51,9 @@ impl CompositeModel {
     /// # Errors
     ///
     /// `OxiflowError::PreconditionFailed` if `operators` is empty — a
-    /// `CompositeModel` with no contribution makes no sense.
+    /// `CompositeModel` with no contribution makes no sense — or if two
+    /// operators do not define the same fields, in the same order
+    /// ([`PhysicalModel::fields`]): their derivatives could not be summed.
     pub fn new(
         operators: Vec<Box<dyn PhysicalModel>>,
         name: impl Into<String>,
@@ -59,6 +62,17 @@ impl CompositeModel {
             return Err(OxiflowError::PreconditionFailed {
                 context: "CompositeModel::new",
                 message: "at least one operator is required".into(),
+            });
+        }
+        let fields = operators[0].fields();
+        if let Some(other) = operators[1..].iter().find(|op| op.fields() != fields) {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "CompositeModel::new",
+                message: format!(
+                    "operators '{}' and '{}' do not define the same fields",
+                    operators[0].name(),
+                    other.name()
+                ),
             });
         }
         Ok(Self {
@@ -92,6 +106,17 @@ fn add_context_values(a: ContextValue, b: ContextValue) -> Result<ContextValue, 
         (Matrix(x), Matrix(y)) => Ok(Matrix(x + y)),
         (ScalarField(x), ScalarField(y)) => Ok(ScalarField(x + y)),
         (VectorField(x), VectorField(y)) => Ok(VectorField(x + y)),
+        (Fields(x), Fields(y)) if x.len() == y.len() => x
+            .into_iter()
+            .zip(y)
+            .map(|(x, y)| add_context_values(x, y))
+            .collect::<Result<_, _>>()
+            .map(Fields),
+        (Fields(x), Fields(y)) => Err(OxiflowError::InvalidDomain(format!(
+            "cannot add states of {} and {} fields",
+            x.len(),
+            y.len()
+        ))),
         (a, b) => Err(OxiflowError::TypeMismatch {
             expected: a.variant_name(),
             actual: b.variant_name(),
@@ -175,12 +200,28 @@ impl PhysicalModel for CompositeModel {
         self.operators[0].initial_state(mesh)
     }
 
+    /// The condition of the first contribution, as for `initial_state`.
+    fn initial_condition(&self, field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+        self.operators[0].initial_condition(field)
+    }
+
+    /// The prescribed state of the first contribution, as for
+    /// `initial_state`.
+    fn prescribed_state(&self) -> Option<&ContextValue> {
+        self.operators[0].prescribed_state()
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
 
     fn description(&self) -> Option<&str> {
         Some("composite model — sums multiple PhysicalModel contributions (DA-037)")
+    }
+
+    /// The fields of the contributions, which all define the same.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        self.operators[0].fields()
     }
 
     /// The sum of the speeds the contributions declare
@@ -352,5 +393,89 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wave_speed_of(&model), Some(0.0));
+    }
+
+    #[test]
+    fn contributions_must_define_the_same_fields() {
+        use crate::model::DefinedFields;
+
+        let acoustic = || Box::new(DefinedFields::acoustic()) as Box<dyn PhysicalModel>;
+        let model = CompositeModel::new(vec![acoustic(), acoustic()], "sum").unwrap();
+        assert_eq!(model.fields(), DefinedFields::acoustic().fields);
+
+        let mut reversed = DefinedFields::acoustic();
+        reversed.fields.reverse();
+        for other in [
+            Box::new(reversed) as Box<dyn PhysicalModel>,
+            Box::new(ConstantSource(1.0)),
+        ] {
+            let name = other.name().to_string();
+            let err = CompositeModel::new(vec![acoustic(), other], "sum").unwrap_err();
+            assert!(
+                matches!(&err, OxiflowError::PreconditionFailed { message, .. }
+                    if message.contains("defined_fields") && message.contains(&name)),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn states_of_several_fields_are_added_one_by_one() {
+        let state = |x: f64, n: usize| {
+            ContextValue::Fields(vec![
+                ContextValue::ScalarField(DVector::from_element(3, x));
+                n
+            ])
+        };
+        assert_eq!(
+            add_context_values(state(1.0, 2), state(2.0, 2)).unwrap(),
+            state(3.0, 2)
+        );
+        assert!(matches!(
+            add_context_values(state(1.0, 2), state(2.0, 1)),
+            Err(OxiflowError::InvalidDomain(_))
+        ));
+    }
+
+    /// Starts from its value, given both ways.
+    struct Start(f64);
+    impl RequiresContext for Start {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![]
+        }
+    }
+    impl PhysicalModel for Start {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            _ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            Ok(state.clone())
+        }
+        fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
+            ContextValue::ScalarField(DVector::from_element(mesh.n_dof(), self.0))
+        }
+        fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+            Some(Box::new(|_x, _t, out| {
+                out[0] = self.0;
+                Ok(())
+            }))
+        }
+        fn name(&self) -> &str {
+            "start"
+        }
+    }
+
+    #[test]
+    fn the_start_is_that_of_the_first_contribution() {
+        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+        let model = CompositeModel::new(vec![Box::new(Start(1.0)), Box::new(Start(2.0))], "sum");
+        let model = model.unwrap();
+        assert_eq!(model.initial_state(&mesh), Start(1.0).initial_state(&mesh));
+
+        let field = &crate::model::DefinedFields::acoustic().fields[0];
+        let mut value = [0.0];
+        model.initial_condition(field).unwrap()(&[0.5], 0.0, &mut value).unwrap();
+        assert_eq!(value, [1.0]);
     }
 }

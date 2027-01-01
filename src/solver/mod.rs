@@ -19,11 +19,14 @@
 //!    `ComputeContext` with the variables the conditions require (with their
 //!    dependencies), in chain order
 //! 2. **Boundary conditions** — apply to state using `ctx` (J2)
-//! 3. **Other calculators** — complete `ComputeContext` from the constrained
-//!    state, in chain order
+//! 3. **Calculators the model reads** — complete `ComputeContext` from the
+//!    constrained state, in chain order
 //! 4. **`compute_physics`** — compute `du/dt` from state + context, then set
 //!    it to zero at the nodes the conditions declare
 //! 5. **Integrate** — advance state by `dt`
+//!
+//! A calculator that neither the conditions nor the model declare to read,
+//! directly or through another one, does not run.
 //!
 //! The boundary conditions are also applied to the initial state and to the
 //! state at the end of each step, before it is checked and saved.
@@ -35,25 +38,31 @@ pub mod chain;
 pub mod config;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod initialisation;
 pub mod linear;
 pub mod methods;
 pub mod orchestrator;
 #[cfg(feature = "parallel")]
 pub mod parallel;
+pub mod prepared;
 pub mod scenario;
 pub mod snapshot;
 #[cfg(feature = "sparse")]
 pub mod sparse;
 #[cfg(feature = "sparse")]
 pub mod spec;
+#[cfg(feature = "vtk")]
+mod vtk;
 
 pub use config::{IntegratorKind, SolverConfiguration, StepControl, TimeConfiguration};
+pub use prepared::PreparedDomain;
 pub use scenario::{Domain, DomainId, DomainSpec, Scenario};
 pub use snapshot::SimulationSnapshot;
 #[cfg(feature = "sparse")]
 pub use spec::IntegratorSpec;
 
 use crate::context::error::OxiflowError;
+use crate::context::value::ContextValue;
 
 // ── SimulationResult ──────────────────────────────────────────────────────────
 
@@ -107,7 +116,7 @@ use crate::context::error::OxiflowError;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SimulationResult {
     /// Saved field states at each recorded time.
-    pub states: Vec<crate::context::value::ContextValue>,
+    pub states: Vec<ContextValue>,
     /// Simulation times corresponding to each saved state.
     pub times: Vec<f64>,
     /// Total number of time steps taken (may be larger than `states.len()`
@@ -141,20 +150,31 @@ impl SimulationResult {
     /// Writes the **final** saved state to an XML VTK unstructured grid
     /// (`.vtu`), for visualisation in ParaView/VisIt ([DT-027](https://github.com/biface/oxiflow/issues/75), issue [#78](https://github.com/biface/oxiflow/issues/78)).
     ///
-    /// Node coordinates come from `mesh`; nodes are connected by `Line`
-    /// cells in `Mesh` node order (`n_dof() - 1` segments), matching the
-    /// only mesh currently implemented (`UniformGrid1D`). Only `mesh.
-    /// spatial_dimension() == 1` is supported for this first increment —
-    /// coordinates are padded with zeros to the 3 components VTK requires.
-    /// 2D/3D meshes are planned for v0.11.0.
+    /// The nodes of `mesh` are the points of the file, with zeros below 3D
+    /// for the three components VTK requires. Its cells follow the mesh:
+    ///
+    /// | Mesh | Cells |
+    /// |---|---|
+    /// | 1D | segments between consecutive nodes |
+    /// | [`UnstructuredMesh2D`](crate::mesh::UnstructuredMesh2D) | triangles |
+    /// | [`TetrahedralMesh3D`](crate::mesh::TetrahedralMesh3D) | tetrahedra |
+    ///
+    /// The mesh is a `dyn Mesh`: one implemented outside the crate gives its
+    /// elements through
+    /// [`Mesh::as_finite_elements`](crate::mesh::Mesh::as_finite_elements).
+    /// The structured grid in 2D and 3D comes with v0.11.5
+    /// ([#257](https://github.com/biface/oxiflow/issues/257)).
     ///
     /// The state is written as point data, one scalar `Float64` array per
-    /// component:
+    /// component. A result holds values only, hence generic names;
+    /// [`write_vtk_fields`](Self::write_vtk_fields) reads the names, the ranks
+    /// and the supports of the fields on their domain:
     ///
     /// | Final state | Point-data arrays |
     /// |---|---|
     /// | `ScalarField` (n values) | `field` |
     /// | `VectorField` (n × d) | `field_0`, `field_1`, …, `field_{d-1}` (column `c` → `field_c`) |
+    /// | `Fields` | those of each field `k`, with `field_k` in place of `field` |
     ///
     /// As a state, a `VectorField` holds d unknowns per node (several
     /// species, several physical fields), with d unrelated to the mesh
@@ -171,208 +191,176 @@ impl SimulationResult {
     /// itself, with no third-party VTK dependency ([#191](https://github.com/biface/oxiflow/issues/191)).
     ///
     /// Exports the last entry of `states` only — not the full time series.
-    /// A `.pvd` time-series collection is future work, not part of this
-    /// increment (see [#78](https://github.com/biface/oxiflow/issues/78)'s acceptance criteria, scoped to a single file).
     ///
     /// Requires the `vtk` feature.
     ///
     /// # Errors
     ///
-    /// Returns [`OxiflowError::Persistence`] if: `states` is empty; `mesh`
-    /// has `spatial_dimension() != 1` or zero degrees of freedom; the last
-    /// state is neither a [`crate::context::value::ContextValue::ScalarField`]
-    /// nor a [`crate::context::value::ContextValue::VectorField`]; a
-    /// `ScalarField` length or a `VectorField` row count doesn't match
-    /// `mesh.n_dof()`; a `VectorField` has no column; or the file cannot be
-    /// created or written.
+    /// Returns [`OxiflowError::Persistence`], before the file is created, if:
+    ///
+    /// - `states` is empty;
+    /// - `mesh` has no node, is in 2D or 3D and lists no element, or lists an
+    ///   element that is not a segment, a triangle or a tetrahedron of its
+    ///   nodes;
+    /// - a field is neither a `ScalarField` nor a `VectorField`, has no
+    ///   component, or does not have one row per node of `mesh`.
+    ///
+    /// The same error if the file cannot be created or written.
     #[cfg(feature = "vtk")]
     pub fn write_vtk(
         &self,
         mesh: &dyn crate::mesh::Mesh,
         path: &std::path::Path,
     ) -> Result<(), OxiflowError> {
-        use crate::context::value::ContextValue;
-        use std::io::Write;
-
-        if mesh.spatial_dimension() != 1 {
-            return Err(OxiflowError::Persistence(format!(
-                "write_vtk currently only supports 1D meshes (Line cells), \
-                 got spatial_dimension() = {}",
-                mesh.spatial_dimension()
-            )));
-        }
-
-        let n = mesh.n_dof();
-        if n == 0 {
-            return Err(OxiflowError::Persistence(
-                "write_vtk: mesh has zero degrees of freedom".to_string(),
-            ));
-        }
-
-        let last_state = self.states.last().ok_or_else(|| {
-            OxiflowError::Persistence("write_vtk: SimulationResult has no saved states".to_string())
-        })?;
-        // Un tableau `(nom, valeurs)` par composante de l'état.
-        let fields: Vec<(String, &[f64])> = match last_state {
-            ContextValue::ScalarField(v) => {
-                if v.len() != n {
-                    return Err(OxiflowError::Persistence(format!(
-                        "write_vtk: state has {} values, mesh has {n} degrees of freedom",
-                        v.len()
-                    )));
-                }
-                vec![("field".to_string(), v.as_slice())]
-            }
-            ContextValue::VectorField(m) => {
-                if m.nrows() != n {
-                    return Err(OxiflowError::Persistence(format!(
-                        "write_vtk: VectorField state has {} rows, mesh has {n} degrees of freedom",
-                        m.nrows()
-                    )));
-                }
-                if m.ncols() == 0 {
-                    return Err(OxiflowError::Persistence(
-                        "write_vtk: VectorField state has no component".to_string(),
-                    ));
-                }
-                // `DMatrix` est stocké par colonnes (column-major) : la
-                // composante `c` occupe la tranche contiguë `[c·n, (c+1)·n)`.
-                m.as_slice()
-                    .chunks_exact(n)
-                    .enumerate()
-                    .map(|(c, column)| (format!("field_{c}"), column))
-                    .collect()
-            }
-            other => {
-                return Err(OxiflowError::Persistence(format!(
-                    "write_vtk only supports ScalarField and VectorField states, got {other:?}"
-                )));
-            }
-        };
-        let x: Vec<f64> = (0..n).map(|i| mesh.coordinates(i)[0]).collect();
-
-        let io_err =
-            |e: std::io::Error| OxiflowError::Persistence(format!("VTK export failed: {e}"));
-        let file = std::fs::File::create(path).map_err(io_err)?;
-        let mut w = std::io::BufWriter::new(file);
-        write_vtu_1d(&mut w, &x, &fields)
-            .and_then(|()| w.flush())
-            .map_err(io_err)
+        vtk::write_nodal_state(self.states.last(), mesh, path)
     }
-}
 
-/// Écrit une grille VTK XML `UnstructuredGrid` 1D, tableaux au format
-/// `binary` en ligne — corps de [`SimulationResult::write_vtk`], qui a déjà
-/// validé les entrées (`x.len() >= 1`, au moins un tableau, chacun de
-/// longueur `x.len()`).
-///
-/// `fields` : tableaux scalaires de `PointData`, écrits dans l'ordre donné ;
-/// le premier est déclaré comme scalaires actifs (`Scalars`).
-///
-/// Nœuds reliés par des cellules `Line` (type VTK 3) dans l'ordre de `x` ;
-/// un seul `Vertex` (type 1) si `x.len() == 1`. Coordonnées complétées par
-/// des zéros (VTK stocke toujours 3 composantes).
-#[cfg(feature = "vtk")]
-fn write_vtu_1d<W: std::io::Write, S: AsRef<str>>(
-    w: &mut W,
-    x: &[f64],
-    fields: &[(S, &[f64])],
-) -> std::io::Result<()> {
-    let n = x.len();
-    let (n_cells, nodes_per_cell, cell_type) = if n >= 2 { (n - 1, 2, 3u8) } else { (1, 1, 1u8) };
-
-    let points: Vec<u8> = x
-        .iter()
-        .flat_map(|&xi| [xi, 0.0, 0.0])
-        .flat_map(f64::to_le_bytes)
-        .collect();
-    let connectivity: Vec<u8> = if n >= 2 {
-        (0..n as i64 - 1)
-            .flat_map(|i| [i, i + 1])
-            .flat_map(i64::to_le_bytes)
-            .collect()
-    } else {
-        0i64.to_le_bytes().to_vec()
-    };
-    let offsets: Vec<u8> = (1..=n_cells as i64)
-        .flat_map(|c| (c * nodes_per_cell).to_le_bytes())
-        .collect();
-
-    writeln!(w, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
-    writeln!(
-        w,
-        r#"<VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt64">"#
-    )?;
-    writeln!(w, "  <UnstructuredGrid>")?;
-    writeln!(
-        w,
-        r#"    <Piece NumberOfPoints="{n}" NumberOfCells="{n_cells}">"#
-    )?;
-    let active = fields.first().map_or("", |(name, _)| name.as_ref());
-    writeln!(w, r#"      <PointData Scalars="{active}">"#)?;
-    for (name, values) in fields {
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        write_data_array(w, "Float64", name.as_ref(), 1, &bytes)?;
+    /// Writes the **final** saved state for ParaView/VisIt, each field of
+    /// `domain` where its unknowns are, under its name, and returns the file to
+    /// open ([DT-027](https://github.com/biface/oxiflow/issues/75),
+    /// [#238](https://github.com/biface/oxiflow/issues/238)).
+    ///
+    /// `domain` is the one the run solved. The result holds values only; the
+    /// names, the ranks and the supports of the fields are on the domain.
+    ///
+    /// # Where a field is written
+    ///
+    /// | Unknowns of the field | Written as | Why |
+    /// |---|---|---|
+    /// | the nodes of the domain mesh | point data | a node is a VTK point: ParaView interpolates between points, as a nodal field does |
+    /// | one at the centre of each cell | cell data, same file | one value per cell is what VTK expects there, without interpolation |
+    /// | other positions | a dataset of its own: the mesh of the field, or a cloud of points | a VTK dataset has one geometry; interpolating to it would change the computed values |
+    /// | no position (a modal basis) | refused | there is no point to write a value at, and an invented one would be wrong |
+    ///
+    /// The place of a field is read from the positions of its unknowns,
+    /// whatever its support: they are the nodes, or the centres of the cells,
+    /// if they are the same points in the same order, up to 10⁻⁶ of the
+    /// [characteristic length](crate::mesh::Mesh::characteristic_length) of the
+    /// mesh. ParaView draws cell data as a constant over each cell: the jumps
+    /// from one cell to the next are in the display, not in the field.
+    ///
+    /// The segment that closes a periodic grid is not drawn, so a field at the
+    /// centres of all its intervals is written as a cloud of points.
+    ///
+    /// # Which files
+    ///
+    /// One dataset makes one `.vtu`. Several make a `.vtm`, which lists them,
+    /// and one `.vtu` per block in a directory of the same name:
+    ///
+    /// | `path` | One dataset | Several |
+    /// |---|---|---|
+    /// | `run`, `run.vtu` or `run.vtm` | `run.vtu` | `run.vtm`, `run/run_0.vtu`, `run/run_1.vtu`, … |
+    /// | `run.0.5` | `run.0.5.vtu` | `run.0.5.vtm`, `run.0.5/run.0.5_0.vtu`, … |
+    ///
+    /// The fields and their supports decide, not the values: every run of a
+    /// domain gives the same files. Existing ones are replaced. A `.vtm` moves
+    /// with its directory.
+    ///
+    /// # Names of the arrays
+    ///
+    /// | Rank | Arrays |
+    /// |---|---|
+    /// | `Scalar` | one, under the name of the field |
+    /// | `Vector` | one array of vectors, under the name of the field |
+    /// | `Components(n)` | `name_0`, …, `name_{n-1}` |
+    ///
+    /// A `Vector` is a vector of space: ParaView draws its arrows and its
+    /// magnitude. VTK gives it three components, the missing ones being written
+    /// as zeros. The `n` components of a mixture are not a vector of space, and
+    /// each keeps its own array, as in [`write_vtk`](Self::write_vtk).
+    ///
+    /// A model that defines no field gives the arrays of `write_vtk`.
+    ///
+    /// # Limits
+    ///
+    /// The final state only, and one domain: a
+    /// [`MultiDomainSimulationResult`](orchestrator::MultiDomainSimulationResult)
+    /// has no export. Two fields on the same support of their own are written
+    /// in two blocks, each with its geometry.
+    ///
+    /// Requires the `vtk` feature.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OxiflowError::Persistence`], before any file is created, if:
+    ///
+    /// - `states` is empty, or the state does not have the fields, the
+    ///   components and the unknowns that `domain` gives them;
+    /// - a field is on unknowns without a position;
+    /// - a mesh to write is refused by `write_vtk`;
+    /// - two arrays would have the same name on the same points or cells;
+    /// - `path` does not end with a file name in UTF-8.
+    ///
+    /// The same error if a file cannot be created or written.
+    ///
+    /// # Examples
+    ///
+    /// A pressure on the nodes of a pipe and a velocity at the middle of its
+    /// intervals, the centres of the cells: one file holds both.
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::discretization::FieldSupport;
+    /// use oxiflow::mesh::UniformGrid1D;
+    /// use oxiflow::solver::methods::ForwardEulerSolver;
+    /// use oxiflow::solver::{Domain, IntegratorKind, Scenario, Solver, SolverConfiguration,
+    ///                       StepControl, TimeConfiguration};
+    /// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity};
+    /// # use oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, PointwiseField, RequiresContext, Transport};
+    /// # struct Damped;
+    /// # impl RequiresContext for Damped {
+    /// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+    /// # }
+    /// # impl PhysicalModel for Damped {
+    /// #     fn compute_physics(&self, state: &ContextValue, _: &ComputeContext)
+    /// #         -> Result<ContextValue, OxiflowError> {
+    /// #         let fields = state.as_fields()?;
+    /// #         Ok(ContextValue::Fields(vec![
+    /// #             ContextValue::ScalarField(-fields[0].as_scalar_field()?.clone()),
+    /// #             ContextValue::VectorField(-fields[1].as_vector_field()?.clone()),
+    /// #         ]))
+    /// #     }
+    /// #     fn fields(&self) -> Vec<FieldDefinition> {
+    /// #         vec![
+    /// #             FieldDefinition::new("pressure", PhysicalQuantity::pressure(), FieldRank::Scalar)
+    /// #                 .with_transport(Transport::Local),
+    /// #             FieldDefinition::new("velocity", PhysicalQuantity::velocity(), FieldRank::Vector)
+    /// #                 .with_transport(Transport::Local),
+    /// #         ]
+    /// #     }
+    /// #     fn initial_condition(&self, _: &FieldDefinition) -> Option<PointwiseField<'_>> {
+    /// #         Some(Box::new(|x, _t, out| { out[0] = x[0]; Ok(()) }))
+    /// #     }
+    /// #     fn name(&self) -> &str { "damped" }
+    /// # }
+    /// // `Damped` is a model that defines the fields "pressure" and "velocity".
+    /// let pipe = Domain::new("pipe", Box::new(Damped), Box::new(UniformGrid1D::new(5, 0.0, 1.0)?))
+    ///     .with_field_support(
+    ///         "velocity",
+    ///         FieldSupport::Mesh(Arc::new(UniformGrid1D::new(4, 0.125, 0.875)?)),
+    ///     );
+    /// let scenario = Scenario::multi(vec![pipe])?;
+    /// let config = SolverConfiguration::new(
+    ///     TimeConfiguration::new(1.0, StepControl::Fixed { dt: 0.1 }),
+    ///     IntegratorKind::Euler,
+    /// );
+    /// let result = ForwardEulerSolver.solve(&scenario, &config)?;
+    ///
+    /// let directory = std::env::temp_dir().join("oxiflow_write_vtk_fields");
+    /// # std::fs::create_dir_all(&directory).unwrap();
+    /// let file = result.write_vtk_fields(&scenario.domains()[0], &directory.join("pipe"))?;
+    /// assert_eq!(file, directory.join("pipe.vtu"));
+    /// # std::fs::remove_dir_all(&directory).ok();
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    #[cfg(feature = "vtk")]
+    pub fn write_vtk_fields(
+        &self,
+        domain: &Domain,
+        path: &std::path::Path,
+    ) -> Result<std::path::PathBuf, OxiflowError> {
+        vtk::write_domain_state(self.states.last(), domain, path)
     }
-    writeln!(w, "      </PointData>")?;
-    writeln!(w, "      <Points>")?;
-    write_data_array(w, "Float64", "Points", 3, &points)?;
-    writeln!(w, "      </Points>")?;
-    writeln!(w, "      <Cells>")?;
-    write_data_array(w, "Int64", "connectivity", 1, &connectivity)?;
-    write_data_array(w, "Int64", "offsets", 1, &offsets)?;
-    write_data_array(w, "UInt8", "types", 1, &vec![cell_type; n_cells])?;
-    writeln!(w, "      </Cells>")?;
-    writeln!(w, "    </Piece>")?;
-    writeln!(w, "  </UnstructuredGrid>")?;
-    writeln!(w, "</VTKFile>")
-}
-
-/// Écrit un `DataArray` au format `binary` en ligne : en-tête `UInt64`
-/// (taille des données en octets, petit-boutiste) suivi des données, encodés
-/// ensemble en base64 — la forme non compressée que VTK lit, et celle que
-/// produisait `vtkio`.
-#[cfg(feature = "vtk")]
-fn write_data_array<W: std::io::Write>(
-    w: &mut W,
-    scalar_type: &str,
-    name: &str,
-    components: usize,
-    bytes: &[u8],
-) -> std::io::Result<()> {
-    let mut payload = Vec::with_capacity(8 + bytes.len());
-    payload.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    payload.extend_from_slice(bytes);
-    writeln!(
-        w,
-        r#"        <DataArray type="{scalar_type}" Name="{name}" NumberOfComponents="{components}" format="binary">"#
-    )?;
-    writeln!(w, "          {}", base64_encode(&payload))?;
-    writeln!(w, "        </DataArray>")
-}
-
-/// Encodage base64 standard (RFC 4648 §4, alphabet `A–Z a–z 0–9 + /`, avec
-/// remplissage `=`), seul encodage requis par le format `binary` de VTK.
-#[cfg(feature = "vtk")]
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let triple = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
-        for k in 0..4 {
-            if k <= chunk.len() {
-                out.push(ALPHABET[(triple >> (18 - 6 * k) & 0x3f) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 // ── Solver trait ──────────────────────────────────────────────────────────────
@@ -405,6 +393,32 @@ pub trait Solver: Send + Sync {
         config: &SolverConfiguration,
     ) -> Result<SimulationResult, OxiflowError>;
 
+    /// Completes the initial `state` of `domain` with what this integrator
+    /// needs, at time `t`: the last part of the
+    /// [`initialisation`], run once, before the boundary
+    /// conditions are applied.
+    ///
+    /// The default is that of an integrator of ordinary differential
+    /// equations: nothing to complete, and a model that defines an
+    /// [algebraic field](crate::model::Evolution::Algebraic) is refused. An
+    /// integrator of differential-algebraic systems computes here the values
+    /// of these fields that satisfy their constraints
+    /// ([DD-056](https://github.com/biface/oxiflow/issues/158)).
+    ///
+    /// # Errors
+    ///
+    /// By default, `OxiflowError::InvalidDomain`, naming the domain and the
+    /// field, for an algebraic field.
+    fn complete_initial_state(
+        &self,
+        domain: &Domain,
+        state: &mut ContextValue,
+        t: f64,
+    ) -> Result<(), OxiflowError> {
+        let _ = (state, t);
+        initialisation::refuse_algebraic_fields(domain)
+    }
+
     /// Called automatically right before a divergence-class error is
     /// returned, with a [`SimulationSnapshot`] capturing the state at the
     /// point of failure ([DT-025](https://github.com/biface/oxiflow/issues/66) Option B, issue [#71](https://github.com/biface/oxiflow/issues/71)). Two distinct
@@ -420,10 +434,19 @@ pub trait Solver: Send + Sync {
     ///   necessarily a non-finite state — the last iterate may still be
     ///   finite, just not accepted as converged.
     ///
-    /// Both cases reuse the same [`SimulationSnapshot`] checkpoint
-    /// infrastructure; implementations that override this hook to
-    /// persist or log should not assume the snapshot's `error` field
-    /// always describes a non-finite value.
+    /// The snapshot does not hold the same state in both cases:
+    ///
+    /// | Error | `state`, `t` and `n_steps` |
+    /// |---|---|
+    /// | `SolverDivergence`, non-finite value | the state found, at the end of the step |
+    /// | `SolverDivergence`, tolerance out of reach (`DoPri45Solver`) | the last accepted state |
+    /// | `NewtonNotConverged` | the state at the start of the step that failed |
+    ///
+    /// After `NewtonNotConverged` the run can thus be resumed from the
+    /// snapshot with other settings. Implementations that override this hook
+    /// should not assume that the snapshot's `error` field always describes a
+    /// non-finite value. `MultiDomainOrchestrator` does not call it: it
+    /// returns the error alone.
     ///
     /// Default implementation is a no-op — override to persist (e.g. via
     /// `snapshot::write_snapshot`, `serde` feature) or log. There is no `checkpoint()`
@@ -439,7 +462,6 @@ pub trait Solver: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::value::ContextValue;
     use nalgebra::DVector;
 
     #[test]
@@ -484,362 +506,5 @@ mod tests {
     fn solver_is_object_safe() {
         fn assert_object_safe<T: Solver + ?Sized>() {}
         assert_object_safe::<dyn Solver>();
-    }
-
-    // ── write_vtk ─────────────────────────────────────────────────────────────
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_round_trip() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        let mesh = UniformGrid1D::new(5, 0.0, 4.0).unwrap();
-        let result = SimulationResult {
-            states: vec![ContextValue::ScalarField(DVector::from_vec(vec![
-                0.0, 1.0, 2.0, 1.0, 0.0,
-            ]))],
-            times: vec![0.4],
-            n_steps: 4,
-            metadata: std::collections::HashMap::new(),
-        };
-
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_round_trip.vtu");
-        result.write_vtk(&mesh, &path).unwrap();
-
-        // Aller-retour : relecture par un parseur XML (quick-xml, dev-dependency),
-        // décodage base64 indépendant et contrôle de chaque `DataArray` et des
-        // attributs de `Piece`.
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (piece, arrays) = parse_vtu(&text);
-        assert_eq!(piece, (5, 4)); // NumberOfPoints, NumberOfCells
-
-        assert_eq!(arrays["field"], vec![0.0, 1.0, 2.0, 1.0, 0.0]);
-        let points = &arrays["Points"];
-        assert_eq!(points.len(), 5 * 3); // n_dof * 3 components
-        let x: Vec<f64> = points.chunks(3).map(|p| p[0]).collect();
-        assert_eq!(x, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-        assert!(points.chunks(3).all(|p| p[1] == 0.0 && p[2] == 0.0));
-        assert_eq!(
-            arrays["connectivity"],
-            vec![0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0]
-        );
-        assert_eq!(arrays["offsets"], vec![2.0, 4.0, 6.0, 8.0]);
-        assert_eq!(arrays["types"], vec![3.0; 4]); // VTK_LINE
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_rejects_2d_mesh() {
-        struct FakeMesh2D;
-        impl crate::mesh::Mesh for FakeMesh2D {
-            fn n_dof(&self) -> usize {
-                1
-            }
-            fn coordinates(&self, _i: usize) -> &[f64] {
-                &[0.0, 0.0]
-            }
-            fn spatial_dimension(&self) -> usize {
-                2
-            }
-            fn characteristic_length(&self) -> f64 {
-                1.0
-            }
-        }
-
-        let result = SimulationResult {
-            states: vec![ContextValue::ScalarField(DVector::from_element(1, 0.0))],
-            times: vec![0.0],
-            n_steps: 0,
-            metadata: std::collections::HashMap::new(),
-        };
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_rejects_2d.vtu");
-        let result = result.write_vtk(&FakeMesh2D, &path);
-        assert!(matches!(result, Err(OxiflowError::Persistence(_))));
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_rejects_empty_states() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
-        let result = SimulationResult {
-            states: vec![],
-            times: vec![],
-            n_steps: 0,
-            metadata: std::collections::HashMap::new(),
-        };
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_rejects_empty.vtu");
-        let outcome = result.write_vtk(&mesh, &path);
-        assert!(matches!(outcome, Err(OxiflowError::Persistence(_))));
-    }
-
-    /// Relit un `.vtu` écrit par `write_vtk` : renvoie `(NumberOfPoints,
-    /// NumberOfCells)` de la `Piece` et, pour chaque `DataArray`, ses valeurs
-    /// (converties en `f64`) indexées par l'attribut `Name`. Vérifie au passage
-    /// le format `binary`, l'en-tête de taille `UInt64` et la longueur des
-    /// données selon le type déclaré. Échoue si le XML est mal formé.
-    #[cfg(feature = "vtk")]
-    fn parse_vtu(text: &str) -> ((usize, usize), std::collections::HashMap<String, Vec<f64>>) {
-        use quick_xml::events::Event;
-        use quick_xml::Reader;
-
-        let attr = |e: &quick_xml::events::BytesStart, key: &str| -> String {
-            let a = e
-                .try_get_attribute(key)
-                .unwrap()
-                .expect("missing attribute");
-            String::from_utf8(a.value.into_owned()).unwrap()
-        };
-
-        let mut reader = Reader::from_str(text);
-        let mut piece = (0, 0);
-        let mut arrays = std::collections::HashMap::new();
-        let mut current: Option<(String, String)> = None; // (Name, type)
-        loop {
-            match reader.read_event().expect("malformed XML") {
-                Event::Start(e) if e.name().as_ref() == b"Piece" => {
-                    piece = (
-                        attr(&e, "NumberOfPoints").parse().unwrap(),
-                        attr(&e, "NumberOfCells").parse().unwrap(),
-                    );
-                }
-                Event::Start(e) if e.name().as_ref() == b"DataArray" => {
-                    assert_eq!(attr(&e, "format"), "binary");
-                    current = Some((attr(&e, "Name"), attr(&e, "type")));
-                }
-                Event::Text(t) => {
-                    if let Some((name, scalar_type)) = current.take() {
-                        let raw = base64_decode(t.decode().unwrap().trim());
-                        let (header, data) = raw.split_at(8);
-                        let size = u64::from_le_bytes(header.try_into().unwrap());
-                        assert_eq!(size as usize, data.len(), "size header of {name}");
-                        let values: Vec<f64> = match scalar_type.as_str() {
-                            "Float64" => data
-                                .chunks_exact(8)
-                                .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
-                                .collect(),
-                            "Int64" => data
-                                .chunks_exact(8)
-                                .map(|c| i64::from_le_bytes(c.try_into().unwrap()) as f64)
-                                .collect(),
-                            "UInt8" => data.iter().map(|&b| f64::from(b)).collect(),
-                            other => panic!("unexpected DataArray type {other}"),
-                        };
-                        arrays.insert(name, values);
-                    }
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-        (piece, arrays)
-    }
-
-    /// Décodeur base64 indépendant de `base64_encode`, pour que les tests ne
-    /// valident pas l'encodeur par lui-même.
-    #[cfg(feature = "vtk")]
-    fn base64_decode(text: &str) -> Vec<u8> {
-        let sextet = |c: u8| -> u32 {
-            match c {
-                b'A'..=b'Z' => u32::from(c - b'A'),
-                b'a'..=b'z' => u32::from(c - b'a') + 26,
-                b'0'..=b'9' => u32::from(c - b'0') + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => panic!("invalid base64 character {:?}", c as char),
-            }
-        };
-        let bytes = text.as_bytes();
-        assert_eq!(bytes.len() % 4, 0, "base64 length must be a multiple of 4");
-        let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-        for quad in bytes.chunks(4) {
-            let pad = quad.iter().rev().take_while(|&&c| c == b'=').count();
-            let n = quad[..4 - pad]
-                .iter()
-                .fold(0u32, |acc, &c| acc << 6 | sextet(c))
-                << (6 * pad);
-            out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
-        }
-        out
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn base64_encode_matches_rfc4648_vectors() {
-        // RFC 4648 §10.
-        for (input, expected) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(super::base64_encode(input.as_bytes()), expected);
-            assert_eq!(base64_decode(expected), input.as_bytes());
-        }
-        let all: Vec<u8> = (0..=255).collect();
-        assert_eq!(base64_decode(&super::base64_encode(&all)), all);
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_values_round_trip_bit_for_bit() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        // Valeurs non finies comprises : un état divergé doit rester
-        // inspectable dans ParaView. Comparaison bit à bit (NaN != NaN).
-        let values = vec![
-            1.0 / 3.0,
-            -2.0e-300,
-            f64::MIN_POSITIVE,
-            -0.0,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        let mesh = UniformGrid1D::new(values.len(), 0.0, 1.0).unwrap();
-        let result = SimulationResult {
-            states: vec![ContextValue::ScalarField(DVector::from_vec(values.clone()))],
-            times: vec![1.0],
-            n_steps: 1,
-            metadata: std::collections::HashMap::new(),
-        };
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_bits.vtu");
-        result.write_vtk(&mesh, &path).unwrap();
-        let (_, arrays) = parse_vtu(&std::fs::read_to_string(&path).unwrap());
-        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&arrays["field"]), bits(&values));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_vector_field_one_array_per_component_bit_for_bit() {
-        use crate::mesh::structured::UniformGrid1D;
-        use nalgebra::DMatrix;
-
-        // Deux composantes, valeurs non finies dans chacune : comparaison bit
-        // à bit composante par composante (NaN != NaN).
-        let c0 = vec![1.0 / 3.0, f64::NAN, -0.0, 4.0];
-        let c1 = vec![f64::INFINITY, 2.0e-300, f64::NEG_INFINITY, -1.5];
-        let state =
-            DMatrix::from_columns(&[DVector::from_vec(c0.clone()), DVector::from_vec(c1.clone())]);
-        let mesh = UniformGrid1D::new(4, 0.0, 3.0).unwrap();
-        let result = SimulationResult {
-            states: vec![ContextValue::VectorField(state)],
-            times: vec![1.0],
-            n_steps: 1,
-            metadata: std::collections::HashMap::new(),
-        };
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_vector_field.vtu");
-        result.write_vtk(&mesh, &path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(&path).ok();
-
-        let (piece, arrays) = parse_vtu(&text);
-        assert_eq!(piece, (4, 3));
-        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&arrays["field_0"]), bits(&c0));
-        assert_eq!(bits(&arrays["field_1"]), bits(&c1));
-        assert!(!arrays.contains_key("field"));
-        assert!(text.contains(r#"<PointData Scalars="field_0">"#));
-        for c in 0..2 {
-            assert!(text.contains(&format!(r#"Name="field_{c}" NumberOfComponents="1""#)));
-        }
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_rejects_vector_field_row_mismatch() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
-        let result = SimulationResult {
-            states: vec![ContextValue::VectorField(nalgebra::DMatrix::zeros(4, 2))],
-            times: vec![0.0],
-            n_steps: 0,
-            metadata: std::collections::HashMap::new(),
-        };
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_vector_rows.vtu");
-        let outcome = result.write_vtk(&mesh, &path);
-        assert!(matches!(outcome, Err(OxiflowError::Persistence(m)) if m.contains("4 rows")));
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_rejects_vector_field_without_component() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
-        let result = SimulationResult {
-            states: vec![ContextValue::VectorField(nalgebra::DMatrix::zeros(3, 0))],
-            times: vec![0.0],
-            n_steps: 0,
-            metadata: std::collections::HashMap::new(),
-        };
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_vector_empty.vtu");
-        let outcome = result.write_vtk(&mesh, &path);
-        assert!(matches!(outcome, Err(OxiflowError::Persistence(m)) if m.contains("no component")));
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_rejects_scalar_field_length_mismatch_and_other_variants() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
-        let path = std::env::temp_dir().join("oxiflow_test_write_vtk_rejects_state.vtu");
-        for state in [
-            ContextValue::ScalarField(DVector::from_element(2, 0.0)),
-            ContextValue::Scalar(1.0),
-        ] {
-            let result = SimulationResult {
-                states: vec![state],
-                times: vec![0.0],
-                n_steps: 0,
-                metadata: std::collections::HashMap::new(),
-            };
-            let outcome = result.write_vtk(&mesh, &path);
-            assert!(matches!(outcome, Err(OxiflowError::Persistence(_))));
-        }
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtu_single_node_writes_a_vertex() {
-        // `UniformGrid1D` exige n >= 2 : le cas d'un nœud unique (autre `Mesh`)
-        // se teste directement sur l'écrivain interne.
-        let mut buf = Vec::new();
-        super::write_vtu_1d(&mut buf, &[0.5], &[("field", &[7.0][..])]).unwrap();
-        let text = String::from_utf8(buf).unwrap();
-        let (piece, arrays) = parse_vtu(&text);
-        assert_eq!(piece, (1, 1));
-        assert_eq!(arrays["connectivity"], vec![0.0]);
-        assert_eq!(arrays["offsets"], vec![1.0]);
-        assert_eq!(arrays["types"], vec![1.0]); // VTK_VERTEX
-    }
-
-    #[cfg(feature = "vtk")]
-    #[test]
-    fn write_vtk_reports_io_failure() {
-        use crate::mesh::structured::UniformGrid1D;
-
-        let mesh = UniformGrid1D::new(2, 0.0, 1.0).unwrap();
-        let result = SimulationResult {
-            states: vec![ContextValue::ScalarField(DVector::from_element(2, 0.0))],
-            times: vec![0.0],
-            n_steps: 0,
-            metadata: std::collections::HashMap::new(),
-        };
-        // Un répertoire existant ne peut pas être ouvert comme fichier.
-        let outcome = result.write_vtk(&mesh, &std::env::temp_dir());
-        assert!(
-            matches!(outcome, Err(OxiflowError::Persistence(m)) if m.starts_with("VTK export failed"))
-        );
     }
 }

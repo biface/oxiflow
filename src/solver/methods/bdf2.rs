@@ -70,12 +70,12 @@
 
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::ContextCalculator;
 use crate::solver::linear::LinearSolver;
 use crate::solver::methods::implicit::{ImplicitBackend, ImplicitFormula, JacobianDispatch};
 use crate::solver::methods::newton::{JacobianStrategy, NewtonConvergence, NewtonParams};
 use crate::solver::methods::SteppableSolver;
-use crate::solver::scenario::{Domain, Scenario};
+use crate::solver::prepared::PreparedDomain;
+use crate::solver::scenario::Scenario;
 #[cfg(feature = "sparse")]
 use crate::solver::sparse::SparseLinearSolver;
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
@@ -270,8 +270,7 @@ impl SteppableSolver for BDF2Solver {
 
     fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         history: &[ContextValue],
         t: f64,
@@ -285,8 +284,7 @@ impl SteppableSolver for BDF2Solver {
             Some(previous) => ImplicitFormula::Bdf2 { previous },
         };
         self.backend.step(
-            domain,
-            chain,
+            prepared,
             state,
             t,
             dt,
@@ -411,7 +409,15 @@ mod tests {
             crate::solver::chain::build_calculator_chain(&requirements, &config.calculators)
                 .unwrap();
         let mut u = domain.model.initial_state(domain.mesh.as_ref());
-        let next = solver.step(domain, &chain, &mut u, &[], 0.0, 0.1).unwrap();
+        let next = solver
+            .step(
+                &PreparedDomain::new(domain, &chain).unwrap(),
+                &mut u,
+                &[],
+                0.0,
+                0.1,
+            )
+            .unwrap();
         let final_via_step = next.as_scalar_field().unwrap();
 
         assert_eq!(final_via_solve.len(), final_via_step.len());
@@ -571,7 +577,13 @@ mod tests {
         let wrong_length_prev = ContextValue::ScalarField(DVector::from_element(2, 1.0)); // mesh has 3 nodes
 
         let err = BDF2Solver::new()
-            .step(domain, &chain, &mut state, &[wrong_length_prev], 0.0, 0.1)
+            .step(
+                &PreparedDomain::new(domain, &chain).unwrap(),
+                &mut state,
+                &[wrong_length_prev],
+                0.0,
+                0.1,
+            )
             .unwrap_err();
         assert!(
             matches!(&err, OxiflowError::InvalidDomain(message) if message.starts_with("history state:")),
@@ -815,7 +827,13 @@ mod tests {
         let mut state = domain.model.initial_state(domain.mesh.as_ref());
         let previous = state.clone();
         let err = solver
-            .step(domain, &chain, &mut state, &[previous], 0.0, dt)
+            .step(
+                &PreparedDomain::new(domain, &chain).unwrap(),
+                &mut state,
+                &[previous],
+                0.0,
+                dt,
+            )
             .unwrap_err();
         assert!(
             matches!(err, OxiflowError::NewtonNotConverged { iterations: 2, .. }),

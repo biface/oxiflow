@@ -29,16 +29,15 @@ use oxiflow::solver::{
 mod langmuir_multi_model;
 
 use langmuir_multi_model::{
-    column_grid, column_spacing, gradient_calculators, make_model, reference_time, COLUMN_LENGTH,
+    column_domain, gradient_calculators, make_model, reference_feed, reference_time, COLUMN_LENGTH,
     N_POINTS,
 };
 
 /// Runs the reference scenario and returns, per species, the outlet's
 /// (peak_time, peak_concentration).
 fn run_and_find_outlet_peaks() -> Vec<(f64, f64)> {
-    let model = make_model(column_spacing(N_POINTS));
+    let model = make_model();
     let n_species = model.n_species();
-    let mesh = column_grid(N_POINTS).unwrap();
 
     let mut config = SolverConfiguration::new(reference_time(), IntegratorKind::Euler);
     for calculator in gradient_calculators(
@@ -52,9 +51,9 @@ fn run_and_find_outlet_peaks() -> Vec<(f64, f64)> {
         config = config.with_calculator(calculator);
     }
 
-    let solver = ForwardEulerSolver;
-    let scenario = Scenario::single(Box::new(model), Box::new(mesh));
-    let result = solver.solve(&scenario, &config).unwrap();
+    let column = column_domain("column", model, N_POINTS, reference_feed()).unwrap();
+    let scenario = Scenario::multi(vec![column]).unwrap();
+    let result = ForwardEulerSolver.solve(&scenario, &config).unwrap();
 
     (0..n_species)
         .map(|i| {
@@ -80,7 +79,7 @@ fn relative_error(observed: f64, reference: f64) -> f64 {
 
 #[test]
 fn outlet_peak_time_matches_analytical_retention_time_within_one_percent() {
-    let model = make_model(column_spacing(N_POINTS));
+    let model = make_model();
     let peaks = run_and_find_outlet_peaks();
 
     for (i, &(observed_t, _)) in peaks.iter().enumerate() {

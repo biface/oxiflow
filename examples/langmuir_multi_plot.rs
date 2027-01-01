@@ -25,11 +25,13 @@ use oxiflow::solver::{
 };
 use plotters::prelude::*;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/langmuir_multi.rs"]
 mod langmuir_multi_model;
 
 use langmuir_multi_model::{
-    column_grid, column_spacing, gradient_calculators, make_model, reference_time, COLUMN_LENGTH,
+    column_domain, gradient_calculators, make_model, reference_feed, reference_time, COLUMN_LENGTH,
     N_POINTS, TOTAL_TIME,
 };
 
@@ -38,9 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                  // for a chromatogram curve without
                                  // carrying all 4000 raw steps.
 
-    let dz = column_spacing(N_POINTS);
-    let model = make_model(dz);
-    let mesh = column_grid(N_POINTS)?;
+    let model = make_model();
 
     let mut config = SolverConfiguration::new(
         reference_time().saving_every(SAVE_EVERY),
@@ -55,10 +55,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config = config.with_calculator(calculator);
     }
 
-    let solver = ForwardEulerSolver;
-    let result = solver.solve(&Scenario::single(Box::new(model), Box::new(mesh)), &config)?;
+    let column = column_domain("column", model, N_POINTS, reference_feed())?;
+    let result = ForwardEulerSolver.solve(&Scenario::multi(vec![column])?, &config)?;
+    fingerprint::print(&result);
 
-    let report_model = make_model(dz);
+    let report_model = make_model();
     let n_species = report_model.n_species();
 
     // Outlet (last node) concentration series per species, plus the peak

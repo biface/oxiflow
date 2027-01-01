@@ -26,19 +26,20 @@ use std::sync::Arc;
 #[cfg(feature = "parallel")]
 use super::lahar_flux::default_flux_parallel_threshold;
 use super::lahar_flux::ShallowLayerFlux;
-use super::lahar_physics::{front_position, COL_B, COL_M};
+use super::lahar_physics::{fields, front_position, Layer, BED, TRANSPORTED};
 #[cfg(feature = "parallel")]
 use super::lahar_source::default_source_parallel_threshold;
 use super::lahar_source::{build_source, validation_physics, ValidationRegime};
 use oxiflow::{
+    boundary::{BoundaryCondition, Outflow, Target},
     context::{
         calculators::{FDGradientCalculator, FDScheme},
         error::OxiflowError,
     },
-    mesh::{Mesh, UniformGrid1D},
-    model::{CompositeModel, DiscretizedModel},
+    mesh::{BoundaryRegion, Discretization, Mesh, UniformGrid1D},
+    model::{CompositeModel, DiscretizedModel, PhysicalModel},
     operators::limiters::Limiter,
-    solver::{scenario::Scenario, SimulationResult},
+    solver::{Domain, DomainId, Scenario, SimulationResult},
 };
 
 /// Source rate per unit width [m²/s] (paper Sec. 4.1, `q = 1`).
@@ -75,14 +76,38 @@ pub(crate) fn model(
         Arc::new(flux),
         Arc::new(grid(n_points, x_half_width)?),
         "lahar_flux",
-    );
+    )
+    .with_fields(fields());
     CompositeModel::new(
         vec![Box::new(source), Box::new(discretized)],
         "lahar_multifield",
     )
 }
 
-/// The single-domain scenario of `regime`: [`model`] on [`grid`].
+/// The conditions of a flat bed that extends beyond the grid: the layer
+/// leaves freely at both ends.
+pub(crate) fn open_ends() -> Vec<Box<dyn BoundaryCondition>> {
+    TRANSPORTED
+        .into_iter()
+        .map(|name| {
+            let outflow = Outflow::new(BoundaryRegion::Rest).targeting(Target::field(name));
+            Box::new(outflow) as Box<dyn BoundaryCondition>
+        })
+        .collect()
+}
+
+/// The domain `id`: `model`, from [`model`], on [`grid`], with [`open_ends`].
+pub(crate) fn domain(
+    id: impl Into<DomainId>,
+    model: Box<dyn PhysicalModel>,
+    n_points: usize,
+    x_half_width: f64,
+) -> Result<Domain, OxiflowError> {
+    let grid = grid(n_points, x_half_width)?;
+    Ok(Domain::new(id, model, Box::new(grid)).with_boundary_conditions(open_ends()))
+}
+
+/// The single-domain scenario of `regime`: [`domain`] with [`model`].
 pub(crate) fn scenario(
     regime: ValidationRegime,
     n_points: usize,
@@ -96,10 +121,8 @@ pub(crate) fn scenario(
         #[cfg(feature = "parallel")]
         internal_threshold,
     )?;
-    Ok(Scenario::single(
-        Box::new(model),
-        Box::new(grid(n_points, x_half_width)?),
-    ))
+    let id = DomainId::default();
+    Scenario::multi(vec![domain(id, Box::new(model), n_points, x_half_width)?])
 }
 
 /// Gradient of the bed elevation on [`grid`], read by the source term.
@@ -109,7 +132,7 @@ pub(crate) fn bed_gradient(
     #[cfg(feature = "parallel")] internal_threshold: Option<usize>,
 ) -> Result<FDGradientCalculator, OxiflowError> {
     let mesh: Arc<dyn Mesh> = Arc::new(grid(n_points, x_half_width)?);
-    let calculator = FDGradientCalculator::new(mesh, 0, Some(COL_B), FDScheme::Central);
+    let calculator = FDGradientCalculator::new(mesh, 0, None, FDScheme::Central).with_field(BED);
     #[cfg(feature = "parallel")]
     let calculator = match internal_threshold {
         Some(threshold) => calculator.with_parallel_threshold(threshold),
@@ -131,9 +154,6 @@ pub(crate) fn front_trajectory(
         .times
         .iter()
         .zip(&result.states)
-        .map(|(&t, state)| {
-            let m_col = state.as_vector_field()?.column(COL_M).into_owned();
-            Ok((t, front_position(&m_col, &x_coords, rho_f)))
-        })
+        .map(|(&t, state)| Ok((t, front_position(Layer::of(state)?.m, &x_coords, rho_f))))
         .collect()
 }

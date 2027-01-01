@@ -59,6 +59,8 @@ use oxiflow::{
 
 #[path = "../rsc/models/diffusion_1d.rs"]
 mod diffusion_1d_model;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 
 use diffusion_1d_model::{laplacian_variable, Diffusion1D};
 
@@ -102,6 +104,7 @@ fn main() {
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config).unwrap();
+    fingerprint::print(&result);
     let final_state = result.states.last().unwrap().as_scalar_field().unwrap();
 
     // Report against the analytical solution -- diagnostic only, see

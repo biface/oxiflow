@@ -77,11 +77,14 @@ git config core.hooksPath .githooks
 |---|---|
 | `pre-commit` | refuse les chemins indexés correspondant à `oxiflow.privatePath` (ci-dessous), puis `cargo fmt --check` |
 | `commit-msg` | vérifie l'en-tête Conventional Commits (voir [Messages de commit](#messages-de-commit)) |
-| `pre-push` | pour chaque branche poussée, la version de `Cargo.toml` selon la branche ; pour un tag `vX.Y.Z`, le tag selon la version et le commit étiqueté selon `<remote>/main` ; puis, si une branche est poussée, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` et `cargo test --locked --doc` |
+| `pre-push` | pour chaque branche poussée, la version de `Cargo.toml` selon la branche ; pour un tag `vX.Y.Z`, le tag selon la version et le commit étiqueté selon `<remote>/main` ; pour une branche `staging/*` ou un tag, `cargo audit` sur le `Cargo.lock` du commit poussé ; puis, si une branche est poussée, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` et `cargo test --locked --doc` |
 
 Le hook pre-push est le pendant local des contrôles que la CI lance à chaque
 push. Sa compilation en `--all-features` demande les fichiers de développement
-HDF5 (`libhdf5-dev` sous Debian et Ubuntu). Tout hook peut être contourné avec
+HDF5 (`libhdf5-dev` sous Debian et Ubuntu). L'audit demande `cargo-audit`
+(`cargo install cargo-audit --locked`) et un accès au réseau : une vulnérabilité
+arrête le push, une crate non maintenue ou retirée (*yanked*) ne donne qu'un
+avertissement. Tout hook peut être contourné avec
 `--no-verify` (`git commit --no-verify`, `git push --no-verify`) ; la CI reste
 l'autorité.
 
@@ -142,6 +145,24 @@ demande un adaptateur graphique est ignoré ; le lancer avec
 - `scripts/run-examples.sh` exécute tous les exemples en release, exemples de
   référence compris, et rassemble les figures qu'ils tracent ; il se termine
   en erreur si l'un d'eux échoue.
+- Quand un changement doit laisser les résultats tels quels, `scripts/compare.py examples
+  BASE` compare les exemples du commit `BASE` à ceux de l'arbre de travail, ou d'un second
+  commit donné à sa suite : ce qu'ils affichent et les fichiers qu'ils écrivent, octet par
+  octet. Il se termine avec le code 0 s'ils sont identiques, 1 en cas d'écart ou d'exemple
+  en échec, 2 si un état ne se compile pas ; `--only NOM` le limite à un exemple. Les deux
+  états sont compilés de zéro. `FEATURES=serde,vtk,sparse` devant la commande le fait sans
+  `parallel`. Limites : `BASE` est v0.10.0 ou plus récent ; un écart sous les chiffres
+  affichés n'est vu qu'entre deux commits dont les exemples affichent leur empreinte
+  ([#273](https://github.com/biface/oxiflow/issues/273)) ; `lahar_multifield` demande
+  environ 8 Go de mémoire.
+- Quand un changement vise la vitesse, ou touche une boucle parallélisée,
+  `scripts/run-benches.sh NOM=RÉVISION[@TOOLCHAIN]...` mesure les bancs d'un ou plusieurs
+  commits, chacun compilé à part ; un commit donné sous deux noms montre le bruit de l'hôte.
+  Le lancer depuis un terminal. Il refuse de mesurer sur un hôte qui n'est pas au repos, et
+  écrit les conditions à côté des résultats. Compiler d'abord avec `--build`, arrêter
+  ensuite le bureau et les services qu'il nomme, contrôler avec `--check`, puis relancer la
+  même commande sans `--build`. `--filter REGEX` le limite à certains cas : un run complet
+  dure environ une heure.
 
 **Qualité du code**
 - `cargo fmt --all -- --check` ne signale rien.
@@ -220,7 +241,7 @@ permet au framework d'être référencé dans la documentation officielle de l'�
 
 ```
 oxiflow-votredomaine/
-├── Cargo.toml          # dépend de oxiflow = "0.10", versioning indépendant
+├── Cargo.toml          # dépend de oxiflow = "0.11", versioning indépendant
 ├── NOTICE              # requis par Apache 2.0 — doit mentionner le copyright oxiflow
 ├── LICENSE             # votre propre licence Apache 2.0 (ou compatible)
 ├── src/
@@ -235,7 +256,7 @@ oxiflow-votredomaine/
 
 Tant qu'oxiflow est en 0.x, chaque version mineure peut casser l'API publique
 ([DQ-016](https://github.com/biface/oxiflow/issues/16)) : dépendre d'une seule mineure
-(`"0.10"` n'admet que 0.10.x) et passer à la suivante en connaissance de cause.
+(`"0.11"` n'admet que 0.11.x) et passer à la suivante en connaissance de cause.
 
 **Pattern d'enregistrement (prévu)** — la CLI `oxiflow` et son registre de plugins
 arrivent à v0.30.0 [J30] ([DA-017](https://github.com/biface/oxiflow/issues/17),

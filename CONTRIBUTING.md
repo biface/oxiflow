@@ -72,11 +72,14 @@ git config core.hooksPath .githooks
 |---|---|
 | `pre-commit` | refuses staged paths matching `oxiflow.privatePath` (below), then `cargo fmt --check` |
 | `commit-msg` | checks the Conventional Commits header (see [Commit messages](#commit-messages)) |
-| `pre-push` | for each pushed branch, the `Cargo.toml` version against the branch; for a tag `vX.Y.Z`, the tag against the version and the tagged commit against `<remote>/main`; then, when a branch is pushed, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` and `cargo test --locked --doc` |
+| `pre-push` | for each pushed branch, the `Cargo.toml` version against the branch; for a tag `vX.Y.Z`, the tag against the version and the tagged commit against `<remote>/main`; for a branch `staging/*` or a tag, `cargo audit` on the `Cargo.lock` of the pushed commit; then, when a branch is pushed, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` and `cargo test --locked --doc` |
 
 The pre-push hook is the local counterpart of the checks CI runs on every push.
 Its `--all-features` build needs the HDF5 development files (`libhdf5-dev` on
-Debian and Ubuntu). Any hook can be bypassed with `--no-verify`
+Debian and Ubuntu). The audit needs `cargo-audit`
+(`cargo install cargo-audit --locked`) and network access: it stops the push on a
+vulnerability, and only warns about an unmaintained or yanked crate. Any hook can be
+bypassed with `--no-verify`
 (`git commit --no-verify`, `git push --no-verify`); CI remains the authority.
 
 **Private paths.** Working files that must never reach the repository can be
@@ -133,6 +136,23 @@ that has one.
 - `scripts/run-examples.sh` runs every example in release, the reference
   examples included, and collects the figures they draw; it exits with an
   error if one of them fails.
+- When a change must leave the results as they were, `scripts/compare.py examples BASE`
+  compares the examples of the commit `BASE` with those of the working tree, or of a
+  second commit given after it: what they print and the files they write, byte for byte.
+  It exits with 0 if they are identical, 1 on a difference or a failed example, 2 if a
+  state cannot be built; `--only NAME` limits it to one example. Both states are built
+  from scratch. `FEATURES=serde,vtk,sparse` in front of the command does it without
+  `parallel`. Limits: `BASE` is v0.10.0 or later; a difference below the printed digits is
+  seen only between two commits whose examples print their fingerprint
+  ([#273](https://github.com/biface/oxiflow/issues/273)); `lahar_multifield` needs about
+  8 GB of memory.
+- When a change is meant to be faster, or touches a dispatched loop,
+  `scripts/run-benches.sh LABEL=REVISION[@TOOLCHAIN]...` measures the benchmarks of one or
+  several commits, each built apart; a commit given under two labels shows the noise of the
+  host. Run it from a terminal. It refuses to measure on a host that is not at rest, and
+  writes the conditions beside the results. Build first with `--build`, then stop the
+  desktop and the services it names, check with `--check`, and run the same command without
+  `--build`. `--filter REGEX` limits it to some cases: a full run takes about an hour.
 
 **Code quality**
 - `cargo fmt --all -- --check` reports nothing.
@@ -205,7 +225,7 @@ work and allows the framework to be listed in the official ecosystem.
 
 ```
 oxiflow-yourdom/
-├── Cargo.toml          # depends on oxiflow = "0.10", separate versioning
+├── Cargo.toml          # depends on oxiflow = "0.11", separate versioning
 ├── NOTICE              # required by Apache 2.0 — must mention oxiflow's copyright
 ├── LICENSE             # your own Apache 2.0 (or compatible) license
 ├── src/
@@ -220,7 +240,7 @@ oxiflow-yourdom/
 
 While oxiflow is in 0.x, each minor version may break the public API
 ([DQ-016](https://github.com/biface/oxiflow/issues/16)): depend on one minor version
-(`"0.10"` allows 0.10.x only) and move to the next one deliberately.
+(`"0.11"` allows 0.11.x only) and move to the next one deliberately.
 
 **Registration pattern (planned)** — the `oxiflow` CLI and its plugin registry come at
 v0.30.0 [J30] ([DA-017](https://github.com/biface/oxiflow/issues/17),

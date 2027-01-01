@@ -17,6 +17,7 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
+use crate::model::fields::FieldDefinition;
 
 /// Declares context variable requirements for any engine component.
 ///
@@ -53,6 +54,16 @@ pub trait RequiresContext {
         100
     }
 }
+
+/// Value of a field at a position and a time: `(x, t, out)`, with one entry
+/// of `x` per spatial dimension and one of `out` per component of the field.
+///
+/// Returned by [`PhysicalModel::initial_condition`]. An error stops the
+/// initialisation; that of an
+/// [`Expression`](crate::expression::Expression) is reported with the field,
+/// the position and the time.
+pub type PointwiseField<'a> =
+    Box<dyn Fn(&[f64], f64, &mut [f64]) -> Result<(), OxiflowError> + Send + Sync + 'a>;
 
 /// Physical model — declares needs and computes field derivatives.
 ///
@@ -125,8 +136,53 @@ pub trait PhysicalModel: RequiresContext + Send + Sync {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError>;
 
-    /// Returns the initial condition `u(x, t_start)` on `mesh`.
-    fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue;
+    /// Returns the initial condition `u(x, t_start)` on `mesh`, for a model
+    /// with one field on the nodes of the domain mesh.
+    ///
+    /// A model that gives its [`initial_condition`](Self::initial_condition)
+    /// does not need this method, which is then not called. The default
+    /// returns a state without a field, which the solvers refuse: a model
+    /// gives one or the other.
+    fn initial_state(&self, _mesh: &dyn Mesh) -> ContextValue {
+        ContextValue::Fields(vec![])
+    }
+
+    /// Physical initial condition of `field`, one of the fields the model
+    /// [defines](Self::fields): its value at a position and a time,
+    /// independent of the support and of the dimension
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 6).
+    ///
+    /// The engine evaluates it at the unknowns of the support the domain
+    /// gives the field; see
+    /// [`solver::initialisation`](crate::solver::initialisation). `None` by
+    /// default, for every field: the state then comes from
+    /// [`initial_state`](Self::initial_state). A model that gives the
+    /// condition of one evolutive field gives it for all of them.
+    ///
+    /// # Decorators
+    ///
+    /// A model that wraps another `PhysicalModel` must forward this method,
+    /// unless it prescribes the initial state itself.
+    fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+        None
+    }
+
+    /// The state the run starts from, when it is prescribed from outside the
+    /// physics of the model: a snapshot, or a state computed elsewhere.
+    ///
+    /// It takes precedence over every other source, the expressions of the
+    /// domain included; see
+    /// [`solver::initialisation`](crate::solver::initialisation).
+    /// [`PrescribedInitialState`](crate::model::PrescribedInitialState) is
+    /// the way to prescribe one: a physical model keeps the default, `None`.
+    ///
+    /// # Decorators
+    ///
+    /// A model that wraps another `PhysicalModel` must forward this method,
+    /// or an expression of the domain would replace the prescribed state.
+    fn prescribed_state(&self) -> Option<&ContextValue> {
+        None
+    }
 
     /// Human-readable identifier for logging and `SimulationResult` metadata.
     fn name(&self) -> &str;
@@ -134,6 +190,28 @@ pub trait PhysicalModel: RequiresContext + Send + Sync {
     /// Optional longer description.
     fn description(&self) -> Option<&str> {
         None
+    }
+
+    /// The fields the model evolves, in the order of its state
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233)).
+    ///
+    /// Empty by default: the state is then one field on the nodes of the
+    /// domain mesh, a `ScalarField` or a `VectorField`. A model defines its
+    /// fields when it has several of them, or when a domain may place its
+    /// field elsewhere than on those nodes.
+    ///
+    /// # Decorators
+    ///
+    /// A model that wraps another `PhysicalModel` must forward this method,
+    /// as it forwards `compute_physics`.
+    /// [`PrescribedInitialState`](crate::model::PrescribedInitialState)
+    /// does, [`CompositeModel`](crate::model::CompositeModel) requires the
+    /// same definitions from all its contributions, and
+    /// [`DiscretizedModel`](crate::model::DiscretizedModel), which wraps a
+    /// scheme, takes the definitions of its fields from
+    /// [`with_fields`](crate::model::DiscretizedModel::with_fields).
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![]
     }
 
     /// Maximum absolute wave speed of the advective terms of the model on

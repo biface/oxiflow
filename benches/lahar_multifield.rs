@@ -29,7 +29,7 @@
 //!   crossover -- to be confirmed by the measurement itself, not assumed.
 
 #[cfg(feature = "parallel")]
-use nalgebra::{DMatrix, DVector};
+use nalgebra::DVector;
 use oxiflow::solver::{
     config::{IntegratorKind, StepControl, TimeConfiguration},
     methods::ForwardEulerSolver,
@@ -37,8 +37,10 @@ use oxiflow::solver::{
 };
 #[cfg(feature = "parallel")]
 use oxiflow::{
-    context::{compute::ComputeContext, value::ContextValue, variable::ContextVariable},
-    mesh::UniformGrid1D,
+    boundary::{BoundaryCondition, DomainConditions},
+    context::{compute::ComputeContext, value::ContextValue},
+    discretization::FieldSupports,
+    mesh::{Mesh, UniformGrid1D},
     model::PhysicalModel,
     operators::{limiters::Limiter, FluxDivergenceOperator},
 };
@@ -49,14 +51,15 @@ use crate::lahar_validation;
 use crate::lahar_flux::ShallowLayerFlux;
 #[cfg(feature = "parallel")]
 use crate::lahar_physics::{
-    ErosionDepositionParams, FrictionParams, LaharPhysics, SourceInjection, COL_B, COL_M, COL_P,
-    COL_S,
+    fields, layer_state, ErosionDepositionParams, FrictionParams, LaharPhysics, SourceInjection,
 };
-#[cfg(feature = "parallel")]
-use crate::lahar_source::LaharSource;
 use crate::lahar_source::ValidationRegime;
+#[cfg(feature = "parallel")]
+use crate::lahar_source::{bed_slope, LaharSource};
 
 use std::hint::black_box;
+#[cfg(feature = "parallel")]
+use std::sync::Arc;
 
 #[cfg(feature = "parallel")]
 use criterion::BenchmarkId;
@@ -155,17 +158,10 @@ pub fn source_dispatch_diagnostic(c: &mut Criterion) {
     let mut group = crate::log_scaled_group(c, "lahar_multifield_source_dispatch");
     for &n in &[100usize, 1_000, 10_000, 100_000] {
         let mesh = UniformGrid1D::new(n, -50.0, 50.0).unwrap();
-        let mut state = DMatrix::zeros(n, 4);
-        state.column_mut(COL_M).fill(m);
-        state.column_mut(COL_P).fill(p);
-        state.column_mut(COL_S).fill(s);
-        let state = ContextValue::VectorField(state);
+        let state = layer_state([vec![m; n], vec![p; n], vec![s; n], vec![0.0; n]]);
         let mut ctx = ComputeContext::new(0.0, 5.0e-4);
         ctx.insert(
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: Some(COL_B),
-            },
+            bed_slope(),
             ContextValue::ScalarField(DVector::from_element(n, 0.01)),
         );
 
@@ -195,7 +191,8 @@ pub fn source_dispatch_diagnostic(c: &mut Criterion) {
 /// operator's own `apply`, with `parallel_threshold` set to `usize::MAX`
 /// and to `1`. The state is representative but synthetic (same reasoning
 /// as `source_dispatch_diagnostic`): a uniform flow, so the reconstruction
-/// and the domain-edge fallback run as in a real call.
+/// and the closure of both ends run as in a real call, with the conditions
+/// of the validation scenario.
 #[cfg(feature = "parallel")]
 pub fn flux_dispatch_diagnostic(c: &mut Criterion) {
     let physics = LaharPhysics {
@@ -213,13 +210,15 @@ pub fn flux_dispatch_diagnostic(c: &mut Criterion) {
 
     let mut group = crate::log_scaled_group(c, "lahar_multifield_flux_dispatch");
     for &n in &[100usize, 1_000, 10_000, 100_000, 1_000_000] {
-        let mesh = UniformGrid1D::new(n, 0.0, dx * (n as f64 - 1.0)).unwrap();
-        let mut state = DMatrix::zeros(n, 4);
-        state.column_mut(COL_M).fill(m);
-        state.column_mut(COL_P).fill(p);
-        state.column_mut(COL_S).fill(s);
-        let state = ContextValue::VectorField(state);
-        let ctx = ComputeContext::new(0.0, 5.0e-4);
+        let mesh = Arc::new(UniformGrid1D::new(n, 0.0, dx * (n as f64 - 1.0)).unwrap());
+        let ends: Vec<Arc<dyn BoundaryCondition>> = lahar_validation::open_ends()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        let supports = FieldSupports::new(Arc::clone(&mesh) as Arc<dyn Mesh>);
+        let conditions = DomainConditions::with_fields(&ends, &fields(), &supports, &[]).unwrap();
+        let state = layer_state([vec![m; n], vec![p; n], vec![s; n], vec![0.0; n]]);
+        let ctx = ComputeContext::new(0.0, 5.0e-4).with_boundary_conditions(Arc::new(conditions));
 
         let sequential = ShallowLayerFlux {
             physics,

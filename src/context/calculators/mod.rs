@@ -12,11 +12,19 @@
 //! |---|---|---|
 //! | [`TimeCalculator`] | `ContextVariable::Time` | Current simulation time |
 //! | [`TimeStepCalculator`] | `ContextVariable::TimeStep` | Current `dt` |
-//! | [`FDGradientCalculator`] | `ContextVariable::SpatialGradient` | FD gradient (fwd/ctr/bwd) |
-//! | [`FDLaplacianCalculator`] | `ContextVariable::External { name }` | FD Laplacian |
+//! | [`FDGradientCalculator`] | `ContextVariable::partial(axis)`, `partial_of(field, axis)` | FD partial derivative (fwd/ctr/bwd) |
+//! | [`FDLaplacianCalculator`] | `ContextVariable::laplacian()`, `laplacian_of(field)` or `External { name }` | FD Laplacian |
 //! | [`TrapezoidalIntegral`] | `ContextVariable::External { name }` | Spatial quadrature |
 //! | [`ExternalTabulated`] | `ContextVariable::External { name }` | Tabulated f(t) interpolation |
 //! | [`CoefficientField`] | `ContextVariable::Coefficient { name }` | c(x) or c(x, t) on the mesh nodes |
+//!
+//! ## Which field is read
+//!
+//! On a state of several fields, the calculators that read one,
+//! [`FDGradientCalculator`], [`FDLaplacianCalculator`] and
+//! [`TrapezoidalIntegral`], take its name with `with_field`, as the model
+//! defines it. [`CoefficientField`] and [`ExternalTabulated`] do not read the
+//! state.
 //!
 //! ## Mesh ownership
 //!

@@ -77,6 +77,7 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
+use crate::model::fields::FieldDefinition;
 use crate::model::traits::{PhysicalModel, RequiresContext};
 use crate::operators::FluxDivergenceOperator;
 
@@ -91,8 +92,14 @@ fn negate_context_value(value: ContextValue) -> Result<ContextValue, OxiflowErro
         Matrix(x) => Ok(Matrix(-x)),
         ScalarField(x) => Ok(ScalarField(-x)),
         VectorField(x) => Ok(VectorField(-x)),
+        Fields(x) => x
+            .into_iter()
+            .map(negate_context_value)
+            .collect::<Result<_, _>>()
+            .map(Fields),
         other => Err(OxiflowError::TypeMismatch {
-            expected: "negatable ContextValue (Scalar/Vector/Matrix/ScalarField/VectorField)",
+            expected:
+                "negatable ContextValue (Scalar/Vector/Matrix/ScalarField/VectorField/Fields)",
             actual: other.variant_name(),
         }),
     }
@@ -125,6 +132,7 @@ pub struct DiscretizedModel<Op: FluxDivergenceOperator> {
     #[allow(dead_code)]
     flux_calculator: FluxDivergenceCalculator<Op>,
     name: String,
+    fields: Vec<FieldDefinition>,
 }
 
 impl<Op: FluxDivergenceOperator> DiscretizedModel<Op> {
@@ -141,7 +149,40 @@ impl<Op: FluxDivergenceOperator> DiscretizedModel<Op> {
             mesh,
             flux_calculator,
             name,
+            fields: Vec::new(),
         }
+    }
+
+    /// Defines the fields of the state the scheme receives
+    /// ([`PhysicalModel::fields`]), in the order of that state.
+    ///
+    /// A [`CompositeModel`](crate::model::CompositeModel) sums models that
+    /// define the same fields: give every field of the sum, those the scheme
+    /// leaves alone included. For several fields, the scheme receives and
+    /// returns a [`ContextValue::Fields`], with a zero divergence for a field
+    /// it does not transport.
+    ///
+    /// Without this call, the model defines no field.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use std::sync::Arc;
+    /// # use oxiflow::context::{OxiflowError, PhysicalQuantity};
+    /// # use oxiflow::mesh::UniformGrid1D;
+    /// # use oxiflow::model::{DiscretizedModel, FieldDefinition, FieldRank, PhysicalModel};
+    /// # use oxiflow::operators::{fv::FVUpwindFlux, FluxBoundary};
+    /// # let grid = Arc::new(UniformGrid1D::new(50, 0.0, 1.0)?);
+    /// # let scheme = Arc::new(FVUpwindFlux::new(1.0, 0.0, FluxBoundary::Conditions));
+    /// let solute =
+    ///     FieldDefinition::new("c", PhysicalQuantity::concentration(), FieldRank::Scalar);
+    /// let model = DiscretizedModel::new(scheme, grid, "advection").with_fields(vec![solute]);
+    /// assert_eq!(model.fields().len(), 1);
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    pub fn with_fields(mut self, fields: Vec<FieldDefinition>) -> Self {
+        self.fields = fields;
+        self
     }
 }
 
@@ -187,6 +228,10 @@ impl<Op: FluxDivergenceOperator> PhysicalModel for DiscretizedModel<Op> {
 
     fn description(&self) -> Option<&str> {
         Some("discretized model — wraps a FluxDivergenceOperator as -∇·F(u, ∇u) (DA-038)")
+    }
+
+    fn fields(&self) -> Vec<FieldDefinition> {
+        self.fields.clone()
     }
 
     /// The speed of the wrapped scheme
@@ -302,5 +347,31 @@ mod tests {
     fn negate_context_value_rejects_boolean() {
         let err = negate_context_value(ContextValue::Boolean(true)).unwrap_err();
         assert!(matches!(err, OxiflowError::TypeMismatch { .. }));
+    }
+
+    #[test]
+    fn the_fields_are_those_given_in_their_order() {
+        use crate::context::quantity::PhysicalQuantity;
+        use crate::model::fields::FieldRank;
+
+        let scalar = |name, quantity| FieldDefinition::new(name, quantity, FieldRank::Scalar);
+        let fields = vec![
+            scalar("t", PhysicalQuantity::temperature()),
+            scalar("c", PhysicalQuantity::concentration()),
+        ];
+        assert!(fixture(1.0).fields().is_empty());
+        assert_eq!(fixture(1.0).with_fields(fields.clone()).fields(), fields);
+    }
+
+    #[test]
+    fn negate_context_value_reaches_every_field() {
+        let field = |x| ContextValue::ScalarField(DVector::from_element(2, x));
+        assert_eq!(
+            negate_context_value(ContextValue::Fields(vec![field(1.0), field(-2.0)])).unwrap(),
+            ContextValue::Fields(vec![field(-1.0), field(2.0)])
+        );
+        assert!(
+            negate_context_value(ContextValue::Fields(vec![ContextValue::Boolean(true)])).is_err()
+        );
     }
 }

@@ -37,17 +37,17 @@
 //! per-node cost that makes this model heavier than diffusion_1d or
 //! viscous_burgers.
 //!
-//! ## Why this crate doesn't use `FDGradientCalculator` for the whole
-//! gradient
+//! ## Field and boundary conditions
 //!
-//! Interior nodes use it directly (`component: Some(i)`, one calculator
-//! per species -- the [#138](https://github.com/biface/oxiflow/issues/138) prerequisite that generalized
-//! `ContextValue`/`FDGradientCalculator` for `VectorField` state). The
-//! inlet node (row 0) is overridden manually: its upstream neighbor isn't
-//! a real domain value, it's `injection.evaluate(t)` -- a genuinely
-//! time-varying ghost value the generic calculator has no way to supply
-//! (see `boundary::injection`'s own module docs for why `ghost_value()`
-//! needed a `ctx` parameter for exactly this case).
+//! The model defines one field, the mobile-phase concentrations, with one
+//! component per species, and reads one backward gradient per component
+//! (`FDGradientCalculator`). Both ends are declared on the domain, by
+//! `column_domain`:
+//!
+//! - `x_min`: an `InjectionInlet` with the feed profile, the same for both
+//!   species. The gradient at the inlet node takes the feed at the current
+//!   time as its upstream value, one spacing before the node.
+//! - `x_max`: an `Outflow`. The backward stencil reads nothing downstream.
 //!
 //! ## Validation
 //!
@@ -66,18 +66,18 @@ use oxiflow::solver::{
     SolverConfiguration,
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/langmuir_multi.rs"]
 mod langmuir_multi_model;
 
 use langmuir_multi_model::{
-    column_grid, column_spacing, gradient_calculators, make_model, reference_time, COLUMN_LENGTH,
+    column_domain, gradient_calculators, make_model, reference_feed, reference_time, COLUMN_LENGTH,
     N_POINTS,
 };
 
 fn main() {
-    let dz = column_spacing(N_POINTS);
-    let model = make_model(dz);
-    let mesh = column_grid(N_POINTS).unwrap();
+    let model = make_model();
 
     let mut config = SolverConfiguration::new(reference_time(), IntegratorKind::Euler);
     for calculator in gradient_calculators(
@@ -91,14 +91,14 @@ fn main() {
         config = config.with_calculator(calculator);
     }
 
-    let solver = ForwardEulerSolver;
-    let result = solver
-        .solve(&Scenario::single(Box::new(model), Box::new(mesh)), &config)
-        .unwrap();
+    let column = column_domain("column", model, N_POINTS, reference_feed()).unwrap();
+    let scenario = Scenario::multi(vec![column]).unwrap();
+    let result = ForwardEulerSolver.solve(&scenario, &config).unwrap();
+    fingerprint::print(&result);
 
     // Re-derive retention times for reporting (the model was moved into
     // the scenario above).
-    let report_model = make_model(dz);
+    let report_model = make_model();
     for i in 0..report_model.n_species() {
         let t_retention = report_model.retention_time(i, COLUMN_LENGTH);
         let (peak_t, peak_c) = result

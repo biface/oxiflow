@@ -9,16 +9,17 @@
 
 pub mod composite;
 pub mod discretized;
+pub mod fields;
 pub mod initial_condition;
 pub mod spec;
 pub mod traits;
 
 pub use composite::CompositeModel;
 pub use discretized::DiscretizedModel;
+pub use fields::{Evolution, FieldDefinition, FieldRank, Transport};
 pub use initial_condition::PrescribedInitialState;
 pub use spec::{InitialStateSpec, ModelSpec};
-pub use traits::PhysicalModel;
-pub use traits::RequiresContext;
+pub use traits::{PhysicalModel, PointwiseField, RequiresContext};
 
 // ── Test models ───────────────────────────────────────────────────────────────
 //
@@ -27,7 +28,8 @@ pub use traits::RequiresContext;
 
 #[cfg(test)]
 use crate::context::{
-    compute::ComputeContext, error::OxiflowError, value::ContextValue, variable::ContextVariable,
+    compute::ComputeContext, error::OxiflowError, quantity::PhysicalQuantity, value::ContextValue,
+    variable::ContextVariable,
 };
 #[cfg(test)]
 use crate::mesh::Mesh;
@@ -80,13 +82,7 @@ pub(crate) struct FullModel;
 #[cfg(test)]
 impl RequiresContext for FullModel {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![
-            ContextVariable::Time,
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
-        ]
+        vec![ContextVariable::Time, ContextVariable::partial(0)]
     }
 
     fn optional_variables(&self) -> Vec<ContextVariable> {
@@ -287,5 +283,57 @@ impl PhysicalModel for DeclaredWaveSpeed {
         _ctx: &ComputeContext,
     ) -> Result<Option<f64>, OxiflowError> {
         Ok(Some(self.speed))
+    }
+}
+
+/// `du/dt = 0` on the fields it is given, for the tests of what the engine
+/// derives from field definitions.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DefinedFields {
+    pub(crate) fields: Vec<FieldDefinition>,
+}
+
+#[cfg(test)]
+impl DefinedFields {
+    /// A scalar pressure, then a velocity: two fields a staggered scheme
+    /// places apart.
+    pub(crate) fn acoustic() -> Self {
+        Self {
+            fields: vec![
+                FieldDefinition::new("pressure", PhysicalQuantity::pressure(), FieldRank::Scalar),
+                FieldDefinition::new("velocity", PhysicalQuantity::velocity(), FieldRank::Vector),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
+impl RequiresContext for DefinedFields {
+    fn required_variables(&self) -> Vec<ContextVariable> {
+        vec![]
+    }
+}
+
+#[cfg(test)]
+impl PhysicalModel for DefinedFields {
+    fn compute_physics(
+        &self,
+        state: &ContextValue,
+        _ctx: &ComputeContext,
+    ) -> Result<ContextValue, OxiflowError> {
+        state.linear_combination(&[(-1.0, state)])
+    }
+
+    fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
+        ContextValue::ScalarField(DVector::from_element(mesh.n_dof(), 0.0))
+    }
+
+    fn name(&self) -> &str {
+        "defined_fields"
+    }
+
+    fn fields(&self) -> Vec<FieldDefinition> {
+        self.fields.clone()
     }
 }

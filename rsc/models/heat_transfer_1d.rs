@@ -24,11 +24,15 @@ use oxiflow::{
         calculators::{CoefficientField, FDGradientCalculator, FDLaplacianCalculator, FDScheme},
         compute::ComputeContext,
         error::OxiflowError,
+        quantity::PhysicalQuantity,
         value::ContextValue,
         variable::ContextVariable,
     },
-    mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D},
-    model::traits::{PhysicalModel, RequiresContext},
+    mesh::{Mesh, UniformGrid1D},
+    model::{
+        traits::{PhysicalModel, RequiresContext},
+        FieldDefinition, FieldRank,
+    },
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         scenario::{Domain, Scenario},
@@ -39,19 +43,10 @@ use oxiflow::{
 // ── Model ─────────────────────────────────────────────────────────────────
 
 /// Context slot of the FD Laplacian of the temperature.
-fn laplacian_variable() -> ContextVariable {
-    ContextVariable::External {
-        name: "laplacian".into(),
-    }
-}
+const LAPLACIAN: ContextVariable = ContextVariable::laplacian();
 
 /// Context slot of the centred FD gradient of the temperature.
-fn gradient_variable() -> ContextVariable {
-    ContextVariable::SpatialGradient {
-        dimension: 0,
-        component: None,
-    }
-}
+const GRADIENT: ContextVariable = ContextVariable::partial(0);
 
 /// Name of the conductivity coefficient field lambda(x).
 const CONDUCTIVITY: &str = "conductivity";
@@ -77,8 +72,8 @@ struct HeatConduction1D {
 impl RequiresContext for HeatConduction1D {
     fn required_variables(&self) -> Vec<ContextVariable> {
         vec![
-            laplacian_variable(),
-            gradient_variable(),
+            LAPLACIAN,
+            GRADIENT,
             coefficient_variable(CONDUCTIVITY),
             coefficient_variable(CONDUCTIVITY_SLOPE),
         ]
@@ -86,12 +81,21 @@ impl RequiresContext for HeatConduction1D {
 }
 
 impl PhysicalModel for HeatConduction1D {
+    /// One field, the temperature.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![FieldDefinition::new(
+            "temperature",
+            PhysicalQuantity::temperature(),
+            FieldRank::Scalar,
+        )]
+    }
+
     fn compute_physics(
         &self,
         _state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
-        let laplacian = ctx.external(laplacian_variable())?.as_scalar_field()?;
+        let laplacian = ctx.external(&LAPLACIAN)?.as_scalar_field()?;
         let gradient = ctx.gradient(0)?;
         let lambda = ctx
             .external(coefficient_variable(CONDUCTIVITY))?
@@ -167,10 +171,6 @@ pub(crate) fn positions(mesh: &dyn Mesh) -> Vec<f64> {
     (0..mesh.n_dof()).map(|i| mesh.coordinates(i)[0]).collect()
 }
 
-fn face(side: FaceSide) -> BoundaryRegion {
-    BoundaryRegion::Face { axis: 0, side }
-}
-
 /// lambda(x) = lambda0 (1 + beta x / L); case (a) is beta = 0.
 fn conductivity(beta: f64) -> GradedConductivity {
     GradedConductivity {
@@ -232,15 +232,15 @@ pub(crate) fn solve(run: &Run, solver: &dyn Solver) -> Result<SimulationResult, 
         rho_cp: rho_cp(),
         initial_temperature: run.initial,
     };
+    let mesh: Arc<dyn Mesh> = Arc::new(bar()?);
     let conditions: Vec<Box<dyn BoundaryCondition>> = vec![
-        Box::new(Dirichlet::constant(face(FaceSide::Lower), run.lower)),
-        Box::new(Dirichlet::constant(face(FaceSide::Upper), run.upper)),
+        Box::new(Dirichlet::constant(mesh.region("x_min")?, run.lower)),
+        Box::new(Dirichlet::constant(mesh.region("x_max")?, run.upper)),
     ];
-    let domain =
-        Domain::new("bar", Box::new(model), Box::new(bar()?)).with_boundary_conditions(conditions);
+    let domain = Domain::new("bar", Box::new(model), Box::new(Arc::clone(&mesh)))
+        .with_boundary_conditions(conditions);
     let scenario = Scenario::multi(vec![domain])?;
 
-    let mesh: Arc<dyn Mesh> = Arc::new(bar()?);
     let lambda = run.conductivity;
     let config = SolverConfiguration::new(
         TimeConfiguration::new(run.end_time, StepControl::Fixed { dt: run.dt })
@@ -249,7 +249,7 @@ pub(crate) fn solve(run: &Run, solver: &dyn Solver) -> Result<SimulationResult, 
     )
     .with_calculator(Box::new(FDLaplacianCalculator::new(
         Arc::clone(&mesh),
-        laplacian_variable(),
+        LAPLACIAN,
     )))
     .with_calculator(Box::new(FDGradientCalculator::new(
         Arc::clone(&mesh),

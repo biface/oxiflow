@@ -11,12 +11,11 @@
 
 use std::sync::Mutex;
 
-use nalgebra::{DMatrix, DVector, Matrix2, Vector2};
+use nalgebra::{DMatrix, Matrix2, Vector2};
 use oxiflow::{
-    boundary::{BoundaryCondition, BoundaryType},
     context::{
         compute::ComputeContext, error::OxiflowError, value::ContextValue,
-        variable::ContextVariable, ContextCalculator,
+        variable::ContextVariable,
     },
     mesh::{Mesh, UniformGrid1D},
     model::traits::{PhysicalModel, RequiresContext},
@@ -28,7 +27,7 @@ use oxiflow::{
         },
         scenario::{Domain, Scenario},
         snapshot::SimulationSnapshot,
-        SimulationResult, Solver, SolverConfiguration,
+        PreparedDomain, SimulationResult, Solver, SolverConfiguration,
     },
 };
 
@@ -335,48 +334,6 @@ fn strang_splitting_matches_its_discrete_solution_on_a_coupled_system() {
     assert!(error < IMPLICIT_TOLERANCE, "max error = {error:e}");
 }
 
-// ── Boundary conditions ───────────────────────────────────────────────────────
-
-/// Neumann condition that leaves the state as is.
-#[derive(Debug)]
-struct NoOpCondition;
-
-impl RequiresContext for NoOpCondition {
-    fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![]
-    }
-}
-
-impl BoundaryCondition for NoOpCondition {
-    fn boundary_type(&self) -> BoundaryType {
-        BoundaryType::Neumann
-    }
-    fn apply(
-        &self,
-        _state: &mut DVector<f64>,
-        _ctx: &ComputeContext,
-        _mesh: &dyn Mesh,
-    ) -> Result<(), OxiflowError> {
-        Ok(())
-    }
-}
-
-#[test]
-fn boundary_condition_apply_refuses_a_vector_field_state() {
-    // `apply()` takes a single field: a VectorField state with conditions
-    // attached is refused, never silently half-applied. Its boundaries go
-    // through `ghost_value()` at the operator level instead.
-    let model = LinearSystem2::new(coupled_matrix());
-    let mut state = model.initial_state(&mesh());
-    let domain = Domain::new("with_bc", Box::new(model), Box::new(mesh()))
-        .with_boundary_conditions(vec![Box::new(NoOpCondition)]);
-    let result = ForwardEulerSolver.step(&domain, &[], &mut state, &[], 0.0, 0.1);
-    assert!(
-        matches!(result, Err(OxiflowError::TypeMismatch { .. })),
-        "expected TypeMismatch, got {result:?}"
-    );
-}
-
 // ── Banded Jacobian on a VectorField (feature `sparse`) ──────────────────────
 
 /// Two-component reaction–diffusion: `∂u_c/∂t = D_c ∂²u_c/∂x² + (A u)_c`,
@@ -558,14 +515,13 @@ impl Solver for RecordingEuler {
 impl SteppableSolver for RecordingEuler {
     fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         history: &[ContextValue],
         t: f64,
         dt: f64,
     ) -> Result<ContextValue, OxiflowError> {
-        ForwardEulerSolver.step(domain, chain, state, history, t, dt)
+        ForwardEulerSolver.step(prepared, state, history, t, dt)
     }
 }
 

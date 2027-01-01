@@ -86,66 +86,90 @@ impl StepSizeController {
     }
 
     /// [`Self::error_norm`] for an error and a reference given as states:
-    /// `ScalarField` or `VectorField`, every value of the state weighing
+    /// `ScalarField`, `VectorField` or `Fields`, every value of the state weighing
     /// the same in the RMS ([#192](https://github.com/biface/oxiflow/issues/192)). Reads the values in place, without
     /// copying them.
     ///
     /// # Errors
     ///
     /// - `OxiflowError::TypeMismatch` if `error` and `reference` are not
-    ///   the same variant, or neither is `ScalarField`/`VectorField`.
+    ///   the same variant, or are not states.
     /// - `OxiflowError::InvalidDomain` if their shapes differ.
     pub(crate) fn state_error_norm(
         &self,
         error: &ContextValue,
         reference: &ContextValue,
     ) -> Result<f64, OxiflowError> {
-        let (e, u) = match (error, reference) {
+        let (sum_sq, n) = self.state_sum_of_squares(error, reference)?;
+        Ok((sum_sq / n.max(1) as f64).sqrt())
+    }
+
+    /// Weighted sum of squares of `error` against `reference`, and its number
+    /// of values, over every field of the state.
+    fn state_sum_of_squares(
+        &self,
+        error: &ContextValue,
+        reference: &ContextValue,
+    ) -> Result<(f64, usize), OxiflowError> {
+        match (error, reference) {
             (ContextValue::ScalarField(e), ContextValue::ScalarField(u)) if e.len() == u.len() => {
-                (e.as_slice(), u.as_slice())
+                Ok((self.sum_of_squares(e.as_slice(), u.as_slice()), e.len()))
             }
             (ContextValue::VectorField(e), ContextValue::VectorField(u))
                 if e.shape() == u.shape() =>
             {
-                (e.as_slice(), u.as_slice())
+                Ok((self.sum_of_squares(e.as_slice(), u.as_slice()), e.len()))
+            }
+            (ContextValue::Fields(e), ContextValue::Fields(u)) if e.len() == u.len() => {
+                let (mut sum_sq, mut n) = (0.0, 0);
+                for (e, u) in e.iter().zip(u) {
+                    let (field_sum, field_n) = self.state_sum_of_squares(e, u)?;
+                    sum_sq += field_sum;
+                    n += field_n;
+                }
+                Ok((sum_sq, n))
             }
             (ContextValue::ScalarField(e), ContextValue::ScalarField(u)) => {
-                return Err(OxiflowError::InvalidDomain(format!(
+                Err(OxiflowError::InvalidDomain(format!(
                     "error length {} != reference length {}",
                     e.len(),
                     u.len()
                 )))
             }
             (ContextValue::VectorField(e), ContextValue::VectorField(u)) => {
-                return Err(OxiflowError::InvalidDomain(format!(
+                Err(OxiflowError::InvalidDomain(format!(
                     "error shape {:?} != reference shape {:?}",
                     e.shape(),
                     u.shape()
                 )))
             }
-            (e, u) => {
-                return Err(OxiflowError::TypeMismatch {
-                    expected: e.variant_name(),
-                    actual: u.variant_name(),
-                })
-            }
-        };
-        Ok(self.rms_norm(e, u))
+            (ContextValue::Fields(e), ContextValue::Fields(u)) => Err(OxiflowError::InvalidDomain(
+                format!("error of {} fields, reference of {}", e.len(), u.len()),
+            )),
+            (e, u) => Err(OxiflowError::TypeMismatch {
+                expected: e.variant_name(),
+                actual: u.variant_name(),
+            }),
+        }
     }
 
     /// Weighted RMS of `error` against `reference` — see [module
     /// docs](self).
     fn rms_norm(&self, error: &[f64], reference: &[f64]) -> f64 {
         let n = error.len().max(1);
-        let sum_sq: f64 = error
+        (self.sum_of_squares(error, reference) / n as f64).sqrt()
+    }
+
+    /// `Σ (eᵢ / (atol + rtol·|uᵢ|))²`.
+    fn sum_of_squares(&self, error: &[f64], reference: &[f64]) -> f64 {
+        error
             .iter()
             .zip(reference.iter())
             .map(|(e, u)| {
                 let scale = self.atol + self.rtol * u.abs();
                 (e / scale).powi(2)
             })
-            .sum();
-        (sum_sq / n as f64).sqrt()
+            .sum()
     }
 
     /// `true` if `error_norm` satisfies the tolerance — the step should
@@ -352,6 +376,33 @@ mod tests {
         assert!(matches!(
             c.state_error_norm(&long, &field),
             Err(OxiflowError::TypeMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn state_error_norm_weighs_every_value_of_every_field() {
+        // One field cut in two: same RMS as the whole, up to the order of
+        // the additions.
+        let c = StepSizeController::new(1e-3, 1e-6, 1e-8, 1.0, 4.0);
+        let e = [1e-4, 2e-4, -3e-5, 4e-5, 2e-6];
+        let u = [1.0, 2.0, 0.5, 0.25, -2.0];
+        let cut = |v: &[f64]| {
+            ContextValue::Fields(vec![
+                ContextValue::ScalarField(DVector::from_column_slice(&v[..2])),
+                ContextValue::ScalarField(DVector::from_column_slice(&v[2..])),
+            ])
+        };
+        let whole = c.error_norm(
+            &DVector::from_column_slice(&e),
+            &DVector::from_column_slice(&u),
+        );
+        let norm = c.state_error_norm(&cut(&e), &cut(&u)).unwrap();
+        assert!((norm - whole).abs() <= 1e-14 * whole);
+
+        let one = ContextValue::Fields(vec![ContextValue::ScalarField(DVector::zeros(5))]);
+        assert!(matches!(
+            c.state_error_norm(&cut(&e), &one),
+            Err(OxiflowError::InvalidDomain(_))
         ));
     }
 }

@@ -35,9 +35,25 @@
 //! The model is `rsc/models/viscous_burgers.rs`, shared with the
 //! `viscous_burgers` benchmark and used here unchanged. It reads two
 //! context values: the centred FD gradient (`FDGradientCalculator`) and the
-//! FD Laplacian (`FDLaplacianCalculator`), both second order in space. Both
-//! ends are held by `boundary::Dirichlet` conditions on the two faces of the
-//! grid; the saved states carry the prescribed values.
+//! FD Laplacian (`FDLaplacianCalculator`), both second order in space.
+//!
+//! ## Field and boundary conditions
+//!
+//! The model defines one field, the velocity. Its rank is
+//! `FieldRank::Vector`: as many components as the grid has dimensions, one
+//! here, so that the state is a `VectorField` with one column. The field is
+//! evolutive, and transported, since its equation has spatial derivatives.
+//! A transported field needs a condition on every region of the boundary, or
+//! the run is refused before its first step.
+//!
+//! | Region | Condition | Meaning |
+//! |---|---|---|
+//! | `x_min` | `Dirichlet`, 1 | inflow |
+//! | `x_max` | `Dirichlet`, 0 | wall |
+//!
+//! The regions are designated by the names the grid gives to its two ends.
+//! Each value is that of the component along x, not along the outward
+//! normal. The saved states carry the prescribed values.
 //!
 //! ## Steady boundary layer
 //!
@@ -96,15 +112,17 @@
 
 use std::error::Error;
 
-use nalgebra::DVector;
+use nalgebra::DVectorView;
 
 #[path = "../rsc/models/burgers_boundary_layer.rs"]
 mod burgers_boundary_layer;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
 use burgers_boundary_layer::{
-    grid, outer_velocity, positions, solve, state_at, steady_thickness, steady_velocity, steps,
+    grid, outer_velocity, positions, solve, steady_thickness, steady_velocity, steps, velocity_at,
     END_TIME, INFLOW, N_NODES, REYNOLDS, SAVES, SHOCK_CENTRE, THICKNESS_LEVEL,
 };
 
@@ -134,7 +152,7 @@ const CASES: [Case; 3] = [
 ];
 
 /// max abs(u - steady) over the nodes.
-fn profile_error(velocity: &DVector<f64>, xs: &[f64], a: f64, nu: f64) -> f64 {
+fn profile_error(velocity: DVectorView<f64>, xs: &[f64], a: f64, nu: f64) -> f64 {
     velocity
         .iter()
         .zip(xs)
@@ -145,7 +163,11 @@ fn profile_error(velocity: &DVector<f64>, xs: &[f64], a: f64, nu: f64) -> f64 {
 /// Distance from the wall at which the computed velocity reaches
 /// `THICKNESS_LEVEL * a`, by linear interpolation between the two nodes
 /// that bracket it, scanning from the wall.
-fn computed_thickness(velocity: &DVector<f64>, xs: &[f64], a: f64) -> Result<f64, Box<dyn Error>> {
+fn computed_thickness(
+    velocity: DVectorView<f64>,
+    xs: &[f64],
+    a: f64,
+) -> Result<f64, Box<dyn Error>> {
     let level = THICKNESS_LEVEL * a;
     let i = (0..velocity.len() - 1)
         .rev()
@@ -177,8 +199,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (&reynolds, case) in REYNOLDS.iter().zip(&CASES) {
         let nu = 1.0 / reynolds;
         let result = solve(nu, SAVES)?;
-        let velocity = state_at(&result, END_TIME)?;
-        let previous = state_at(&result, END_TIME * (SAVES - 1) as f64 / SAVES as f64)?;
+        fingerprint::print(&result);
+        let velocity = velocity_at(&result, END_TIME)?;
+        let previous = velocity_at(&result, END_TIME * (SAVES - 1) as f64 / SAVES as f64)?;
         let a = outer_velocity(nu);
 
         let profile = profile_error(velocity, &xs, a, nu);

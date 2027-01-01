@@ -111,7 +111,8 @@ use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::mesh::Mesh;
-use crate::model::traits::{PhysicalModel, RequiresContext};
+use crate::model::fields::FieldDefinition;
+use crate::model::traits::{PhysicalModel, PointwiseField, RequiresContext};
 
 /// A [`PhysicalModel`] whose initial condition is replaced by a given state.
 ///
@@ -177,12 +178,27 @@ impl PhysicalModel for PrescribedInitialState {
         self.state.clone()
     }
 
+    /// The state given to [`new`](Self::new).
+    fn prescribed_state(&self) -> Option<&ContextValue> {
+        Some(&self.state)
+    }
+
+    /// `None`: the prescribed state takes precedence over the condition of
+    /// the wrapped model.
+    fn initial_condition(&self, _field: &FieldDefinition) -> Option<PointwiseField<'_>> {
+        None
+    }
+
     fn name(&self) -> &str {
         self.model.name()
     }
 
     fn description(&self) -> Option<&str> {
         self.model.description()
+    }
+
+    fn fields(&self) -> Vec<FieldDefinition> {
+        self.model.fields()
     }
 
     fn max_wave_speed(
@@ -263,5 +279,15 @@ mod tests {
         let model = PrescribedInitialState::new(Box::new(FullModel), state.clone());
         assert_eq!(model.initial_state(&mesh), state);
         assert_eq!(model.model().name(), FullModel.name());
+    }
+
+    #[test]
+    fn fields_are_those_of_the_wrapped_model() {
+        use crate::model::DefinedFields;
+
+        let state = ContextValue::ScalarField(DVector::zeros(3));
+        let model = PrescribedInitialState::new(Box::new(DefinedFields::acoustic()), state);
+        assert_eq!(model.fields(), DefinedFields::acoustic().fields);
+        assert!(prescribed().fields().is_empty());
     }
 }

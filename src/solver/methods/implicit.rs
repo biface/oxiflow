@@ -92,11 +92,10 @@ use super::newton::{self, JacobianStrategy, NewtonConvergence, NewtonParams, New
 use super::state_layout::StateLayout;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::ContextCalculator;
 use crate::solver::linear::{LinearSolver, NalgebraDenseSolver};
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
-use crate::solver::scenario::Domain;
+use crate::solver::prepared::PreparedDomain;
 #[cfg(feature = "sparse")]
 use crate::solver::sparse::SparseLinearSolver;
 #[cfg(feature = "sparse")]
@@ -115,20 +114,25 @@ const FD_EPSILON: f64 = 1e-7;
 /// Jacobian's columns on the dense path and its colors on the banded path
 /// (2b + 1 for a bandwidth b), each a full derivative evaluation, so the
 /// crossover depends on the model far more than on the number of
-/// unknowns. Reference run for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)), one Backward Euler step:
+/// unknowns. Measured for v0.11.0 on the design machine
+/// ([#284](https://github.com/biface/oxiflow/issues/284)), one Backward Euler
+/// step:
 ///
 /// - dense path: a two-species Langmuir column runs about twice as fast
 ///   from 32 nodes (64 unknowns) on, while 1D diffusion, whose derivative
-///   costs a few flops per node, is still 1.06x slower at 512 nodes;
+///   costs a few flops per node, is 1.11x slower at 256 nodes and breaks even
+///   near 500;
 /// - banded path: with at most 2b + 1 tasks, parallelism stays limited at
-///   any size. Langmuir (7 colors) is neutral at 1,000 nodes and gains 10
-///   to 14 % from 10,000 on; diffusion (3 colors) is still 1.14x slower at
-///   100,000. Under `MultiDomainOrchestrator`, Crank–Nicolson on the banded
-///   path ran up to 1.9x slower at 250 nodes per domain, where this
+///   any size. Langmuir (7 colors) gains 7 % at 1,000 nodes and 16 % from
+///   10,000 on; diffusion (3 colors) is still 1.06x slower at 100,000. Under
+///   `MultiDomainOrchestrator` run sequentially, Crank–Nicolson on the banded
+///   path was 1.3x to 1.4x slower at 250 nodes per domain, where this
 ///   assembly was the only dispatch site.
 ///
-/// On the banded path, keep the assembly sequential below about 10⁴ nodes
-/// (`with_parallel_threshold(usize::MAX)`); on the dense path, measure the
+/// The default lies between the two models of the dense path. On the banded
+/// path, keep the assembly sequential (`with_parallel_threshold(usize::MAX)`)
+/// below about 1,000 nodes, and at any size for a derivative of a few flops
+/// per node; on the dense path, measure the
 /// model. [`crate::solver::parallel`] explains how to read a crossover and
 /// points to the abaques.
 #[cfg(feature = "parallel")]
@@ -229,7 +233,8 @@ where
 /// truncation error from the linear approximation itself.
 ///
 /// Rows and columns follow the flat ordering of [`StateLayout`]: for a
-/// `VectorField` state, unknowns are interleaved by node ([#192](https://github.com/biface/oxiflow/issues/192)).
+/// `VectorField` state, unknowns are interleaved by node ([#192](https://github.com/biface/oxiflow/issues/192)); for a
+/// `Fields` state, the matrix has one block per pair of fields.
 ///
 /// A work state, cloned from `state`, is refilled before each column and
 /// perturbed in place ([#197](https://github.com/biface/oxiflow/issues/197)): the boundary conditions modify the evaluated
@@ -240,19 +245,17 @@ where
 ///
 /// See [boundary conditions × the perturbed Jacobian](self#boundary-conditions--the-perturbed-jacobian).
 pub(crate) fn finite_difference_jacobian(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &ContextValue,
     t: f64,
     dt: f64,
     dispatch: &JacobianDispatch,
 ) -> Result<DMatrix<f64>, OxiflowError> {
     let layout = StateLayout::of(state)?;
-    let base = layout.values(state)?;
     let n = layout.len();
 
     let mut base_state = state.clone();
-    let f0 = evaluate_derivative(domain, chain, &mut base_state, t, dt)?;
+    let f0 = evaluate_derivative(prepared, &mut base_state, t, dt)?;
     let f0_field = layout.flatten(&f0)?.into_owned();
 
     let mut jacobian = DMatrix::<f64>::zeros(n, n);
@@ -269,17 +272,13 @@ pub(crate) fn finite_difference_jacobian(
         dispatch.is_parallel_for(n),
         state,
         |work, (j, column)| {
-            let values = layout.values_mut(work)?;
-            values.copy_from_slice(base);
-            values[layout.storage_index(j)] += FD_EPSILON;
+            layout.copy_values(state, work)?;
+            *layout.unknown_mut(work, j)? += FD_EPSILON;
 
-            let f_j = evaluate_derivative(domain, chain, work, t, dt)?;
-            let f_j_values = layout.values(&f_j)?;
-
-            for (i, entry) in column.iter_mut().enumerate() {
-                *entry = (f_j_values[layout.storage_index(i)] - f0_field[i]) / FD_EPSILON;
-            }
-            Ok(())
+            let f_j = evaluate_derivative(prepared, work, t, dt)?;
+            layout.for_each_unknown(&f_j, |i, value| {
+                column[i] = (value - f0_field[i]) / FD_EPSILON;
+            })
         },
     )?;
 
@@ -415,8 +414,7 @@ impl ImplicitFormula<'_> {
 /// assume `state` is left unchanged after this call.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn implicit_step_newton(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &mut ContextValue,
     t: f64,
     dt: f64,
@@ -426,8 +424,7 @@ pub(crate) fn implicit_step_newton(
     dispatch: &JacobianDispatch,
 ) -> Result<ContextValue, OxiflowError> {
     implicit_newton(
-        domain,
-        chain,
+        prepared,
         state,
         t,
         dt,
@@ -437,14 +434,7 @@ pub(crate) fn implicit_step_newton(
             newton::DenseNewtonSystem::new(
                 move |candidate: &DVector<f64>| {
                     let candidate_state = layout.rebuild(candidate.clone())?;
-                    finite_difference_jacobian(
-                        domain,
-                        chain,
-                        &candidate_state,
-                        t_target,
-                        dt,
-                        dispatch,
-                    )
+                    finite_difference_jacobian(prepared, &candidate_state, t_target, dt, dispatch)
                 },
                 linear_solver,
             )
@@ -464,8 +454,7 @@ pub(crate) fn implicit_step_newton(
 /// (the implicit/target time).
 #[allow(clippy::too_many_arguments)]
 fn implicit_newton<S: NewtonSystem>(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &mut ContextValue,
     t: f64,
     dt: f64,
@@ -475,7 +464,7 @@ fn implicit_newton<S: NewtonSystem>(
 ) -> Result<ContextValue, OxiflowError> {
     // f(u^n, t) -- BCs applied in-place to `state` itself, consistent with
     // the explicit solvers' contract.
-    let f_n = evaluate_derivative(domain, chain, state, t, dt)?;
+    let f_n = evaluate_derivative(prepared, state, t, dt)?;
     // Newton works on the flat vector of unknowns (#192).
     let layout = StateLayout::of(state)?;
     let u_n_field = layout.flatten(state)?.into_owned();
@@ -489,12 +478,12 @@ fn implicit_newton<S: NewtonSystem>(
         &u_star,
         alpha,
         coeff,
-        move |candidate: &DVector<f64>| {
+        |candidate: &DVector<f64>| {
             let mut candidate_state = layout.rebuild(candidate.clone())?;
-            let f = evaluate_derivative(domain, chain, &mut candidate_state, t_target, dt)?;
+            let f = evaluate_derivative(prepared, &mut candidate_state, t_target, dt)?;
             Ok(layout.flatten(&f)?.into_owned())
         },
-        &mut system(layout, t_target),
+        &mut system(layout.clone(), t_target),
         newton,
     )?;
 
@@ -533,8 +522,7 @@ fn implicit_newton<S: NewtonSystem>(
 /// sort. Every entry of the band is stored, zeros included.
 #[cfg(feature = "sparse")]
 pub(crate) fn banded_finite_difference_jacobian(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &ContextValue,
     t: f64,
     dt: f64,
@@ -542,11 +530,12 @@ pub(crate) fn banded_finite_difference_jacobian(
     dispatch: &JacobianDispatch,
 ) -> Result<SparseColMat<usize, f64>, OxiflowError> {
     let layout = StateLayout::of(state)?;
+    let layout = layout.single_field()?;
     let base = layout.values(state)?;
     let n = layout.len();
 
     let mut base_state = state.clone();
-    let f0 = evaluate_derivative(domain, chain, &mut base_state, t, dt)?;
+    let f0 = evaluate_derivative(prepared, &mut base_state, t, dt)?;
     let f0_field = layout.flatten(&f0)?.into_owned();
 
     let rows_of_column = |j: usize| j.saturating_sub(bandwidth)..(j + bandwidth + 1).min(n);
@@ -578,7 +567,7 @@ pub(crate) fn banded_finite_difference_jacobian(
             values[layout.storage_index(*j)] += FD_EPSILON;
         }
 
-        let f_c = evaluate_derivative(domain, chain, work, t, dt)?;
+        let f_c = evaluate_derivative(prepared, work, t, dt)?;
         let f_c_values = layout.values(&f_c)?;
 
         // The bands of the columns of one color ([j-bandwidth,
@@ -658,8 +647,7 @@ where
 #[cfg(feature = "sparse")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn implicit_step_adaptive(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &mut ContextValue,
     t: f64,
     dt: f64,
@@ -671,12 +659,16 @@ pub(crate) fn implicit_step_adaptive(
     newton: &NewtonParams,
     dispatch: &JacobianDispatch,
 ) -> Result<ContextValue, OxiflowError> {
-    let n = StateLayout::of(state)?.len();
+    let layout = StateLayout::of(state)?;
+    if jacobian_bandwidth.is_some() {
+        // Refused whatever the size, not only once the banded path is taken.
+        layout.single_field()?;
+    }
+    let n = layout.len();
 
     match jacobian_bandwidth {
         Some(bandwidth) if n > sparse_threshold => implicit_newton(
-            domain,
-            chain,
+            prepared,
             state,
             t,
             dt,
@@ -686,8 +678,7 @@ pub(crate) fn implicit_step_adaptive(
                 jacobian: move |candidate: &DVector<f64>| {
                     let candidate_state = layout.rebuild(candidate.clone())?;
                     banded_finite_difference_jacobian(
-                        domain,
-                        chain,
+                        prepared,
                         &candidate_state,
                         t_target,
                         dt,
@@ -701,8 +692,7 @@ pub(crate) fn implicit_step_adaptive(
             },
         ),
         _ => implicit_step_newton(
-            domain,
-            chain,
+            prepared,
             state,
             t,
             dt,
@@ -783,8 +773,7 @@ impl ImplicitBackend {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         t: f64,
         dt: f64,
@@ -795,8 +784,7 @@ impl ImplicitBackend {
         #[cfg(feature = "sparse")]
         if let Some(sparse_solver) = &self.sparse_solver {
             return implicit_step_adaptive(
-                domain,
-                chain,
+                prepared,
                 state,
                 t,
                 dt,
@@ -810,8 +798,7 @@ impl ImplicitBackend {
             );
         }
         implicit_step_newton(
-            domain,
-            chain,
+            prepared,
             state,
             t,
             dt,
@@ -836,6 +823,7 @@ mod tests {
     use crate::solver::chain::build_calculator_chain;
     use crate::solver::linear::NalgebraDenseSolver;
     use crate::solver::scenario::Scenario;
+    use crate::solver::Domain;
 
     fn make_mesh(n: usize) -> Box<dyn Mesh> {
         Box::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap())
@@ -921,8 +909,7 @@ mod tests {
         let state = domain.model.initial_state(domain.mesh.as_ref());
 
         let jac = finite_difference_jacobian(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &state,
             0.0,
             0.1,
@@ -999,7 +986,14 @@ mod tests {
             let state = domain.model.initial_state(domain.mesh.as_ref());
             let jacobian = |threshold| {
                 let dispatch = dispatch_with_threshold(threshold);
-                finite_difference_jacobian(domain, &chain, &state, 0.0, 0.1, &dispatch).unwrap()
+                finite_difference_jacobian(
+                    &PreparedDomain::new(domain, &chain).unwrap(),
+                    &state,
+                    0.0,
+                    0.1,
+                    &dispatch,
+                )
+                .unwrap()
             };
             let (parallel, sequential) = (jacobian(1), jacobian(usize::MAX));
             assert_eq!(parallel.shape(), sequential.shape());
@@ -1055,11 +1049,7 @@ mod tests {
     #[cfg(feature = "parallel")]
     fn evaluated_on_a_worker(
         n: usize,
-        step: impl Fn(
-            &Domain,
-            &[&dyn ContextCalculator],
-            &mut ContextValue,
-        ) -> Result<ContextValue, OxiflowError>,
+        step: impl Fn(&PreparedDomain<'_>, &mut ContextValue) -> Result<ContextValue, OxiflowError>,
     ) -> bool {
         let on_worker = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let model = WorkerRecorder {
@@ -1069,7 +1059,7 @@ mod tests {
         let domain = scenario.single_domain().unwrap();
         let chain = build_calculator_chain(&scenario.context_requirements(), &[]).unwrap();
         let mut state = domain.model.initial_state(domain.mesh.as_ref());
-        step(domain, &chain, &mut state).unwrap();
+        step(&PreparedDomain::new(domain, &chain).unwrap(), &mut state).unwrap();
         let recorded = on_worker.lock().unwrap();
         assert!(!recorded.is_empty());
         recorded.iter().any(|&on_worker| on_worker)
@@ -1097,8 +1087,8 @@ mod tests {
                 ("BDF2 update", &bdf2, &history),
             ];
             for (name, solver, history) in cases {
-                let on_worker = evaluated_on_a_worker(n, |domain, chain, state| {
-                    solver.step(domain, chain, state, history, 0.0, 0.1)
+                let on_worker = evaluated_on_a_worker(n, |prepared, state| {
+                    solver.step(prepared, state, history, 0.0, 0.1)
                 });
                 assert_eq!(on_worker, parallel, "{name}, threshold {threshold}");
             }
@@ -1122,8 +1112,8 @@ mod tests {
                     ("banded Crank-Nicolson", &cn),
                 ];
                 for (name, solver) in cases {
-                    let on_worker = evaluated_on_a_worker(n, |domain, chain, state| {
-                        solver.step(domain, chain, state, &[], 0.0, 0.1)
+                    let on_worker = evaluated_on_a_worker(n, |prepared, state| {
+                        solver.step(prepared, state, &[], 0.0, 0.1)
                     });
                     assert_eq!(on_worker, parallel, "{name}, threshold {threshold}");
                 }
@@ -1180,8 +1170,7 @@ mod tests {
 
         let state = domain.model.initial_state(domain.mesh.as_ref());
         let jac = finite_difference_jacobian(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &state,
             0.0,
             0.1,
@@ -1214,8 +1203,7 @@ mod tests {
 
         let mut state = domain.model.initial_state(domain.mesh.as_ref());
         let next = implicit_step_newton(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state,
             0.0,
             dt,
@@ -1246,8 +1234,7 @@ mod tests {
 
         let mut state = domain.model.initial_state(domain.mesh.as_ref());
         let next = implicit_step_newton(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state,
             0.0,
             dt,
@@ -1278,8 +1265,7 @@ mod tests {
 
         let mut state = domain.model.initial_state(domain.mesh.as_ref());
         let next = implicit_step_newton(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state,
             0.0,
             dt,
@@ -1330,8 +1316,7 @@ mod tests {
 
         let state = domain.model.initial_state(domain.mesh.as_ref());
         let jac = finite_difference_jacobian(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &state,
             0.0,
             0.01,
@@ -1390,8 +1375,7 @@ mod tests {
             let state = domain.model.initial_state(domain.mesh.as_ref());
             let chain = build_calculator_chain(&domain.model.required_variables(), &[]).unwrap();
             finite_difference_jacobian(
-                &domain,
-                &chain,
+                &PreparedDomain::new(&domain, &chain).unwrap(),
                 &state,
                 0.0,
                 0.01,
@@ -1462,8 +1446,7 @@ mod sparse_tests {
         let state = domain.model.initial_state(domain.mesh.as_ref());
 
         let dense = finite_difference_jacobian(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &state,
             0.0,
             0.01,
@@ -1471,8 +1454,7 @@ mod sparse_tests {
         )
         .unwrap();
         let banded = banded_finite_difference_jacobian(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &state,
             0.0,
             0.01,
@@ -1544,7 +1526,12 @@ mod sparse_tests {
             let jacobian = |threshold| {
                 let dispatch = dispatch_with_threshold(threshold);
                 banded_finite_difference_jacobian(
-                    domain, &chain, &state, 0.0, 0.01, *bandwidth, &dispatch,
+                    &PreparedDomain::new(domain, &chain).unwrap(),
+                    &state,
+                    0.0,
+                    0.01,
+                    *bandwidth,
+                    &dispatch,
                 )
                 .unwrap()
             };
@@ -1601,8 +1588,7 @@ mod sparse_tests {
         let mut state_b = state_a.clone();
 
         let via_adaptive = implicit_step_adaptive(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state_a,
             0.0,
             0.05,
@@ -1617,8 +1603,7 @@ mod sparse_tests {
         .unwrap();
 
         let via_plain = implicit_step_newton(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state_b,
             0.0,
             0.05,
@@ -1657,8 +1642,7 @@ mod sparse_tests {
         // is declared (Some(1)) but n (6) does not exceed sparse_threshold
         // (100), so the dense path must be taken regardless.
         let result = implicit_step_adaptive(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state,
             0.0,
             0.05,
@@ -1700,8 +1684,7 @@ mod sparse_tests {
         let mut state_b = domain_b.model.initial_state(domain_b.mesh.as_ref());
 
         let via_sparse = implicit_step_adaptive(
-            domain_a,
-            &chain_a,
+            &PreparedDomain::new(domain_a, &chain_a).unwrap(),
             &mut state_a,
             0.0,
             dt,
@@ -1716,8 +1699,7 @@ mod sparse_tests {
         .unwrap();
 
         let via_dense = implicit_step_newton(
-            domain_b,
-            &chain_b,
+            &PreparedDomain::new(domain_b, &chain_b).unwrap(),
             &mut state_b,
             0.0,
             dt,
@@ -1757,8 +1739,7 @@ mod sparse_tests {
         let chain = build_calculator_chain(&scenario.context_requirements(), &[]).unwrap();
         let mut state = domain.model.initial_state(domain.mesh.as_ref());
         implicit_step_adaptive(
-            domain,
-            &chain,
+            &PreparedDomain::new(domain, &chain).unwrap(),
             &mut state,
             0.0,
             0.5,
@@ -1851,6 +1832,137 @@ mod sparse_tests {
                     "theta {theta}: got {v}, expected {expected}"
                 );
             }
+        }
+    }
+}
+
+/// States of several fields ([DA-074](https://github.com/biface/oxiflow/issues/233)).
+#[cfg(test)]
+mod fields_tests {
+    use crate::solver::Domain;
+    use nalgebra::{DMatrix, DVector};
+
+    use super::*;
+    use crate::context::{ComputeContext, ContextVariable};
+    use crate::mesh::{Mesh, UniformGrid1D};
+    use crate::model::{PhysicalModel, RequiresContext};
+
+    /// `du/dt = A·u` on the flat vector of a state of any layout: the
+    /// Jacobian is `A`.
+    struct Linear(DMatrix<f64>);
+
+    impl RequiresContext for Linear {
+        fn required_variables(&self) -> Vec<ContextVariable> {
+            vec![]
+        }
+    }
+
+    impl PhysicalModel for Linear {
+        fn compute_physics(
+            &self,
+            state: &ContextValue,
+            _ctx: &ComputeContext,
+        ) -> Result<ContextValue, OxiflowError> {
+            let layout = StateLayout::of(state)?;
+            layout.rebuild(&self.0 * layout.flatten(state)?.as_ref())
+        }
+
+        fn initial_state(&self, _mesh: &dyn Mesh) -> ContextValue {
+            state()
+        }
+
+        fn name(&self) -> &str {
+            "linear"
+        }
+    }
+
+    /// 3 scalar unknowns, then 2 nodes of 2 components.
+    fn state() -> ContextValue {
+        ContextValue::Fields(vec![
+            ContextValue::ScalarField(DVector::from_vec(vec![1.0, 2.0, 3.0])),
+            ContextValue::VectorField(DMatrix::from_row_slice(2, 2, &[4.0, 5.0, 6.0, 7.0])),
+        ])
+    }
+
+    /// Every entry different, diagonally dominant.
+    fn matrix() -> DMatrix<f64> {
+        DMatrix::from_fn(7, 7, |i, j| {
+            0.01 * (7 * i + j) as f64 - if i == j { 5.0 } else { 0.0 }
+        })
+    }
+
+    fn domain() -> Domain {
+        let mesh = UniformGrid1D::new(3, 0.0, 1.0).unwrap();
+        Domain::new("fields", Box::new(Linear(matrix())), Box::new(mesh))
+    }
+
+    #[test]
+    fn dense_jacobian_couples_the_fields() {
+        let dispatch = JacobianDispatch::default();
+        let assemble = || {
+            finite_difference_jacobian(
+                &PreparedDomain::new(&domain(), &[]).unwrap(),
+                &state(),
+                0.0,
+                0.1,
+                &dispatch,
+            )
+            .unwrap()
+        };
+        let sequential = assemble();
+        assert!((&sequential - matrix()).amax() < 1e-6);
+
+        #[cfg(feature = "parallel")]
+        {
+            dispatch.set(1);
+            assert_eq!(assemble(), sequential);
+        }
+    }
+
+    #[test]
+    fn a_backward_euler_step_solves_the_coupled_system() {
+        let dt = 0.1;
+        let next = implicit_step_newton(
+            &PreparedDomain::new(&domain(), &[]).unwrap(),
+            &mut state(),
+            0.0,
+            dt,
+            ImplicitFormula::Theta(1.0),
+            &NalgebraDenseSolver,
+            &NewtonParams::default(),
+            &JacobianDispatch::default(),
+        )
+        .unwrap();
+        let layout = StateLayout::of(&state()).unwrap();
+        let system = DMatrix::identity(7, 7) - matrix() * dt;
+        let residual = system * layout.flatten(&next).unwrap().as_ref()
+            - layout.flatten(&state()).unwrap().as_ref();
+        assert!(residual.amax() < 1e-6, "residual {}", residual.amax());
+    }
+
+    #[cfg(feature = "sparse")]
+    #[test]
+    fn a_bandwidth_is_refused_below_the_sparse_threshold_too() {
+        for threshold in [0, 100] {
+            let err = implicit_step_adaptive(
+                &PreparedDomain::new(&domain(), &[]).unwrap(),
+                &mut state(),
+                0.0,
+                0.1,
+                ImplicitFormula::Theta(1.0),
+                &NalgebraDenseSolver,
+                &crate::solver::sparse::FaerSparseSolver,
+                threshold,
+                Some(1),
+                &NewtonParams::default(),
+                &JacobianDispatch::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&err, OxiflowError::PreconditionFailed { message, .. }
+                    if message.contains("2 fields")),
+                "threshold {threshold}: {err}"
+            );
         }
     }
 }

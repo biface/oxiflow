@@ -9,23 +9,79 @@
 //! module with `#[path]`. The physics, the Cole-Hopf exact solution and its
 //! finite-domain caveat are documented in `examples/viscous_burgers.rs`.
 //! Scenario constants (mesh size, domain, end time) stay in each consumer.
+//!
+//! The model defines one field, the velocity, of rank `Vector`: a
+//! `VectorField` with one column on a 1D grid, read with [`velocity`]. It is
+//! transported, so that each consumer declares what holds at the ends of its
+//! grid: [`open_line`] leaves them open.
 
-use nalgebra::DVector;
+use std::sync::Arc;
+
+use nalgebra::{DMatrix, DVectorView};
 use oxiflow::{
+    boundary::Outflow,
     context::{
-        compute::ComputeContext, error::OxiflowError, value::ContextValue,
+        calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
+        compute::ComputeContext,
+        error::OxiflowError,
+        quantity::PhysicalQuantity,
+        value::ContextValue,
         variable::ContextVariable,
+        ContextCalculator, Operand,
     },
-    mesh::Mesh,
-    model::traits::{PhysicalModel, RequiresContext},
+    mesh::{BoundaryRegion, Mesh},
+    model::{
+        traits::{PhysicalModel, RequiresContext},
+        FieldDefinition, FieldRank,
+    },
+    solver::scenario::{Domain, Scenario},
 };
 
-/// The `ContextVariable` slot `FDLaplacianCalculator` publishes its result
-/// under (`External`, as in `rsc/models/diffusion_1d.rs`).
+/// The only component of the velocity on a 1D grid.
+const ALONG_X: Operand = Operand::component(0);
+
+/// Context slot of du/dx.
+fn gradient_variable() -> ContextVariable {
+    ContextVariable::partial_of(ALONG_X, 0)
+}
+
+/// Context slot of d2u/dx2.
 pub(crate) fn laplacian_variable() -> ContextVariable {
-    ContextVariable::External {
-        name: "laplacian".into(),
-    }
+    ContextVariable::laplacian_of(ALONG_X)
+}
+
+/// The centred gradient and the Laplacian the model reads, on `mesh`.
+pub(crate) fn calculators(mesh: &Arc<dyn Mesh>) -> Vec<Box<dyn ContextCalculator>> {
+    vec![
+        Box::new(FDGradientCalculator::new(
+            Arc::clone(mesh),
+            0,
+            Some(0),
+            FDScheme::Central,
+        )),
+        Box::new(FDLaplacianCalculator::new(
+            Arc::clone(mesh),
+            laplacian_variable(),
+        )),
+    ]
+}
+
+/// The model on a piece of an unbounded line: an `Outflow` at both ends
+/// leaves them to the one-sided edge stencils of the calculators.
+// Not used by the boundary-layer scenario, which holds both ends.
+#[allow(dead_code)]
+pub(crate) fn open_line(
+    model: ViscousBurgers,
+    mesh: &Arc<dyn Mesh>,
+) -> Result<Scenario, OxiflowError> {
+    let domain = Domain::new("line", Box::new(model), Box::new(Arc::clone(mesh)))
+        .with_boundary_conditions(vec![Box::new(Outflow::new(BoundaryRegion::Rest))]);
+    Scenario::multi(vec![domain])
+}
+
+/// The velocity along x of a state of the model, at every node.
+pub(crate) fn velocity(state: &ContextValue) -> Result<DVectorView<'_, f64>, OxiflowError> {
+    Ok(state.as_vector_field()?.column(0))
 }
 
 /// `du/dt + u*du/dx = nu*d2u/dx2`.
@@ -50,42 +106,48 @@ impl ViscousBurgers {
 
 impl RequiresContext for ViscousBurgers {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
-            laplacian_variable(),
-        ]
+        vec![gradient_variable(), laplacian_variable()]
     }
 }
 
 impl PhysicalModel for ViscousBurgers {
+    /// One field, the velocity.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![FieldDefinition::new(
+            "velocity",
+            PhysicalQuantity::velocity(),
+            FieldRank::Vector,
+        )]
+    }
+
     fn compute_physics(
         &self,
         state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = state.as_scalar_field()?;
-        let du_dx = ctx.gradient(0)?;
+        let u = velocity(state)?;
+        let du_dx = ctx.external(gradient_variable())?.as_scalar_field()?;
         let lap = ctx.external(laplacian_variable())?.as_scalar_field()?;
 
         // du/dt = -u*du/dx + nu*d2u/dx2 -- no boundary special-casing here:
         // FDGradientCalculator/FDLaplacianCalculator already handle their
         // own edge stencils internally, same as diffusion_1d.
-        let du_dt = -u.component_mul(du_dx) + lap.map(|v| self.nu * v);
-        Ok(ContextValue::ScalarField(du_dt))
+        let rate: Vec<f64> = u
+            .as_slice()
+            .iter()
+            .zip(du_dx.as_slice())
+            .zip(lap.as_slice())
+            .map(|((u, du_dx), lap)| self.nu * lap - u * du_dx)
+            .collect();
+        let du_dt = DMatrix::from_vec(rate.len(), 1, rate);
+        Ok(ContextValue::VectorField(du_dt))
     }
 
     fn initial_state(&self, mesh: &dyn Mesh) -> ContextValue {
-        let u0 = DVector::from_iterator(
-            mesh.n_dof(),
-            (0..mesh.n_dof()).map(|i| {
-                let x = mesh.coordinates(i)[0];
-                self.exact(x, 0.0)
-            }),
-        );
-        ContextValue::ScalarField(u0)
+        let u0 = DMatrix::from_fn(mesh.n_dof(), 1, |i, _| {
+            self.exact(mesh.coordinates(i)[0], 0.0)
+        });
+        ContextValue::VectorField(u0)
     }
 
     fn name(&self) -> &str {

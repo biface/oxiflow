@@ -14,21 +14,21 @@
 use std::sync::Arc;
 
 use oxiflow::{
-    context::calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
     mesh::{Mesh, UniformGrid1D},
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::ForwardEulerSolver,
-        scenario::Scenario,
         Solver, SolverConfiguration,
     },
 };
 use plotters::prelude::*;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
-use viscous_burgers_model::{laplacian_variable, ViscousBurgers};
+use viscous_burgers_model::{calculators, open_line, velocity, ViscousBurgers};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     const N_NODES: usize = 401;
@@ -46,43 +46,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         u_r: U_R,
         x0: X0,
     };
-    let mesh = UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH)?;
+    let mesh: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(
+        N_NODES,
+        -DOMAIN_HALF_WIDTH,
+        DOMAIN_HALF_WIDTH,
+    )?);
     let dx = 2.0 * DOMAIN_HALF_WIDTH / (N_NODES as f64 - 1.0);
-    let gradient_mesh: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(
-        N_NODES,
-        -DOMAIN_HALF_WIDTH,
-        DOMAIN_HALF_WIDTH,
-    )?);
-    let laplacian_mesh: Arc<dyn Mesh> = Arc::new(UniformGrid1D::new(
-        N_NODES,
-        -DOMAIN_HALF_WIDTH,
-        DOMAIN_HALF_WIDTH,
-    )?);
-    let plot_mesh = UniformGrid1D::new(N_NODES, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH)?;
-    let x_coords: Vec<f64> = (0..N_NODES).map(|i| plot_mesh.coordinates(i)[0]).collect();
+    let x_coords: Vec<f64> = (0..N_NODES).map(|i| mesh.coordinates(i)[0]).collect();
 
     let dt = 0.4 * dx * dx / NU;
     let total_steps = (T_END / dt).round() as usize;
     let save_every = (total_steps / N_SNAPSHOTS).max(1);
 
-    let scenario = Scenario::single(Box::new(model), Box::new(mesh));
+    let scenario = open_line(model, &mesh)?;
     let config = SolverConfiguration::new(
         TimeConfiguration::new(T_END, StepControl::Fixed { dt }).saving_every(save_every),
         IntegratorKind::Euler,
-    )
-    .with_calculator(Box::new(FDGradientCalculator::new(
-        gradient_mesh,
-        0,
-        None,
-        FDScheme::Central,
-    )))
-    .with_calculator(Box::new(FDLaplacianCalculator::new(
-        laplacian_mesh,
-        laplacian_variable(),
-    )));
+    );
+    let config = calculators(&mesh)
+        .into_iter()
+        .fold(config, SolverConfiguration::with_calculator);
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
 
     let exact_model = ViscousBurgers {
         nu: NU,
@@ -107,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let palette = [&RED, &BLUE, &GREEN, &MAGENTA, &CYAN, &BLACK];
     for (idx, (t, state)) in result.times.iter().zip(&result.states).enumerate() {
         let color = palette[idx % palette.len()];
-        let field = state.as_scalar_field()?;
+        let field = velocity(state)?;
 
         chart
             .draw_series(LineSeries::new(

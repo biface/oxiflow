@@ -21,6 +21,8 @@
 
 use std::error::Error;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 // The animation uses the runs, not the exact solution nor the checks.
 #[allow(dead_code)]
 #[path = "../rsc/models/magnetic_diffusion_1d.rs"]
@@ -76,6 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut frames_len = 0;
     for ((_, sigma), color) in CONDUCTORS.iter().zip(COLORS) {
         let result = solve(diffusivity(*sigma), 1)?;
+        fingerprint::print(&result);
         let mut frames = Vec::with_capacity(result.states.len());
         for state in &result.states {
             let millitesla: Vec<f64> = state
