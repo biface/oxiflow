@@ -10,11 +10,11 @@
 
 oxiflow provides the architectural building blocks to construct rigorous, maintainable and
 performant PDE solvers in Rust — from simple 1D chromatography models to complex multi-physics
-coupled systems. The architecture will support:
+coupled systems. The architecture supports, or will support:
 
 - structured grids — 1D today (`UniformGrid1D`), nD from v0.11.5
-- unstructured finite element meshes from v0.11.0, the finite element and structured-grid
-  paths being developed side by side up to v0.15.x ([DQ-047](https://github.com/biface/oxiflow/issues/132))
+- unstructured finite element meshes in 2D and 3D (`FiniteElementMesh`, since v0.11.0), the
+  finite element and structured-grid paths being developed side by side up to v0.15.x ([DQ-047](https://github.com/biface/oxiflow/issues/132))
 - a family of niche frameworks (v0.30.0)
 
 ---
@@ -54,7 +54,7 @@ exposes stable, object-safe extension points for exactly this purpose.
   schemes; FD, FV and FEM (landing progressively from v0.11.0 to v0.15.0) plug in without
   rewriting integrators
 - **Abstract mesh** — `Mesh` trait keeps `PhysicalState` free of grid assumptions;
-  `UniformGrid1D` today, nD structured grids in v0.11.5, unstructured 2D/3D meshes in v0.11.0
+  `UniformGrid1D` and unstructured 2D/3D `FiniteElementMesh` today, nD structured grids in v0.11.5
 - **Rich integrator library** — Forward Euler, RK4, Dormand–Prince 4/5, Backward Euler,
   Crank–Nicolson, BDF2, IMEX (Strang splitting) — with iterated Newton correction ([DD-044](https://github.com/biface/oxiflow/issues/109),
   v0.7.0) for the implicit methods, configurable per solver (convergence criterion,
@@ -73,7 +73,7 @@ exposes stable, object-safe extension points for exactly this purpose.
 
 ```toml
 [dependencies]
-oxiflow = "0.10"
+oxiflow = "0.11"
 # oxiflow-chrom          # chromatography framework (planned for v0.30.0)
 ```
 
@@ -231,8 +231,8 @@ remain compatible across engine versions:
 | J7 — Nonlinear Time Integration                        | v0.7.0                               | ✅ Published   | 2026-07-30              | Iterated Newton for implicit integrators ([DD-044](https://github.com/biface/oxiflow/issues/109)) · `IntegratorSpec` extended to BE/CN/BDF2                                                                                                                                            |
 | J8 — Computational Optimisation                        | v0.8.0                               | ✅ Published   | 2026-08-03              | GPU-readiness ([DA-026](https://github.com/biface/oxiflow/issues/73), [DT-045](https://github.com/biface/oxiflow/issues/128)) · `gpu` feature (`wgpu`) · MSRV 1.84                                                                                                                     |
 | J9 — Parallelism & Benchmarking                        | v0.9.0                               | ✅ Published   | 2026-09-16              | Rayon dispatch ([DT-014](https://github.com/biface/oxiflow/issues/14)/[DA-048](https://github.com/biface/oxiflow/issues/140)) · Criterion benchmark suite (`oxiflow_parallel`) · lahar multi-field model ([DQ-032](https://github.com/biface/oxiflow/issues/85)) · SVG reference plots |
-| J10 — Stable Ecosystem                                 | v0.10.0                              | 🚧 In progress | 2026-11-30              | Seven reference examples · `(x, t)` coefficients (`CoefficientField`, [DD-066](https://github.com/biface/oxiflow/issues/181)) · FEM invariant audit · strict SemVer, `cargo-semver-checks` ([DQ-016](https://github.com/biface/oxiflow/issues/16))                                     |
-| J11 — nD Mesh Foundations                              | v0.11.0 (FEM) / v0.11.5 (structured) | ⏳ Planned     | 2027-01-14 / 2027-02-28 | `FiniteElementMesh`, unstructured 2D/3D meshes ([DA-049](https://github.com/biface/oxiflow/issues/150)) · `UniformGrid1D` generalised to nD ([DD-051](https://github.com/biface/oxiflow/issues/152))                                                                                   |
+| J10 — Stable Ecosystem                                 | v0.10.0                              | ✅ Published   | 2026-11-06              | Seven reference examples · `(x, t)` coefficients (`CoefficientField`, [DD-066](https://github.com/biface/oxiflow/issues/181)) · FEM invariant audit · strict SemVer, `cargo-semver-checks` ([DQ-016](https://github.com/biface/oxiflow/issues/16))                                     |
+| J11 — nD Mesh Foundations                              | v0.11.0 (FEM) / v0.11.5 (structured) | 🚧 In progress | 2027-01-14 / 2027-02-28 | `FiniteElementMesh`, unstructured 2D/3D meshes ([DA-049](https://github.com/biface/oxiflow/issues/150)) · `UniformGrid1D` generalised to nD ([DD-051](https://github.com/biface/oxiflow/issues/152))                                                                                   |
 | J12 — Velocity-Pressure Discretisation                 | v0.12.0 / v0.12.5                    | ⏳ Planned     | 2027-04-14 / 2027-05-29 | FEM (Gmsh import, [DT-028](https://github.com/biface/oxiflow/issues/76)) or MAC/collocated + Rhie–Chow (structured)                                                                                                                                                                    |
 | J13 — SaddlePointSolver                                | v0.13.0                              | ⏳ Planned     | 2027-07-13              | `SaddlePointSolver`, shared by both paths                                                                                                                                                                                                                                              |
 | J14 — Differential-Algebraic Equations & Navier–Stokes | v0.14.0                              | ⏳ Planned     | 2027-08-27              | DAE time integration · Navier–Stokes as a `PhysicalModel`, shared                                                                                                                                                                                                                      |

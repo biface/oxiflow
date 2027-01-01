@@ -5,9 +5,9 @@ les spécifications de jalons, les invariants de conception, la stratégie d'éc
 journal de décisions qui guident l'ensemble du travail d'implémentation, de v0.1.0 à v0.30.0
 et au-delà.
 
-> **Version actuelle :** v0.9.0 — Parallélisme & benchmarking (publiée)
-> **Développement actif :** v0.10.0 — Écosystème stable (J10), en cours
-> **Version du document :** 3.0 — Octobre 2026
+> **Version actuelle :** v0.11.0 — Fondations de maillage nD (J11), voie éléments finis
+> **Développement actif :** v0.11.5 — Fondations de maillage nD (J11), grilles structurées
+> **Version du document :** 3.1 — Janvier 2027
 
 ---
 
@@ -95,8 +95,8 @@ scientifiques spécifiques avec un minimum de code de plomberie.
 | J7 — Intégration temporelle non linéaire | v0.7.0 | ✅ Publié | 2026-07-30 | Itération de Newton pour les intégrateurs implicites ([DD-044](https://github.com/biface/oxiflow/issues/109)) · `IntegratorSpec` étendu à BE/CN/BDF2 |
 | J8 — Optimisation des calculs | v0.8.0 | ✅ Publié | 2026-08-03 | GPU-readiness ([DA-026](https://github.com/biface/oxiflow/issues/73), [DT-045](https://github.com/biface/oxiflow/issues/128)) · feature `gpu` (`wgpu`) · MSRV 1.84 |
 | J9 — Parallélisme & benchmarking | v0.9.0 | ✅ Publié | 2026-09-16 | Dispatch Rayon ([DT-014](https://github.com/biface/oxiflow/issues/14)/[DA-048](https://github.com/biface/oxiflow/issues/140)) · suite de benchmarks Criterion (`oxiflow_parallel`) · modèle lahar multi-champs ([DQ-032](https://github.com/biface/oxiflow/issues/85)) · graphiques SVG de référence |
-| J10 — Écosystème stable | v0.10.0 | 🚧 En cours | 2026-11-30 | Sept exemples de référence · coefficients `(x, t)` (`CoefficientField`, [DD-066](https://github.com/biface/oxiflow/issues/181)) · audit des invariants FEM · SemVer strict, `cargo-semver-checks` ([DQ-016](https://github.com/biface/oxiflow/issues/16)) |
-| J11 — Fondations de maillage nD | v0.11.0 (FEM) / v0.11.5 (structuré) | ⏳ Planifié | 2027-01-14 / 2027-02-28 | `FiniteElementMesh`, maillages non structurés 2D/3D ([DA-049](https://github.com/biface/oxiflow/issues/150)) · `UniformGrid1D` généralisée en nD ([DD-051](https://github.com/biface/oxiflow/issues/152)) |
+| J10 — Écosystème stable | v0.10.0 | ✅ Publié | 2026-11-06 | Sept exemples de référence · coefficients `(x, t)` (`CoefficientField`, [DD-066](https://github.com/biface/oxiflow/issues/181)) · audit des invariants FEM · SemVer strict, `cargo-semver-checks` ([DQ-016](https://github.com/biface/oxiflow/issues/16)) |
+| J11 — Fondations de maillage nD | v0.11.0 (FEM) / v0.11.5 (structuré) | 🚧 En cours | 2027-01-14 / 2027-02-28 | `FiniteElementMesh`, maillages non structurés 2D/3D ([DA-049](https://github.com/biface/oxiflow/issues/150)) · `UniformGrid1D` généralisée en nD ([DD-051](https://github.com/biface/oxiflow/issues/152)) |
 | J12 — Discrétisation vitesse-pression | v0.12.0 / v0.12.5 | ⏳ Planifié | 2027-04-14 / 2027-05-29 | FEM (import Gmsh, [DT-028](https://github.com/biface/oxiflow/issues/76)) ou MAC/colocalisé + Rhie–Chow (structuré) |
 | J13 — SaddlePointSolver | v0.13.0 | ⏳ Planifié | 2027-07-13 | `SaddlePointSolver`, commun aux deux voies |
 | J14 — Systèmes différentiels-algébriques & Navier–Stokes | v0.14.0 | ⏳ Planifié | 2027-08-27 | Intégration temporelle DAE · Navier–Stokes en `PhysicalModel`, commun |

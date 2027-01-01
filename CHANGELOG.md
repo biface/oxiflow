@@ -426,26 +426,31 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fixed step, and saved every step at an adaptive one. A `dt`, a start time or
   an end time that is NaN passed the checks, and the run ended without an
   error on the initial state alone; a NaN bound of an adaptive step was
-  accepted too, and an infinite end time panicked or never ended. The fixed-step solvers, `OperatorSplittingSolver`, `DoPri45Solver` and
-  `MultiDomainOrchestrator` now share these checks.
+  accepted too, and an infinite end time panicked or never ended. The
+  fixed-step solvers, `OperatorSplittingSolver`, `DoPri45Solver` and
+  `MultiDomainOrchestrator` now share these checks
+  ([#280](https://github.com/biface/oxiflow/issues/280)).
 - A run refuses a fixed step more than twice as long as its duration, with
   `OxiflowError::InvalidDomain`. It took no step and returned the initial state
   alone, without an error. The number of steps is still the nearest one to the
   duration divided by `dt`, which is now documented: if `dt` does not divide
-  the duration, the last time differs from `t_end` by up to half a step.
+  the duration, the last time differs from `t_end` by up to half a step
+  ([#285](https://github.com/biface/oxiflow/issues/285)).
 - `Solver::on_divergence` is called when Newton's method does not converge
   (`OxiflowError::NewtonNotConverged`), as its documentation says: the error
   left the time loop before the call. The snapshot holds the state at the
   start of the step that failed, from which the run can be resumed with other
   settings, and the states saved so far. The fixed-step solvers and
   `OperatorSplittingSolver` are concerned; `MultiDomainOrchestrator` calls no
-  hook, which is now documented.
+  hook, which is now documented
+  ([#281](https://github.com/biface/oxiflow/issues/281)).
 - `OperatorSplittingSolver` gives each sub-step its own instant. The durations
   of the sub-steps were added up over the contributions: with two of them, the
   last sub-step ran from `t + 3·dt/2` to `t + 2·dt`. A contribution that depends
   on time was thus integrated with values taken after the end of the step, and
   the splitting was of order 1 instead of 2. Contributions that do not depend
-  on time give the same results as before.
+  on time give the same results as before
+  ([#283](https://github.com/biface/oxiflow/issues/283)).
 
 ### Security
 

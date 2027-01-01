@@ -238,7 +238,7 @@ permet au framework d'être référencé dans la documentation officielle de l'�
 
 ```
 oxiflow-votredomaine/
-├── Cargo.toml          # dépend de oxiflow = "0.10", versioning indépendant
+├── Cargo.toml          # dépend de oxiflow = "0.11", versioning indépendant
 ├── NOTICE              # requis par Apache 2.0 — doit mentionner le copyright oxiflow
 ├── LICENSE             # votre propre licence Apache 2.0 (ou compatible)
 ├── src/
@@ -253,7 +253,7 @@ oxiflow-votredomaine/
 
 Tant qu'oxiflow est en 0.x, chaque version mineure peut casser l'API publique
 ([DQ-016](https://github.com/biface/oxiflow/issues/16)) : dépendre d'une seule mineure
-(`"0.10"` n'admet que 0.10.x) et passer à la suivante en connaissance de cause.
+(`"0.11"` n'admet que 0.11.x) et passer à la suivante en connaissance de cause.
 
 **Pattern d'enregistrement (prévu)** — la CLI `oxiflow` et son registre de plugins
 arrivent à v0.30.0 [J30] ([DA-017](https://github.com/biface/oxiflow/issues/17),

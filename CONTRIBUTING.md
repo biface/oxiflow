@@ -222,7 +222,7 @@ work and allows the framework to be listed in the official ecosystem.
 
 ```
 oxiflow-yourdom/
-├── Cargo.toml          # depends on oxiflow = "0.10", separate versioning
+├── Cargo.toml          # depends on oxiflow = "0.11", separate versioning
 ├── NOTICE              # required by Apache 2.0 — must mention oxiflow's copyright
 ├── LICENSE             # your own Apache 2.0 (or compatible) license
 ├── src/
@@ -237,7 +237,7 @@ oxiflow-yourdom/
 
 While oxiflow is in 0.x, each minor version may break the public API
 ([DQ-016](https://github.com/biface/oxiflow/issues/16)): depend on one minor version
-(`"0.10"` allows 0.10.x only) and move to the next one deliberately.
+(`"0.11"` allows 0.11.x only) and move to the next one deliberately.
 
 **Registration pattern (planned)** — the `oxiflow` CLI and its plugin registry come at
 v0.30.0 [J30] ([DA-017](https://github.com/biface/oxiflow/issues/17),
