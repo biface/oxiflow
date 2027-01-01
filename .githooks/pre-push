@@ -16,7 +16,7 @@
 #
 # On the way to a release, a push to staging/* or a tag, `cargo audit` also
 # reads the Cargo.lock of the pushed commit: a published version cannot be
-# replaced, and publish.yml does not run the audit. Same rule as audit.yml: a
+# replaced. publish.yml repeats the audit on the tag. Same rule as audit.yml: a
 # vulnerability stops the push, an unmaintained or yanked crate is a warning.
 # Needs cargo-audit (`cargo install cargo-audit --locked`).
 #

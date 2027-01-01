@@ -5,7 +5,8 @@
 # tagged in this form and never published (DQ-016, #168).
 #
 #   verify    tag = Cargo.toml version, tagged commit on main, quality gates
-#             and tests (all features), cargo-semver-checks, packaging dry run
+#             and tests (all features), cargo-semver-checks, cargo audit,
+#             packaging dry run
 #   publish   behind the `crates-io` environment (required reviewer), with
 #             crates.io Trusted Publishing: a short-lived token is exchanged
 #             for the job's OIDC identity, no registry token is stored
@@ -68,6 +69,13 @@ jobs:
           tool: cargo-semver-checks
       - name: cargo semver-checks
         run: cargo semver-checks --all-features
+
+      # audit.yml runs on branches, not on tags. Same rule: no ignored advisory.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        run: cargo-audit audit
 
       - name: cargo publish --dry-run
         run: cargo publish --dry-run --locked
