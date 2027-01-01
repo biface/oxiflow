@@ -8,7 +8,7 @@
         ]
     });">
 </script>
-</head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module parallel</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../oxiflow/index.html">oxiflow</a><span class="version">0.10.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module parallel</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#module-solverparallel" title="Module `solver::parallel`">Module <code>solver::parallel</code></a><ul><li><a href="#what-this-is-not" title="What this is not">What this is not</a></li><li><a href="#sizing-a-threshold" title="Sizing a threshold">Sizing a threshold</a></li></ul></li></ul><h3><a href="#functions">Module Items</a></h3><ul class="block"><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In oxiflow::<wbr>solver</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">oxiflow</a>::<wbr><a href="../index.html">solver</a></div><h1>Module <span>parallel</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/oxiflow/solver/parallel.rs.html#1-233">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="module-solverparallel"><a class="doc-anchor" href="#module-solverparallel">§</a>Module <code>solver::parallel</code></h2>
+</head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module parallel</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../oxiflow/index.html">oxiflow</a><span class="version">0.11.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module parallel</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#module-solverparallel" title="Module `solver::parallel`">Module <code>solver::parallel</code></a><ul><li><a href="#what-this-is-not" title="What this is not">What this is not</a></li><li><a href="#sizing-a-threshold" title="Sizing a threshold">Sizing a threshold</a></li></ul></li></ul><h3><a href="#functions">Module Items</a></h3><ul class="block"><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In oxiflow::<wbr>solver</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">oxiflow</a>::<wbr><a href="../index.html">solver</a></div><h1>Module <span>parallel</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/oxiflow/solver/parallel.rs.html#1-260">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="module-solverparallel"><a class="doc-anchor" href="#module-solverparallel">§</a>Module <code>solver::parallel</code></h2>
 <p>Shared Rayon-dispatch-threshold mechanism (<a href="https://github.com/biface/oxiflow/issues/14">DT-014</a>, <a href="https://github.com/biface/oxiflow/issues/140">DA-048</a>) — a small,
 reusable building block for every site in the crate that decides, per
 element, whether to run a computation sequentially or through Rayon.
@@ -32,16 +32,23 @@ declaration itself (<code>solver::mod</code>) — mirrors <code>solver::sparse</
 it to the Rayon pool. That work reads best as the sequential time of
 one call of the dispatched loop, the number of items times the cost of
 one item, rather than as a node count, which means nothing without the
-cost of a node. On the design machine (Intel Core i5-1335U, 12 Rayon
-threads), the reference run of the <code>oxiflow_parallel</code> benchmarks for
-v0.10.0 (<a href="https://github.com/biface/oxiflow/issues/214">#214</a>) puts the crossover early for loops limited by
-arithmetic: parallel loses while one call lasts 10 to 30 µs
-sequentially, and wins from about 100 µs for heavy items (a Langmuir
-row, a lahar source node) and 300 µs for the lightest (a closed-form
-coefficient), that is from about 10³ items at 100 ns each or 10⁵ items
-at 3 ns each. Loops limited by memory bandwidth cross much later:
-between 0.4 and 4 ms of sequential work for the lahar flux, around
-30 ms for the FD Laplacian.</p>
+cost of a node.</p>
+<p>On the design machine (Intel Core i5-1335U, 12 Rayon threads), almost
+every dispatched loop of the crate crosses between 30 and 150 µs of
+sequential work, whatever the item costs (<a href="https://github.com/biface/oxiflow/issues/284">#284</a>):</p>
+<div><table><thead><tr><th>Loop</th><th>Cost of an item</th><th>Crossover, in items</th></tr></thead><tbody>
+<tr><td>finite-difference gradient, Laplacian</td><td>0.45 ns</td><td>250 000</td></tr>
+<tr><td>coefficient given by a function</td><td>3 to 9 ns</td><td>8 000 to 33 000</td></tr>
+<tr><td>coefficient given by an expression</td><td>35 to 50 ns</td><td>1 200 to 1 900</td></tr>
+<tr><td>Langmuir row, lahar source</td><td>90 to 115 ns</td><td>300 to 1 200</td></tr>
+</tbody></table>
+</div>
+<p>For a new loop, divide 100 µs by the cost of an item to get a first
+threshold. The lahar flux is the exception: it moves more memory than it
+computes, and crosses between 70 000 and 200 000 faces, after 1.5 to 6 ms.</p>
+<p>The state of the machine counts as much as the loop. In one session on the
+same host, parallel code ran about twice as slow for a cause that was not
+found, and every crossover moved up, by 2 to 14 times.</p>
 <p>Two effects move the crossover in a full run. Inside a time step, a
 dispatch sits between sequential phases and costs more than in a
 back-to-back benchmark loop. Under <code>MultiDomainOrchestrator</code>, the

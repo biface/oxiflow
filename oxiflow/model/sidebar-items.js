@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["composite","discretized","initial_condition","spec","traits"]};
+window.SIDEBAR_ITEMS = {"mod":["composite","discretized","fields","initial_condition","spec","traits"]};

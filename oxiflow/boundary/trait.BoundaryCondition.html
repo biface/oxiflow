@@ -8,7 +8,7 @@
         ]
     });">
 </script>
-</head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">BoundaryCondition</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../oxiflow/index.html">oxiflow</a><span class="version">0.10.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Boundary<wbr>Condition</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#contract" title="Contract">Contract</a></li><li><a href="#state-variants" title="State variants">State variants</a></li><li><a href="#classification" title="Classification">Classification</a></li><li><a href="#serialisation" title="Serialisation">Serialisation</a></li><li><a href="#examples" title="Examples">Examples</a></li><li><a href="#send--sync-da-037" title="`Send + Sync` (DA-037)"><code>Send + Sync</code> (DA-037)</a></li></ul><h3><a href="#required-methods">Required Methods</a></h3><ul class="block"><li><a href="#tymethod.apply" title="apply">apply</a></li><li><a href="#tymethod.boundary_type" title="boundary_type">boundary_type</a></li></ul><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.constrained_nodes" title="constrained_nodes">constrained_nodes</a></li><li><a href="#method.ghost_value" title="ghost_value">ghost_value</a></li><li><a href="#method.location" title="location">location</a></li></ul><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2><a href="index.html">In oxiflow::<wbr>boundary</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">oxiflow</a>::<wbr><a href="index.html">boundary</a></div><h1>Trait <span class="trait">Boundary<wbr>Condition</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/oxiflow/boundary/mod.rs.html#307-428">Source</a> </span></div><pre class="rust item-decl"><code>pub trait BoundaryCondition:
+</head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">BoundaryCondition</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../oxiflow/index.html">oxiflow</a><span class="version">0.11.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Boundary<wbr>Condition</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#contract" title="Contract">Contract</a></li><li><a href="#fields-and-components" title="Fields and components">Fields and components</a></li><li><a href="#classification" title="Classification">Classification</a></li><li><a href="#serialisation" title="Serialisation">Serialisation</a></li><li><a href="#examples" title="Examples">Examples</a></li><li><a href="#send--sync-da-037" title="`Send + Sync` (DA-037)"><code>Send + Sync</code> (DA-037)</a></li></ul><h3><a href="#required-methods">Required Methods</a></h3><ul class="block"><li><a href="#tymethod.apply" title="apply">apply</a></li><li><a href="#tymethod.boundary_type" title="boundary_type">boundary_type</a></li></ul><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.check_on" title="check_on">check_on</a></li><li><a href="#method.constrained_nodes" title="constrained_nodes">constrained_nodes</a></li><li><a href="#method.data" title="data">data</a></li><li><a href="#method.ghost_value" title="ghost_value">ghost_value</a></li><li><a href="#method.location" title="location">location</a></li><li><a href="#method.region" title="region">region</a></li><li><a href="#method.target" title="target">target</a></li><li><a href="#method.targeting" title="targeting">targeting</a></li></ul><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2><a href="index.html">In oxiflow::<wbr>boundary</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">oxiflow</a>::<wbr><a href="index.html">boundary</a></div><h1>Trait <span class="trait">Boundary<wbr>Condition</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/oxiflow/boundary/mod.rs.html#344-511">Source</a> </span></div><pre class="rust item-decl"><code>pub trait BoundaryCondition:
     <a class="trait" href="../model/traits/trait.RequiresContext.html" title="trait oxiflow::model::traits::RequiresContext">RequiresContext</a>
     + <a class="trait" href="https://doc.rust-lang.org/1.97.1/core/fmt/trait.Debug.html" title="trait core::fmt::Debug">Debug</a>
     + <a class="trait" href="https://doc.rust-lang.org/1.97.1/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a>
@@ -17,24 +17,34 @@
     fn <a href="#tymethod.boundary_type" class="fn">boundary_type</a>(&amp;self) -&gt; <a class="enum" href="enum.BoundaryType.html" title="enum oxiflow::boundary::BoundaryType">BoundaryType</a>;
 <span class="item-spacer"></span>    fn <a href="#tymethod.apply" class="fn">apply</a>(
         &amp;self,
-        state: &amp;mut <a class="type" href="https://docs.rs/nalgebra/0.25.0/nalgebra/base/alias/type.DVector.html" title="type nalgebra::base::alias::DVector">DVector</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>&gt;,
+        values: &amp;mut [<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>],
         ctx: &amp;<a class="struct" href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext">ComputeContext</a>,
-        mesh: &amp;dyn <a class="trait" href="../mesh/trait.Mesh.html" title="trait oxiflow::mesh::Mesh">Mesh</a>,
+        site: &amp;<a class="struct" href="struct.BoundarySite.html" title="struct oxiflow::boundary::BoundarySite">BoundarySite</a>,
     ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.unit.html">()</a>, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt;;
 
     // Provided methods
     fn <a href="#method.location" class="fn">location</a>(&amp;self) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.BoundaryLocation.html" title="enum oxiflow::boundary::BoundaryLocation">BoundaryLocation</a>&gt; { ... }
-<span class="item-spacer"></span>    fn <a href="#method.constrained_nodes" class="fn">constrained_nodes</a>(&amp;self, mesh: &amp;dyn <a class="trait" href="../mesh/trait.Mesh.html" title="trait oxiflow::mesh::Mesh">Mesh</a>) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.97.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.usize.html">usize</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.region" class="fn">region</a>(&amp;self) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="../mesh/enum.BoundaryRegion.html" title="enum oxiflow::mesh::BoundaryRegion">BoundaryRegion</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.target" class="fn">target</a>(&amp;self) -&gt; <a class="struct" href="target/struct.Target.html" title="struct oxiflow::boundary::target::Target">Target</a> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.targeting" class="fn">targeting</a>(self, target: <a class="struct" href="target/struct.Target.html" title="struct oxiflow::boundary::target::Target">Target</a>) -&gt; <a class="struct" href="target/struct.Targeted.html" title="struct oxiflow::boundary::target::Targeted">Targeted</a>&lt;Self&gt;
+       <span class="where">where Self: <a class="trait" href="https://doc.rust-lang.org/1.97.1/core/marker/trait.Sized.html" title="trait core::marker::Sized">Sized</a></span> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.check_on" class="fn">check_on</a>(&amp;self, mesh: &amp;dyn <a class="trait" href="../mesh/trait.Mesh.html" title="trait oxiflow::mesh::Mesh">Mesh</a>) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.unit.html">()</a>, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.constrained_nodes" class="fn">constrained_nodes</a>(&amp;self, site: &amp;<a class="struct" href="struct.BoundarySite.html" title="struct oxiflow::boundary::BoundarySite">BoundarySite</a>) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.97.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.usize.html">usize</a>&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.data" class="fn">data</a>(
+        &amp;self,
+        x: &amp;[<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>],
+        ctx: &amp;<a class="struct" href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext">ComputeContext</a>,
+    ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.BoundaryData.html" title="enum oxiflow::boundary::BoundaryData">BoundaryData</a>&gt;, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt; { ... }
 <span class="item-spacer"></span>    fn <a href="#method.ghost_value" class="fn">ghost_value</a>(
         &amp;self,
         depth: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.usize.html">usize</a>,
         interior_at_depth: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>,
-        dx: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>,
+        node: &amp;<a class="struct" href="../mesh/struct.BoundaryNode.html" title="struct oxiflow::mesh::BoundaryNode">BoundaryNode</a>,
         ctx: &amp;<a class="struct" href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext">ComputeContext</a>,
     ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>&gt; { ... }
 }</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Constrains the primary field $u$ at the boundary of a spatial domain.</p>
 <p>A boundary condition receives the current field state and the fully populated
-<a href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext"><code>ComputeContext</code></a>, then modifies <code>state</code> in-place to enforce the constraint.</p>
+<a href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext"><code>ComputeContext</code></a>, then modifies the field in-place to enforce the constraint.</p>
 <h2 id="contract"><a class="doc-anchor" href="#contract">§</a>Contract</h2>
 <ul>
 <li><code>apply</code> is called at every derivative evaluation, after the calculators
@@ -42,7 +52,7 @@ providing the variables declared in <code>required_variables()</code> and before
 the other calculators and <code>PhysicalModel::compute_physics</code> (<a href="https://github.com/biface/oxiflow/issues/200">DD-070</a>). The
 solver drivers also call it on the initial state and at the end of each
 step.</li>
-<li><code>apply</code> must not modify <code>ctx</code> or <code>mesh</code> — only <code>state</code>.</li>
+<li><code>apply</code> changes <code>values</code> only.</li>
 <li>Variables declared in <code>required_variables()</code> are guaranteed to be present
 in <code>ctx</code> when <code>apply</code> is called. They are computed on the state <em>before</em>
 the conditions are applied, so a condition should only require variables
@@ -51,15 +61,18 @@ read there would come from the unconstrained state.</li>
 <li><code>apply</code> only modifies the nodes returned by
 <a href="trait.BoundaryCondition.html#method.constrained_nodes" title="method oxiflow::boundary::BoundaryCondition::constrained_nodes"><code>constrained_nodes</code></a>, if it declares any.</li>
 </ul>
-<h2 id="state-variants"><a class="doc-anchor" href="#state-variants">§</a>State variants</h2>
-<p><code>apply</code> receives a single field, so it applies to <code>ScalarField</code> states
-only: a domain whose state is a <code>VectorField</code> and that has boundary
-conditions attached fails with <code>OxiflowError::TypeMismatch</code> at the first
-derivative evaluation. The boundaries of a <code>VectorField</code> state are
-closed at the operator level instead, through
-<a href="trait.BoundaryCondition.html#method.ghost_value" title="method oxiflow::boundary::BoundaryCondition::ghost_value"><code>Self::ghost_value</code></a> (as in the <code>langmuir_multi</code> and <code>lahar_multifield</code>
-examples). Conditions applied component by component belong with the
-mixed finite-element spaces (<a href="https://github.com/biface/oxiflow/issues/150">#150</a>).</p>
+<h2 id="fields-and-components"><a class="doc-anchor" href="#fields-and-components">§</a>Fields and components</h2>
+<p>A condition is written for one value per node: <code>apply</code> receives one
+component of one field, without a copy. The solver calls it for each
+component of its <a href="trait.BoundaryCondition.html#method.target" title="method oxiflow::boundary::BoundaryCondition::target"><code>target</code></a>, by default every component of
+the only field of the domain (<a href="https://github.com/biface/oxiflow/issues/234">DA-075</a>).
+The conditions of a <a href="../context/value/enum.ContextValue.html#variant.VectorField" title="variant oxiflow::context::value::ContextValue::VectorField"><code>VectorField</code></a>
+or of a state with several fields are declared as those of a scalar one,
+with <a href="trait.BoundaryCondition.html#method.targeting" title="method oxiflow::boundary::BoundaryCondition::targeting"><code>targeting</code></a> to select what they constrain.</p>
+<p>A field that is not on the nodes of the domain mesh, such as velocities at
+the midpoints of the cells, has a <a href="struct.BoundarySite.html" title="struct oxiflow::boundary::BoundarySite"><code>site</code></a> without nodes: a
+condition on it acts through its <a href="trait.BoundaryCondition.html#method.data" title="method oxiflow::boundary::BoundaryCondition::data"><code>data</code></a>, which the operator
+of that field reads in the context.</p>
 <h2 id="classification"><a class="doc-anchor" href="#classification">§</a>Classification</h2>
 <p>Every implementation must declare its mathematical nature via <code>boundary_type()</code>.
 The geometric location may be declared via <code>location()</code> (default <code>None</code>) —
@@ -73,13 +86,11 @@ conditions of this crate are described as data by <a href="spec/enum.BoundaryCon
 outside the crate provides its own configuration type and reconstructs
 itself from it, as <code>SimulationSnapshot</code> (<a href="https://github.com/biface/oxiflow/issues/66">DT-025</a>) expects.</p>
 <h2 id="examples"><a class="doc-anchor" href="#examples">§</a>Examples</h2>
-<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>oxiflow::boundary::{BoundaryCondition, BoundaryType};
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>oxiflow::boundary::{BoundaryCondition, BoundarySite, BoundaryType};
 <span class="kw">use </span>oxiflow::context::compute::ComputeContext;
 <span class="kw">use </span>oxiflow::context::error::OxiflowError;
 <span class="kw">use </span>oxiflow::context::variable::ContextVariable;
-<span class="kw">use </span>oxiflow::mesh::{Mesh, UniformGrid1D};
 <span class="kw">use </span>oxiflow::model::traits::RequiresContext;
-<span class="kw">use </span>nalgebra::DVector;
 
 <span class="attr">#[derive(Debug)]
 </span><span class="kw">struct </span>ZeroFluxBC;
@@ -93,9 +104,9 @@ itself from it, as <code>SimulationSnapshot</code> (<a href="https://github.com/
 
     <span class="kw">fn </span>apply(
         <span class="kw-2">&amp;</span><span class="self">self</span>,
-        _state: <span class="kw-2">&amp;mut </span>DVector&lt;f64&gt;,
+        _values: <span class="kw-2">&amp;mut </span>[f64],
         _ctx: <span class="kw-2">&amp;</span>ComputeContext,
-        _mesh: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Mesh,
+        _site: <span class="kw-2">&amp;</span>BoundarySite,
     ) -&gt; <span class="prelude-ty">Result</span>&lt;(), OxiflowError&gt; { <span class="prelude-val">Ok</span>(()) }
 }
 
@@ -112,38 +123,64 @@ implementations (<code>DanckwertsInlet</code>, <code>DanckwertsOutlet</code>) al
 this trivially (plain <code>f64</code>/<code>ContextVariable</code> fields or no fields at
 all) — non-breaking in practice, though technically a new bound on the
 trait for any future external implementor.</p>
-</div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.boundary_type" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#312">Source</a><h4 class="code-header">fn <a href="#tymethod.boundary_type" class="fn">boundary_type</a>(&amp;self) -&gt; <a class="enum" href="enum.BoundaryType.html" title="enum oxiflow::boundary::BoundaryType">BoundaryType</a></h4></section></summary><div class="docblock"><p>Returns the mathematical type of this boundary condition.</p>
+</div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.boundary_type" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#349">Source</a><h4 class="code-header">fn <a href="#tymethod.boundary_type" class="fn">boundary_type</a>(&amp;self) -&gt; <a class="enum" href="enum.BoundaryType.html" title="enum oxiflow::boundary::BoundaryType">BoundaryType</a></h4></section></summary><div class="docblock"><p>Returns the mathematical type of this boundary condition.</p>
 <p>Required — every implementation must declare whether it enforces a
 Dirichlet, Neumann, Robin, or Periodic constraint.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.apply" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#339-344">Source</a><h4 class="code-header">fn <a href="#tymethod.apply" class="fn">apply</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.apply" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#408-413">Source</a><h4 class="code-header">fn <a href="#tymethod.apply" class="fn">apply</a>(
     &amp;self,
-    state: &amp;mut <a class="type" href="https://docs.rs/nalgebra/0.25.0/nalgebra/base/alias/type.DVector.html" title="type nalgebra::base::alias::DVector">DVector</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>&gt;,
+    values: &amp;mut [<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>],
     ctx: &amp;<a class="struct" href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext">ComputeContext</a>,
-    mesh: &amp;dyn <a class="trait" href="../mesh/trait.Mesh.html" title="trait oxiflow::mesh::Mesh">Mesh</a>,
-) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.unit.html">()</a>, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt;</h4></section></summary><div class="docblock"><p>Applies the boundary condition to <code>state</code>.</p>
+    site: &amp;<a class="struct" href="struct.BoundarySite.html" title="struct oxiflow::boundary::BoundarySite">BoundarySite</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.unit.html">()</a>, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt;</h4></section></summary><div class="docblock"><p>Applies the boundary condition to the field.</p>
 <p>Called at every derivative evaluation and by the solver drivers (see
-the <em>Contract</em> section). Modifies <code>state</code> in-place to enforce the
+the <em>Contract</em> section). Modifies <code>values</code> in-place to enforce the
 constraint.</p>
 <h5 id="parameters"><a class="doc-anchor" href="#parameters">§</a>Parameters</h5>
 <ul>
-<li><code>state</code> — current field $u$ as a DOF vector; modified in-place.</li>
+<li><code>values</code> — one component of the current field $u$, one value per
+unknown; modified in-place.</li>
 <li><code>ctx</code>   — context holding the time, the time step and the variables
 declared in <code>required_variables()</code>.</li>
-<li><code>mesh</code>  — spatial discretisation of the domain.</li>
+<li><code>site</code>  — the nodes of the <a href="trait.BoundaryCondition.html#method.region" title="method oxiflow::boundary::BoundaryCondition::region"><code>region</code></a> of the
+condition, and the mesh of the domain.</li>
 </ul>
 <h5 id="errors"><a class="doc-anchor" href="#errors">§</a>Errors</h5>
 <p>Returns <a href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError"><code>OxiflowError</code></a> if the constraint cannot be applied.</p>
-</div></details></div><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.location" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#319-321">Source</a><h4 class="code-header">fn <a href="#method.location" class="fn">location</a>(&amp;self) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.BoundaryLocation.html" title="enum oxiflow::boundary::BoundaryLocation">BoundaryLocation</a>&gt;</h4></section></summary><div class="docblock"><p>Returns the geometric location of this boundary condition, if known.</p>
+</div></details></div><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.location" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#356-358">Source</a><h4 class="code-header">fn <a href="#method.location" class="fn">location</a>(&amp;self) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.BoundaryLocation.html" title="enum oxiflow::boundary::BoundaryLocation">BoundaryLocation</a>&gt;</h4></section></summary><div class="docblock"><p>Returns the geometric location of this boundary condition, if known.</p>
 <p>Optional — defaults to <code>None</code> for simple or location-agnostic BCs.
 Override for complex meshes, FEM, and multi-phase problems where the
 location carries semantic meaning for the solver or post-processor.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.constrained_nodes" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#368-371">Source</a><h4 class="code-header">fn <a href="#method.constrained_nodes" class="fn">constrained_nodes</a>(&amp;self, mesh: &amp;dyn <a class="trait" href="../mesh/trait.Mesh.html" title="trait oxiflow::mesh::Mesh">Mesh</a>) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.97.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.usize.html">usize</a>&gt;</h4></section></summary><div class="docblock"><p>Indices of the nodes <a href="trait.BoundaryCondition.html#tymethod.apply" title="method oxiflow::boundary::BoundaryCondition::apply"><code>apply</code></a> sets, for <code>mesh</code> (<a href="https://github.com/biface/oxiflow/issues/200">DD-070</a>,
+</div></details><details class="toggle method-toggle" open><summary><section id="method.region" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#369-371">Source</a><h4 class="code-header">fn <a href="#method.region" class="fn">region</a>(&amp;self) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="../mesh/enum.BoundaryRegion.html" title="enum oxiflow::mesh::BoundaryRegion">BoundaryRegion</a>&gt;</h4></section></summary><div class="docblock"><p>The region of the boundary the condition is about.</p>
+<p>The solver works out its nodes on the mesh of the domain once, before
+the first step, and gives them to <a href="trait.BoundaryCondition.html#tymethod.apply" title="method oxiflow::boundary::BoundaryCondition::apply"><code>apply</code></a> and to
+<a href="trait.BoundaryCondition.html#method.constrained_nodes" title="method oxiflow::boundary::BoundaryCondition::constrained_nodes"><code>constrained_nodes</code></a>; a region the mesh does
+not have stops the run there.</p>
+<p>Defaults to <code>None</code>: the condition finds by itself where it acts, from
+<a href="struct.BoundarySite.html#method.mesh" title="method oxiflow::boundary::BoundarySite::mesh"><code>BoundarySite::mesh</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.target" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#378-380">Source</a><h4 class="code-header">fn <a href="#method.target" class="fn">target</a>(&amp;self) -&gt; <a class="struct" href="target/struct.Target.html" title="struct oxiflow::boundary::target::Target">Target</a></h4></section></summary><div class="docblock"><p>The field and the components the condition constrains
+(<a href="https://github.com/biface/oxiflow/issues/234">DA-075</a>).</p>
+<p>Defaults to every component of the only field of the domain. A user
+sets it with <a href="trait.BoundaryCondition.html#method.targeting" title="method oxiflow::boundary::BoundaryCondition::targeting"><code>targeting</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.targeting" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#383-388">Source</a><h4 class="code-header">fn <a href="#method.targeting" class="fn">targeting</a>(self, target: <a class="struct" href="target/struct.Target.html" title="struct oxiflow::boundary::target::Target">Target</a>) -&gt; <a class="struct" href="target/struct.Targeted.html" title="struct oxiflow::boundary::target::Targeted">Targeted</a>&lt;Self&gt;<div class="where">where
+    Self: <a class="trait" href="https://doc.rust-lang.org/1.97.1/core/marker/trait.Sized.html" title="trait core::marker::Sized">Sized</a>,</div></h4></section></summary><div class="docblock"><p>This condition, on <code>target</code> only.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.check_on" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#429-432">Source</a><h4 class="code-header">fn <a href="#method.check_on" class="fn">check_on</a>(&amp;self, mesh: &amp;dyn <a class="trait" href="../mesh/trait.Mesh.html" title="trait oxiflow::mesh::Mesh">Mesh</a>) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.unit.html">()</a>, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt;</h4></section></summary><div class="docblock"><p>Checks that the condition can act on <code>mesh</code>, the mesh of its domain:
+that its positions have the coordinates the condition reads, for
+instance (<a href="https://github.com/biface/oxiflow/issues/276">#276</a>).</p>
+<p>Called before a run, by <a href="../solver/scenario/struct.Scenario.html#method.validate" title="method oxiflow::solver::scenario::Scenario::validate"><code>Scenario::validate</code></a>
+and when a domain is built from its spec. Whether the mesh has the
+region is checked apart.</p>
+<p>Defaults to accepting every mesh. A condition that wraps another one
+must forward the method.</p>
+<h5 id="errors-1"><a class="doc-anchor" href="#errors-1">§</a>Errors</h5>
+<p><code>OxiflowError::InvalidDomain</code>, naming the region.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.constrained_nodes" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#458-461">Source</a><h4 class="code-header">fn <a href="#method.constrained_nodes" class="fn">constrained_nodes</a>(&amp;self, site: &amp;<a class="struct" href="struct.BoundarySite.html" title="struct oxiflow::boundary::BoundarySite">BoundarySite</a>) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.97.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.usize.html">usize</a>&gt;</h4></section></summary><div class="docblock"><p>Indices of the nodes <a href="trait.BoundaryCondition.html#tymethod.apply" title="method oxiflow::boundary::BoundaryCondition::apply"><code>apply</code></a> sets, on <code>site</code> (<a href="https://github.com/biface/oxiflow/issues/200">DD-070</a>,
 <a href="https://github.com/biface/oxiflow/issues/200">#200</a>).</p>
 <p>The solver treats these nodes as algebraic: it sets the derivative to
 zero there at every evaluation, so that the integrators and the Newton
 iterations of the implicit methods leave them alone (their rows of the
 implicit system become identity rows), and the condition alone fixes
 their value, within a step as well as at its end.</p>
+<p>The solver asks once, before the first step.</p>
 <p>Defaults to an empty list: a condition that declares nothing keeps the
 derivative the model gives its nodes. The solver drivers still restore
 it at the end of each step, but its nodes move within the step: a
@@ -155,50 +192,42 @@ initial value.</p>
 <h5 id="errors-reported-by-the-solver"><a class="doc-anchor" href="#errors-reported-by-the-solver">§</a>Errors reported by the solver</h5>
 <p>An index outside the state is reported as
 <code>OxiflowError::PreconditionFailed</code> at the first derivative evaluation.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.ghost_value" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#418-427">Source</a><h4 class="code-header">fn <a href="#method.ghost_value" class="fn">ghost_value</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.data" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#477-480">Source</a><h4 class="code-header">fn <a href="#method.data" class="fn">data</a>(
+    &amp;self,
+    x: &amp;[<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>],
+    ctx: &amp;<a class="struct" href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext">ComputeContext</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="enum" href="enum.BoundaryData.html" title="enum oxiflow::boundary::BoundaryData">BoundaryData</a>&gt;, <a class="enum" href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt;</h4></section></summary><div class="docblock"><p>What the condition states at the point <code>x</code> of the boundary, at the
+time of <code>ctx</code> (<a href="https://github.com/biface/oxiflow/issues/234">DA-075</a>):
+a value, a flux or a combination of the two, without any formula of a
+discretisation.</p>
+<p><code>ctx</code> holds the variables declared in <code>required_variables()</code>.</p>
+<p>Defaults to <code>None</code>: the condition acts through <a href="trait.BoundaryCondition.html#tymethod.apply" title="method oxiflow::boundary::BoundaryCondition::apply"><code>apply</code></a>
+only, and is refused where data are needed.</p>
+<h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>
+<p><a href="../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError"><code>OxiflowError</code></a> if the data cannot be computed: a missing variable, a
+value that is not finite.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.ghost_value" class="method"><a class="src rightside" href="../../src/oxiflow/boundary/mod.rs.html#501-510">Source</a><h4 class="code-header">fn <a href="#method.ghost_value" class="fn">ghost_value</a>(
     &amp;self,
     depth: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.usize.html">usize</a>,
     interior_at_depth: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>,
-    dx: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>,
+    node: &amp;<a class="struct" href="../mesh/struct.BoundaryNode.html" title="struct oxiflow::mesh::BoundaryNode">BoundaryNode</a>,
     ctx: &amp;<a class="struct" href="../context/compute/struct.ComputeContext.html" title="struct oxiflow::context::compute::ComputeContext">ComputeContext</a>,
-) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>&gt;</h4></section></summary><div class="docblock"><p>Ghost-cell value for this boundary condition, at reflection depth
-<code>depth</code> (<a href="https://github.com/biface/oxiflow/issues/100">DD-042</a>, amendment 1).</p>
-<p><code>FluxBoundary::GhostCell</code> (<code>operators::fv</code>, <code>operators::weno</code>) needs
-values <em>outside</em> the real domain to close its face-flux computation
-at the boundary — something <code>apply()</code> above does not provide, since
-it only constrains real DOFs. <code>depth</code> counts ghost layers outward
-from the boundary (<code>1</code> = nearest, <code>2</code> = next, …) — <code>operators::fv</code>’s
-2-point stencil only ever needs <code>depth = 1</code>; <code>operators::weno</code>’s
-wider stencils need up to <code>2</code> (<code>WENO3</code>) or <code>3</code> (<code>WENO5</code>) layers
-depending on the upwind direction selected at the call site.</p>
-<p><code>interior_at_depth</code> is the real interior value at the <em>symmetric</em>
-depth — the method-of-images convention: ghost layer <code>k</code> mirrors
-interior node <code>k−1</code> (so <code>depth = 1</code> pairs with the nearest interior
-neighbor, <code>depth = 2</code> with the next one, etc.). Each layer is derived
-directly from this real interior value, not from a previously
-computed ghost layer — deliberately, so that a Robin condition
-stays exact at every depth instead of eroding
-through repeated extrapolation. A chained scheme (each ghost derived
-from the previous one) was considered and rejected for exactly this
-reason — see <a href="https://github.com/biface/oxiflow/issues/100">DD-042</a>, amendment 1.</p>
-<p>Defaults to <code>None</code> — non-breaking for every existing or external
-implementation. A generic Dirichlet/Neumann formula is deliberately
-<em>not</em> supplied here as a fallback: a Robin condition has no generic
-ghost value independent of its own α/β coefficients, and silently
-approximating one for it would be wrong, not merely imprecise — see
-<a href="https://github.com/biface/oxiflow/issues/100">DD-042</a> for the two concrete consumers (lahar-lake, chromatography)
-that motivated this method and why a generic-by-<code>BoundaryType</code>
-fallback was rejected in favor of per-implementation exactness.</p>
-<p>A <code>FluxBoundary::GhostCell</code> referencing a BC that does not override
-this method (still returns <code>None</code>), or that cannot supply the
-<code>depth</code> a caller needs, must fail explicitly
-(<code>OxiflowError::PreconditionFailed</code>) rather than substitute an
-approximation of its own.</p>
-<p>Takes <code>ctx</code> (added alongside <a href="injection/struct.InjectionInlet.html" title="struct oxiflow::boundary::injection::InjectionInlet"><code>InjectionInlet</code></a>) so a ghost value can
-depend on simulation time — the two motivating cases at <a href="https://github.com/biface/oxiflow/issues/100">DD-042</a>
-(lahar-lake, Danckwerts) were both steady-state, so the original
-signature had no way to express a time-varying boundary; a
-competitive-adsorption inlet (chromatography) needs exactly that
-(an injection profile evaluated at <code>ctx.time()</code>), not a
-per-implementation special case bolted on separately.</p>
-</div></details></div><h2 id="implementors" class="section-header">Implementors<a href="#implementors" class="anchor">§</a></h2><div id="implementors-list"><div class="negative-marker"></div><section id="impl-BoundaryCondition-for-DanckwertsInlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/danckwerts.rs.html#216-282">Source</a><a href="#impl-BoundaryCondition-for-DanckwertsInlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="danckwerts/struct.DanckwertsInlet.html" title="struct oxiflow::boundary::danckwerts::DanckwertsInlet">DanckwertsInlet</a></h3></section><section id="impl-BoundaryCondition-for-DanckwertsOutlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/danckwerts.rs.html#366-405">Source</a><a href="#impl-BoundaryCondition-for-DanckwertsOutlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="danckwerts/struct.DanckwertsOutlet.html" title="struct oxiflow::boundary::danckwerts::DanckwertsOutlet">DanckwertsOutlet</a></h3></section><section id="impl-BoundaryCondition-for-Dirichlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/dirichlet.rs.html#168-212">Source</a><a href="#impl-BoundaryCondition-for-Dirichlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="dirichlet/struct.Dirichlet.html" title="struct oxiflow::boundary::dirichlet::Dirichlet">Dirichlet</a></h3></section><section id="impl-BoundaryCondition-for-InjectionInlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/injection.rs.html#179-205">Source</a><a href="#impl-BoundaryCondition-for-InjectionInlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="injection/struct.InjectionInlet.html" title="struct oxiflow::boundary::injection::InjectionInlet">InjectionInlet</a></h3></section></div><script src="../../trait.impl/oxiflow/boundary/trait.BoundaryCondition.js" async></script></section></div></main></body></html>
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>&gt;</h4></section></summary><div class="docblock"><p>Value the condition imposes in the ghost cell at <code>depth</code>, in place of
+the one that follows from its <a href="trait.BoundaryCondition.html#method.data" title="method oxiflow::boundary::BoundaryCondition::data"><code>data</code></a>
+(<a href="https://github.com/biface/oxiflow/issues/100">DD-042</a>,
+<a href="https://github.com/biface/oxiflow/issues/188">#188</a>).</p>
+<p>Schemes with ghost cells mirror the interior value through the
+boundary (<a href="enum.BoundaryData.html#method.mirror" title="method oxiflow::boundary::BoundaryData::mirror"><code>BoundaryData::mirror</code></a>), which suits a condition on the
+value or on the gradient. Override this method for another meaning:
+<a href="injection/struct.InjectionInlet.html" title="struct oxiflow::boundary::injection::InjectionInlet"><code>InjectionInlet</code></a> gives the state of the fluid that enters, whatever
+the interior holds. The finite-difference calculators read it too, at
+<code>depth</code> 1, as the value one spacing beyond the end node.</p>
+<h5 id="parameters-1"><a class="doc-anchor" href="#parameters-1">§</a>Parameters</h5>
+<ul>
+<li><code>depth</code> — ghost layer, counted outwards from the boundary: <code>1</code> is
+the nearest.</li>
+<li><code>interior_at_depth</code> — value of the interior cell it mirrors.</li>
+<li><code>node</code> — the boundary node, its inner neighbour and their distance.</li>
+<li><code>ctx</code> — context of the evaluation, with its time.</li>
+</ul>
+</div></details></div><h2 id="implementors" class="section-header">Implementors<a href="#implementors" class="anchor">§</a></h2><div id="implementors-list"><div class="negative-marker"></div><section id="impl-BoundaryCondition-for-DanckwertsInlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/danckwerts.rs.html#215-295">Source</a><a href="#impl-BoundaryCondition-for-DanckwertsInlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="danckwerts/struct.DanckwertsInlet.html" title="struct oxiflow::boundary::danckwerts::DanckwertsInlet">DanckwertsInlet</a></h3></section><section id="impl-BoundaryCondition-for-DanckwertsOutlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/danckwerts.rs.html#379-430">Source</a><a href="#impl-BoundaryCondition-for-DanckwertsOutlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="danckwerts/struct.DanckwertsOutlet.html" title="struct oxiflow::boundary::danckwerts::DanckwertsOutlet">DanckwertsOutlet</a></h3></section><section id="impl-BoundaryCondition-for-Dirichlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/dirichlet.rs.html#194-274">Source</a><a href="#impl-BoundaryCondition-for-Dirichlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="dirichlet/struct.Dirichlet.html" title="struct oxiflow::boundary::dirichlet::Dirichlet">Dirichlet</a></h3></section><section id="impl-BoundaryCondition-for-Neumann" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/flux.rs.html#141-175">Source</a><a href="#impl-BoundaryCondition-for-Neumann" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="flux/struct.Neumann.html" title="struct oxiflow::boundary::flux::Neumann">Neumann</a></h3></section><section id="impl-BoundaryCondition-for-Robin" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/flux.rs.html#274-313">Source</a><a href="#impl-BoundaryCondition-for-Robin" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="flux/struct.Robin.html" title="struct oxiflow::boundary::flux::Robin">Robin</a></h3></section><section id="impl-BoundaryCondition-for-InjectionInlet" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/injection.rs.html#189-223">Source</a><a href="#impl-BoundaryCondition-for-InjectionInlet" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="injection/struct.InjectionInlet.html" title="struct oxiflow::boundary::injection::InjectionInlet">InjectionInlet</a></h3></section><section id="impl-BoundaryCondition-for-Outflow" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/outflow.rs.html#59-85">Source</a><a href="#impl-BoundaryCondition-for-Outflow" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="outflow/struct.Outflow.html" title="struct oxiflow::boundary::outflow::Outflow">Outflow</a></h3></section><section id="impl-BoundaryCondition-for-Targeted%3CC%3E" class="impl"><a class="src rightside" href="../../src/oxiflow/boundary/target.rs.html#322-370">Source</a><a href="#impl-BoundaryCondition-for-Targeted%3CC%3E" class="anchor">§</a><h3 class="code-header">impl&lt;C: <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a>&gt; <a class="trait" href="trait.BoundaryCondition.html" title="trait oxiflow::boundary::BoundaryCondition">BoundaryCondition</a> for <a class="struct" href="target/struct.Targeted.html" title="struct oxiflow::boundary::target::Targeted">Targeted</a>&lt;C&gt;</h3></section></div><script src="../../trait.impl/oxiflow/boundary/trait.BoundaryCondition.js" async></script></section></div></main></body></html>

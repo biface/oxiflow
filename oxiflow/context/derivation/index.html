@@ -1,0 +1,48 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Module `context::derivation`"><title>oxiflow::context::derivation - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="oxiflow" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.body, {
+        delimiters: [
+            {left: '$$', right: '$$', display: true},
+            {left: '$', right: '$', display: false}
+        ]
+    });">
+</script>
+</head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module derivation</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../oxiflow/index.html">oxiflow</a><span class="version">0.11.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module derivation</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#module-contextderivation" title="Module `context::derivation`">Module <code>context::derivation</code></a><ul><li><a href="#what-is-computed-today" title="What is computed today">What is computed today</a></li><li><a href="#ranks" title="Ranks">Ranks</a></li></ul></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In oxiflow::<wbr>context</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">oxiflow</a>::<wbr><a href="../index.html">context</a></div><h1>Module <span>derivation</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/oxiflow/context/derivation.rs.html#1-465">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="module-contextderivation"><a class="doc-anchor" href="#module-contextderivation">§</a>Module <code>context::derivation</code></h2>
+<p>Derived quantities: a differential operator applied to a field, to a
+computed variable or to another derived quantity
+(<a href="https://github.com/biface/oxiflow/issues/267">DA-079</a>).</p>
+<div><table><thead><tr><th>Notation</th><th>Written</th></tr></thead><tbody>
+<tr><td>∂u/∂x, <code>u</code> the only field</td><td><a href="../variable/enum.ContextVariable.html#method.partial" title="associated function oxiflow::context::variable::ContextVariable::partial"><code>ContextVariable::partial(0)</code></a></td></tr>
+<tr><td>∂b/∂x, <code>b</code> one of several fields</td><td><code>ContextVariable::partial_of("b", 0)</code></td></tr>
+<tr><td>∂c₂/∂x, a component of the only field</td><td><code>ContextVariable::partial_of(Operand::component(2), 0)</code></td></tr>
+<tr><td>Δu</td><td><a href="../variable/enum.ContextVariable.html#method.laplacian" title="associated function oxiflow::context::variable::ContextVariable::laplacian"><code>ContextVariable::laplacian()</code></a></td></tr>
+<tr><td>∇·v</td><td><code>Derivation::new(Operator::Divergence, "v")</code></td></tr>
+<tr><td>∇·(∇u)</td><td><code>Derivation::new(Operator::Divergence, Derivation::new(Operator::Gradient, "u"))</code></td></tr>
+</tbody></table>
+</div>
+<p>The model says which quantity it reads, never how it is computed: the
+calculator that provides it is part of the solver configuration (INV-8).
+Nothing is computed that no model, condition or coupling reads (INV-9).</p>
+<h3 id="what-is-computed-today"><a class="doc-anchor" href="#what-is-computed-today">§</a>What is computed today</h3>
+<p>The language is wider than the calculators of this crate, which provide
+<a href="enum.Operator.html#variant.Partial" title="variant oxiflow::context::derivation::Operator::Partial"><code>Partial</code></a> and <a href="enum.Operator.html#variant.Laplacian" title="variant oxiflow::context::derivation::Operator::Laplacian"><code>Laplacian</code></a> of a
+component of a field, in 1D. A run that requires another quantity stops
+before its first step, unless a calculator of the user provides it. A
+nesting is never replaced by a chain of calculators: two centred
+differences do not make a compact Laplacian.</p>
+<h3 id="ranks"><a class="doc-anchor" href="#ranks">§</a>Ranks</h3><div><table><thead><tr><th>Operator</th><th>Rank of the operand</th><th>Rank of the result</th></tr></thead><tbody>
+<tr><td><code>Partial</code>, <code>Laplacian</code></td><td>r</td><td>r</td></tr>
+<tr><td><code>Gradient</code></td><td>r</td><td>r + 1</td></tr>
+<tr><td><code>Divergence</code></td><td>r ≥ 1</td><td>r − 1</td></tr>
+<tr><td><code>Curl</code>, in 3D</td><td>1</td><td>1</td></tr>
+<tr><td><code>Curl</code>, in 2D</td><td>1</td><td>0</td></tr>
+</tbody></table>
+</div>
+<p>They are checked at the start of a run, against the
+<a href="../../model/traits/trait.PhysicalModel.html#method.fields" title="method oxiflow::model::traits::PhysicalModel::fields">fields the model defines</a>. The
+components of <a href="../../model/fields/enum.FieldRank.html#variant.Components" title="variant oxiflow::model::fields::FieldRank::Components"><code>FieldRank::Components</code></a>, such as the species of a mixture,
+are not those of a vector of space: <code>Divergence</code> and <code>Curl</code> refuse them.
+The rank of a named variable is not known, nor is that of the field of a
+model that does not define it: only what does not depend on it is checked.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.Derivation.html" title="struct oxiflow::context::derivation::Derivation">Derivation</a></dt><dd>A derived quantity: an operator and what it applies to.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.Operand.html" title="enum oxiflow::context::derivation::Operand">Operand</a></dt><dd>What an <a href="enum.Operator.html" title="enum oxiflow::context::derivation::Operator"><code>Operator</code></a> applies to.</dd><dt><a class="enum" href="enum.Operator.html" title="enum oxiflow::context::derivation::Operator">Operator</a></dt><dd>A differential operator: a use of ∇.</dd></dl></section></div></main></body></html>

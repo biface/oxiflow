@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["BoundaryFacet","FacetGeometry","SimplicialMesh"],"type":["TetrahedralMesh3D","UnstructuredMesh2D"]};

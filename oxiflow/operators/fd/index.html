@@ -8,7 +8,7 @@
         ]
     });">
 </script>
-</head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module fd</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../oxiflow/index.html">oxiflow</a><span class="version">0.10.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module fd</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#module-operatorsfd" title="Module `operators::fd`">Module <code>operators::fd</code></a><ul><li><a href="#direction-rather-than-two-separate-structs" title="`Direction` rather than two separate structs"><code>Direction</code> rather than two separate structs</a></li><li><a href="#_from_dx-associated-functions--why-the-stencil-math-is-mesh-free" title="`*_from_dx` associated functions — why the stencil math is mesh-free"><code>*_from_dx</code> associated functions — why the stencil math is mesh-free</a></li><li><a href="#rayon-dispatch-parallel-feature-dt-014-51" title="Rayon dispatch (`parallel` feature, DT-014, #51)">Rayon dispatch (<code>parallel</code> feature, DT-014, #51)</a></li></ul></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In oxiflow::<wbr>operators</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">oxiflow</a>::<wbr><a href="../index.html">operators</a></div><h1>Module <span>fd</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/oxiflow/operators/fd.rs.html#1-728">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="module-operatorsfd"><a class="doc-anchor" href="#module-operatorsfd">§</a>Module <code>operators::fd</code></h2>
+</head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module fd</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../oxiflow/index.html">oxiflow</a><span class="version">0.11.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module fd</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#module-operatorsfd" title="Module `operators::fd`">Module <code>operators::fd</code></a><ul><li><a href="#direction-rather-than-two-separate-structs" title="`Direction` rather than two separate structs"><code>Direction</code> rather than two separate structs</a></li><li><a href="#_from_dx-associated-functions--why-the-stencil-math-is-mesh-free" title="`*_from_dx` associated functions — why the stencil math is mesh-free"><code>*_from_dx</code> associated functions — why the stencil math is mesh-free</a></li><li><a href="#rayon-dispatch-parallel-feature-dt-014-51" title="Rayon dispatch (`parallel` feature, DT-014, #51)">Rayon dispatch (<code>parallel</code> feature, DT-014, #51)</a></li></ul></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In oxiflow::<wbr>operators</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">oxiflow</a>::<wbr><a href="../index.html">operators</a></div><h1>Module <span>fd</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/oxiflow/operators/fd.rs.html#1-1035">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="module-operatorsfd"><a class="doc-anchor" href="#module-operatorsfd">§</a>Module <code>operators::fd</code></h2>
 <p>Finite-difference <a href="../trait.DiscreteOperator.html" title="trait oxiflow::operators::DiscreteOperator"><code>DiscreteOperator</code></a> implementations for
 <a href="../../mesh/structured/struct.UniformGrid1D.html" title="struct oxiflow::mesh::structured::UniformGrid1D"><code>UniformGrid1D</code></a> — <code>UpwindGradient</code> (1st order, advection-dominant),
 <code>CenteredGradient</code> (2nd order, diffusion-dominant), <code>CenteredLaplacian</code>
@@ -36,8 +36,8 @@ trait itself, no breaking change to the calculators’ existing
 <code>Arc&lt;dyn Mesh&gt;</code>-based public API.</p>
 <h3 id="rayon-dispatch-parallel-feature-dt-014-51"><a class="doc-anchor" href="#rayon-dispatch-parallel-feature-dt-014-51">§</a>Rayon dispatch (<code>parallel</code> feature, <a href="https://github.com/biface/oxiflow/issues/14">DT-014</a>, <a href="https://github.com/biface/oxiflow/issues/51">#51</a>)</h3>
 <p>Each <code>compute_from_dx</code> takes an explicit <code>parallel_threshold: usize</code>. Past
-that node count, the per-index stencil closure runs through Rayon’s
-<code>IntoParallelIterator</code> instead of a plain <code>for</code> loop; below it, the
+that node count, the stencil runs over the field through Rayon instead of
+a sequential loop; below it, the
 sequential path always runs, <code>parallel</code> feature or not. The
 threshold is a parameter rather than a field on these operator structs —
 the actual value is owned by the calculators that call this function
@@ -45,23 +45,20 @@ directly (see <a href="../../context/calculators/spatial/struct.FDGradientCalcul
 and <code>FDLaplacianCalculator</code>’s <code>parallel_threshold</code> field), mirroring how
 <code>SparseLinearSolver</code>’s threshold (<a href="https://github.com/biface/oxiflow/issues/103">DA-043</a>) lives on the caller rather
 than the callee. <a href="../trait.DiscreteOperator.html#tymethod.apply" title="method oxiflow::operators::DiscreteOperator::apply"><code>DiscreteOperator::apply</code></a> has no such caller to draw a
-value from, so it uses <code>default_parallel_threshold</code>, an indicative
-value of 49_999: sequential cost of a single stencil evaluation
-here (2-3 flops) is ~1 ns/node, the same order of magnitude as typical
-Rayon dispatch overhead well below that count. This does not transfer
-from <code>chrom-rs</code>’s threshold of 999, which was calibrated for a much
-heavier per-node cost (e.g. an isotherm evaluation) — only the
-operation-volume semantics carries over, not the number itself.</p>
-<p>There is no single right threshold. The crossover depends on the model
-and its per-node cost, the problem size, how models and calculators are
-chained within a time step, and the machine (core count, memory
-bandwidth, thermal state) – see <a href="https://github.com/biface/oxiflow/issues/140">DA-048</a> and <a href="https://github.com/biface/oxiflow/issues/140">#140</a>. The default is a
-starting point; the benchmarks under <code>benches/</code> are there to build the
-charts that replace it for a given use.</p>
-<p>A stencil loop is limited by memory bandwidth more than by arithmetic,
-so its own crossover lies far above the default: in the reference run
-for v0.10.0 (<a href="https://github.com/biface/oxiflow/issues/214">#214</a>), the Laplacian ran 1.7x slower in parallel at
-100,000 nodes, broke even around 10⁷ and gained under 5 % at 3·10⁷.
+value from, so it uses <code>default_parallel_threshold</code>, 250 000 nodes.</p>
+<p>That default is indicative. On the design machine (Intel Core i5-1335U,
+12 Rayon threads), a node costs about 0.45 ns, and the centred gradient and
+the Laplacian cross at the same size (<a href="https://github.com/biface/oxiflow/issues/284">#284</a>). Parallel
+time over sequential time:</p>
+<div><table><thead><tr><th>Nodes</th><th>10 000</th><th>100 000</th><th>200 000</th><th>300 000</th><th>1 000 000</th></tr></thead><tbody>
+<tr><td>centred gradient</td><td>6.6</td><td>1.48</td><td>1.07</td><td>0.96</td><td>0.68</td></tr>
+<tr><td>Laplacian</td><td>5.9</td><td>1.32</td><td>1.07</td><td>0.94</td><td>0.65</td></tr>
+</tbody></table>
+</div>
+<p>The upwind gradients run the same loop and are not measured. The crossover
+moves with the machine, its state, and what surrounds the call in a time
+step (<a href="https://github.com/biface/oxiflow/issues/140">DA-048</a>): the
+benchmarks under <code>benches/</code> measure it for a given use.
 How to read a crossover is explained in the documentation of
 <code>solver::parallel</code> (<code>parallel</code> feature); the abaques of every dispatch
 site are on the wiki: <a href="https://github.com/biface/oxiflow/wiki/Dispatch-abaques">Dispatch abaques</a>.</p>

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["calculator","calculators","compute","error","quantity","state","value","variable"]};
+window.SIDEBAR_ITEMS = {"mod":["calculator","calculators","compute","derivation","error","quantity","state","value","variable"]};

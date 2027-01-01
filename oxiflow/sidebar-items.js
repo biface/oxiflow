@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["boundary","context","coupling","mesh","model","operators","solver"]};
+window.SIDEBAR_ITEMS = {"mod":["boundary","context","coupling","discretization","expression","mesh","model","operators","solver"]};

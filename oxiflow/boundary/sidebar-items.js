@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["BoundaryLocation","BoundaryType"],"mod":["danckwerts","dirichlet","injection","spec"],"trait":["BoundaryCondition"]};
+window.SIDEBAR_ITEMS = {"enum":["BoundaryData","BoundaryLocation","BoundaryType"],"mod":["danckwerts","dirichlet","flux","injection","outflow","spec","target"],"struct":["BoundarySite","DomainConditions","SharedUnknown","SitedCondition"],"trait":["BoundaryCondition"]};

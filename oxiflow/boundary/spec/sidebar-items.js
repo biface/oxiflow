@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["BoundaryConditionSpec","TimeFunctionSpec"]};
+window.SIDEBAR_ITEMS = {"enum":["BoundaryConditionSpec","BoundaryValueSpec"],"type":["TimeFunctionSpec"]};

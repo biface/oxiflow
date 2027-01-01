@@ -1,0 +1,77 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="The initial state of `domain` at time `t`, checked against the supports of its fields. See the module docs for where it comes from."><title>initial_state in oxiflow::solver::initialisation - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="oxiflow" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.body, {
+        delimiters: [
+            {left: '$$', right: '$$', display: true},
+            {left: '$', right: '$', display: false}
+        ]
+    });">
+</script>
+</head><body class="rustdoc fn"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">initial_state</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../oxiflow/index.html">oxiflow</a><span class="version">0.11.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">initial_<wbr>state</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#errors" title="Errors">Errors</a></li><li><a href="#examples" title="Examples">Examples</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="index.html">In oxiflow::<wbr>solver::<wbr>initialisation</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">oxiflow</a>::<wbr><a href="../index.html">solver</a>::<wbr><a href="index.html">initialisation</a></div><h1>Function <span class="fn">initial_<wbr>state</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/oxiflow/solver/initialisation.rs.html#127-150">Source</a> </span></div><pre class="rust item-decl"><code>pub fn initial_state(
+    domain: &amp;<a class="struct" href="../scenario/struct.Domain.html" title="struct oxiflow::solver::scenario::Domain">Domain</a>,
+    t: <a class="primitive" href="https://doc.rust-lang.org/1.97.1/std/primitive.f64.html">f64</a>,
+) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.97.1/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="enum" href="../../context/value/enum.ContextValue.html" title="enum oxiflow::context::value::ContextValue">ContextValue</a>, <a class="enum" href="../../context/error/enum.OxiflowError.html" title="enum oxiflow::context::error::OxiflowError">OxiflowError</a>&gt;</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>The initial state of <code>domain</code> at time <code>t</code>, checked against the supports
+of its fields. See the <a href="index.html" title="mod oxiflow::solver::initialisation">module docs</a> for where it comes from.</p>
+<p>A caller that drives
+<a href="../methods/trait.SteppableSolver.html#tymethod.step" title="method oxiflow::solver::methods::SteppableSolver::step"><code>SteppableSolver::step</code></a>
+in its own loop starts from this state. The boundary conditions are not
+applied to it.</p>
+<h2 id="errors"><a class="doc-anchor" href="#errors">§</a>Errors</h2>
+<p><code>OxiflowError::InvalidDomain</code>, naming the domain and the field, if:</p>
+<ul>
+<li>two fields of the model share a name or a quantity;</li>
+<li>a support is bound to a field the model does not define, or two are
+bound to the same field;</li>
+<li>a support is empty, or has another spatial dimension than the mesh;</li>
+<li>a field has no component;</li>
+<li>the initial state does not have the shape derived from the supports;</li>
+<li>an evolutive field has neither an expression nor an initial condition,
+when another one has;</li>
+<li>an expression is given for a field the model does not define, twice for
+the same field, without naming one of several, or reads a coordinate
+the support does not have;</li>
+<li>a field does not have one expression per component.</li>
+</ul>
+<p><code>OxiflowError::PreconditionFailed</code> if the initial condition of a field
+must be evaluated on a support without positions.</p>
+<p><code>OxiflowError::Expression</code> if an expression has no value at an unknown,
+naming the field, the position and the time; the error of the initial
+condition of the model, if it returns one.</p>
+<h2 id="examples"><a class="doc-anchor" href="#examples">§</a>Examples</h2>
+<p>The same condition on two supports:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>std::sync::Arc;
+<span class="kw">use </span>oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity};
+<span class="kw">use </span>oxiflow::discretization::FieldSupport;
+<span class="kw">use </span>oxiflow::mesh::UniformGrid1D;
+<span class="kw">use </span>oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, PointwiseField, RequiresContext};
+<span class="kw">use </span>oxiflow::solver::{initialisation::initial_state, Domain};
+
+<span class="kw">struct </span>Heat;
+
+<span class="kw">impl </span>RequiresContext <span class="kw">for </span>Heat {
+    <span class="kw">fn </span>required_variables(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;ContextVariable&gt; { <span class="macro">vec!</span>[] }
+}
+
+<span class="kw">impl </span>PhysicalModel <span class="kw">for </span>Heat {
+    <span class="kw">fn </span>compute_physics(<span class="kw-2">&amp;</span><span class="self">self</span>, state: <span class="kw-2">&amp;</span>ContextValue, <span class="kw">_</span>: <span class="kw-2">&amp;</span>ComputeContext)
+        -&gt; <span class="prelude-ty">Result</span>&lt;ContextValue, OxiflowError&gt; { <span class="prelude-val">Ok</span>(state.clone()) }
+
+    <span class="kw">fn </span>fields(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;FieldDefinition&gt; {
+        <span class="macro">vec!</span>[FieldDefinition::new(<span class="string">"temperature"</span>, PhysicalQuantity::temperature(), FieldRank::Scalar)]
+    }
+
+    <span class="kw">fn </span>initial_condition(<span class="kw-2">&amp;</span><span class="self">self</span>, _field: <span class="kw-2">&amp;</span>FieldDefinition) -&gt; <span class="prelude-ty">Option</span>&lt;PointwiseField&lt;<span class="lifetime">'_</span>&gt;&gt; {
+        <span class="prelude-val">Some</span>(Box::new(|x, _t, out| { out[<span class="number">0</span>] = <span class="number">300.0 </span>+ <span class="number">10.0 </span>* x[<span class="number">0</span>]; <span class="prelude-val">Ok</span>(()) }))
+    }
+
+    <span class="kw">fn </span>name(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>str { <span class="string">"heat" </span>}
+}
+
+<span class="kw">let </span>bar = Domain::new(<span class="string">"bar"</span>, Box::new(Heat), Box::new(UniformGrid1D::new(<span class="number">3</span>, <span class="number">0.0</span>, <span class="number">1.0</span>)<span class="question-mark">?</span>));
+<span class="macro">assert_eq!</span>(initial_state(<span class="kw-2">&amp;</span>bar, <span class="number">0.0</span>)<span class="question-mark">?</span>.as_scalar_field()<span class="question-mark">?</span>.as_slice(), <span class="kw-2">&amp;</span>[<span class="number">300.0</span>, <span class="number">305.0</span>, <span class="number">310.0</span>]);
+
+<span class="kw">let </span>centres = Arc::new(UniformGrid1D::new(<span class="number">2</span>, <span class="number">0.25</span>, <span class="number">0.75</span>)<span class="question-mark">?</span>);
+<span class="kw">let </span>bar = bar.with_field_support(<span class="string">"temperature"</span>, FieldSupport::Mesh(centres));
+<span class="macro">assert_eq!</span>(initial_state(<span class="kw-2">&amp;</span>bar, <span class="number">0.0</span>)<span class="question-mark">?</span>.as_scalar_field()<span class="question-mark">?</span>.as_slice(), <span class="kw-2">&amp;</span>[<span class="number">302.5</span>, <span class="number">307.5</span>]);</code></pre></div></div></details></section></div></main></body></html>

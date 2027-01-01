@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["BoundaryRegion","FaceSide"],"mod":["spec","structured"],"struct":["BoundaryNode"],"trait":["Mesh"]};
+window.SIDEBAR_ITEMS = {"enum":["BoundaryRegion","FaceSide"],"mod":["affine","coordinates","simplex","spec","structured","unstructured"],"struct":["BoundaryNode"],"trait":["Mesh"]};

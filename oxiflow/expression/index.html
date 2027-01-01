@@ -1,0 +1,52 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Module `expression`"><title>oxiflow::expression - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="oxiflow" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.body, {
+        delimiters: [
+            {left: '$$', right: '$$', display: true},
+            {left: '$', right: '$', display: false}
+        ]
+    });">
+</script>
+</head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module expression</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../oxiflow/index.html">oxiflow</a><span class="version">0.11.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module expression</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#module-expression" title="Module `expression`">Module <code>expression</code></a><ul><li><a href="#evaluation" title="Evaluation">Evaluation</a></li><li><a href="#cost" title="Cost">Cost</a></li></ul></li></ul><h3><a href="#enums">Module Items</a></h3><ul class="block"><li><a href="#enums" title="Enums">Enums</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate oxiflow</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">oxiflow</a></div><h1>Module <span>expression</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/oxiflow/expression/mod.rs.html#1-662">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><h2 id="module-expression"><a class="doc-anchor" href="#module-expression">§</a>Module <code>expression</code></h2>
+<p>Functions of space and time written as data
+(<a href="https://github.com/biface/oxiflow/issues/215">DD-072</a>,
+<a href="https://github.com/biface/oxiflow/issues/275">#275</a>).</p>
+<p>A Rust closure has no serialisable form. An <a href="enum.Expression.html" title="enum oxiflow::expression::Expression"><code>Expression</code></a> is a tree of
+operations instead: it can be read from a file, compared and printed, and
+what it depends on is known without evaluating it. Closures remain the
+faster way for a function written in code.</p>
+<h3 id="evaluation"><a class="doc-anchor" href="#evaluation">§</a>Evaluation</h3>
+<p>Every operation is the one of <code>f64</code>, called with the same arguments as in
+the equivalent closure, so the result has the same bits. One case differs:
+in a closure, the compiler may replace <code>powf</code> with a constant exponent by
+another operation, <code>x.powf(2.0)</code> by <code>x * x</code> for instance, which can change
+the last bit. <a href="enum.Expression.html#method.powi" title="method oxiflow::expression::Expression::powi"><code>Expression::powi</code></a> is not concerned.</p>
+<p>A result that is not finite stops the evaluation at the operation that
+produces it, and never reaches the caller; see <a href="enum.ExpressionError.html" title="enum oxiflow::expression::ExpressionError"><code>ExpressionError</code></a>. Its
+two causes are not the same:</p>
+<div><table><thead><tr><th></th><th>Example</th><th>What to do</th></tr></thead><tbody>
+<tr><td>The operation is not defined</td><td>1/0, √(−1), ln 0</td><td>the function has no value there</td></tr>
+<tr><td>The value exceeds an <code>f64</code></td><td>exp(710)</td><td>write the function differently</td></tr>
+</tbody></table>
+</div>
+<p>A steep front 1/(1 + exp(u)), for instance, exceeds the range from
+u = 710 on, where ½·(1 − tanh(u/2)), the same function, does not.</p>
+<p>As in a closure, a value too small for an <code>f64</code> becomes 0 without an
+error: exp(−800), the tail of a Gaussian. An operation that enlarges it
+afterwards then starts from 0: exp(−800)^0.01 gives 0, not 3.4e-4.</p>
+<h3 id="cost"><a class="doc-anchor" href="#cost">§</a>Cost</h3>
+<p>The tree is walked at every evaluation. Each term and each operation adds
+about 2.3 ns to the time of the equivalent closure, so the ratio depends on
+the function: it is highest when the arithmetic itself costs least.
+Measured on one point, on an Intel Core i5-1335U:</p>
+<div><table><thead><tr><th>Function</th><th>Terms and operations</th><th>Closure</th><th>Expression</th><th>Ratio</th></tr></thead><tbody>
+<tr><td>1 + 0.5·x</td><td>5</td><td>1.6 ns</td><td>13.2 ns</td><td>8</td></tr>
+<tr><td>4·x·(1 − x)</td><td>7</td><td>1.3 ns</td><td>16.7 ns</td><td>13</td></tr>
+<tr><td>2·exp(−((x − 0.5)/0.1)²)</td><td>10</td><td>5.1 ns</td><td>28.9 ns</td><td>6</td></tr>
+</tbody></table>
+</div>
+<p>The benchmark gives these times on another machine:
+<code>cargo bench --bench oxiflow_parallel -- expression_evaluation</code>.</p>
+</div></details><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.Expression.html" title="enum oxiflow::expression::Expression">Expression</a></dt><dd>A function of position and time, as a tree of operations.</dd><dt><a class="enum" href="enum.ExpressionError.html" title="enum oxiflow::expression::ExpressionError">Expression<wbr>Error</a></dt><dd>Failure of an <a href="enum.Expression.html" title="enum oxiflow::expression::Expression"><code>Expression</code></a>, reached through
+<a href="../context/error/enum.OxiflowError.html#variant.Expression" title="variant oxiflow::context::error::OxiflowError::Expression"><code>OxiflowError::Expression</code></a>.</dd></dl></section></div></main></body></html>

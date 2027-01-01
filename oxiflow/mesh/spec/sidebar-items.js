@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["MeshSpec"]};
+window.SIDEBAR_ITEMS = {"enum":["BoundaryRegionSpec","MeshSpec"],"struct":["FacetGroupSpec"]};

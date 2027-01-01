@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"trait":["PhysicalModel","RequiresContext"]};
+window.SIDEBAR_ITEMS = {"trait":["PhysicalModel","RequiresContext"],"type":["PointwiseField"]};
