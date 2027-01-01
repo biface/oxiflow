@@ -77,11 +77,14 @@ git config core.hooksPath .githooks
 |---|---|
 | `pre-commit` | refuse les chemins indexés correspondant à `oxiflow.privatePath` (ci-dessous), puis `cargo fmt --check` |
 | `commit-msg` | vérifie l'en-tête Conventional Commits (voir [Messages de commit](#messages-de-commit)) |
-| `pre-push` | pour chaque branche poussée, la version de `Cargo.toml` selon la branche ; pour un tag `vX.Y.Z`, le tag selon la version et le commit étiqueté selon `<remote>/main` ; puis, si une branche est poussée, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` et `cargo test --locked --doc` |
+| `pre-push` | pour chaque branche poussée, la version de `Cargo.toml` selon la branche ; pour un tag `vX.Y.Z`, le tag selon la version et le commit étiqueté selon `<remote>/main` ; pour une branche `staging/*` ou un tag, `cargo audit` sur le `Cargo.lock` du commit poussé ; puis, si une branche est poussée, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` et `cargo test --locked --doc` |
 
 Le hook pre-push est le pendant local des contrôles que la CI lance à chaque
 push. Sa compilation en `--all-features` demande les fichiers de développement
-HDF5 (`libhdf5-dev` sous Debian et Ubuntu). Tout hook peut être contourné avec
+HDF5 (`libhdf5-dev` sous Debian et Ubuntu). L'audit demande `cargo-audit`
+(`cargo install cargo-audit --locked`) et un accès au réseau : une vulnérabilité
+arrête le push, une crate non maintenue ou retirée (*yanked*) ne donne qu'un
+avertissement. Tout hook peut être contourné avec
 `--no-verify` (`git commit --no-verify`, `git push --no-verify`) ; la CI reste
 l'autorité.
 

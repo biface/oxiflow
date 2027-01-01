@@ -1,6 +1,6 @@
 #!/bin/sh
 # =============================================================================
-# pre-push — version checks and fast cargo checks (#185)
+# pre-push — version checks, security audit and fast cargo checks (#185)
 # =============================================================================
 # Enabled once per clone with `git config core.hooksPath .githooks`. Bypass
 # with `git push --no-verify`; CI remains the authority.
@@ -13,6 +13,12 @@
 #            ref moves on `git fetch` and on a push to main, not otherwise.
 #            Tags go through a named remote, not a bare URL.
 #   deletion nothing
+#
+# On the way to a release, a push to staging/* or a tag, `cargo audit` also
+# reads the Cargo.lock of the pushed commit: a published version cannot be
+# replaced, and publish.yml does not run the audit. Same rule as audit.yml: a
+# vulnerability stops the push, an unmaintained or yanked crate is a warning.
+# Needs cargo-audit (`cargo install cargo-audit --locked`).
 #
 # Then, if at least one branch is pushed, the local counterpart of the push
 # trigger in ci.yml (#171):
@@ -46,6 +52,18 @@ check_version() {
     git show "$1:Cargo.toml" | sh scripts/check-version.sh -m - "$2" "$3"
 }
 
+# Cargo.lock of commit $1 against the RustSec advisories. The lockfile is read
+# from the commit: the working tree may be on another branch.
+audit() {
+    cargo audit --version >/dev/null 2>&1 \
+        || fail "cargo-audit not found; run cargo install cargo-audit --locked"
+    git cat-file -e "$1:Cargo.lock" 2>/dev/null \
+        || fail "no Cargo.lock in commit $1"
+    echo "pre-push: cargo audit, Cargo.lock of $(git rev-parse --short "$1")"
+    git show "$1:Cargo.lock" | cargo audit --file - \
+        || fail "cargo audit failed on $2: see the advisories above, or its error if the database could not be read"
+}
+
 branches=no
 # shellcheck disable=SC2034  # local_ref, remote_sha: input format, unused
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -56,6 +74,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     case $remote_ref in
         refs/heads/*)
             check_version "$local_sha" branch "${remote_ref#refs/heads/}"
+            case $remote_ref in
+                refs/heads/staging/*) audit "$local_sha" "${remote_ref#refs/heads/}" ;;
+            esac
             branches=yes
             ;;
         refs/tags/*)
@@ -71,6 +92,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             git merge-base --is-ancestor "$commit" "$main" \
                 || fail "tag $tag: commit is not on $remote/main as known locally (git fetch $remote if it was merged since)"
             echo "pre-push: tag $tag is on $remote/main"
+            audit "$commit" "tag $tag"
             ;;
     esac
 done

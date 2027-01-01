@@ -72,11 +72,14 @@ git config core.hooksPath .githooks
 |---|---|
 | `pre-commit` | refuses staged paths matching `oxiflow.privatePath` (below), then `cargo fmt --check` |
 | `commit-msg` | checks the Conventional Commits header (see [Commit messages](#commit-messages)) |
-| `pre-push` | for each pushed branch, the `Cargo.toml` version against the branch; for a tag `vX.Y.Z`, the tag against the version and the tagged commit against `<remote>/main`; then, when a branch is pushed, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` and `cargo test --locked --doc` |
+| `pre-push` | for each pushed branch, the `Cargo.toml` version against the branch; for a tag `vX.Y.Z`, the tag against the version and the tagged commit against `<remote>/main`; for a branch `staging/*` or a tag, `cargo audit` on the `Cargo.lock` of the pushed commit; then, when a branch is pushed, `cargo clippy --locked --all-features --all-targets -- -D warnings`, `cargo test --locked --lib` and `cargo test --locked --doc` |
 
 The pre-push hook is the local counterpart of the checks CI runs on every push.
 Its `--all-features` build needs the HDF5 development files (`libhdf5-dev` on
-Debian and Ubuntu). Any hook can be bypassed with `--no-verify`
+Debian and Ubuntu). The audit needs `cargo-audit`
+(`cargo install cargo-audit --locked`) and network access: it stops the push on a
+vulnerability, and only warns about an unmaintained or yanked crate. Any hook can be
+bypassed with `--no-verify`
 (`git commit --no-verify`, `git push --no-verify`); CI remains the authority.
 
 **Private paths.** Working files that must never reach the repository can be
