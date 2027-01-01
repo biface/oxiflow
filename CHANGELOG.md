@@ -9,6 +9,10 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.11.0] - 2027-01-01
+
 ### Added
 
 - `Discretization` (`n_dof`, `spatial_dimension`), the common ancestor of the
@@ -264,7 +268,6 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is prescribed from outside its physics
   ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a
   model that wraps another one must forward it.
-
 - `FVCenteredFlux`, `FVUpwindFlux`, `LimitedFlux`, `WENO3`, `WENO5` and
   `AdaptiveFlux` have a Rayon dispatch threshold of their own, as the
   calculators and the implicit solvers do: `with_parallel_threshold`,
@@ -346,18 +349,19 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   finite-difference calculators no longer go through it: they read the
   component in place, without a copy.
 - The default Rayon dispatch thresholds of the operators follow their cost
-  ([#284](https://github.com/biface/oxiflow/issues/284)). They were 49 999 nodes for all of them.
-  The finite-difference gradients and Laplacian now dispatch from 250 000
-  nodes, the finite-volume schemes from 100 000, and the limited, WENO and
-  adaptive schemes from 20 000. Results do not change; the time of a run can.
-  `with_parallel_threshold` sets another value.
+  ([#284](https://github.com/biface/oxiflow/issues/284)). They were 49 999
+  nodes for all of them. The finite-difference gradients and Laplacian now
+  dispatch from 250 000 nodes, the finite-volume schemes from 100 000, and the
+  limited, WENO and adaptive schemes from 20 000. Results do not change; the
+  time of a run can. `with_parallel_threshold` sets another value.
 - The finite-difference gradients, centred and upwind, and the Laplacian run
   over the windows of the field and write their result without filling it with
-  zeros first.
-  Their values are unchanged, bit for bit.
+  zeros first ([#284](https://github.com/biface/oxiflow/issues/284)). Their
+  values are unchanged, bit for bit.
 - The finite-volume, limited, WENO and adaptive schemes compute the flux of
-  each face once, for the two cells it separates, instead of once per cell.
-  Their values are unchanged, bit for bit.
+  each face once, for the two cells it separates, instead of once per cell
+  ([#284](https://github.com/biface/oxiflow/issues/284)). Their values are
+  unchanged, bit for bit.
 - `CoefficientField` accepts a state of any shape, which it does not read
   ([#268](https://github.com/biface/oxiflow/issues/268)). Its nodes are
   compared with those of the domain once, at the start of a run.
@@ -406,6 +410,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Expression` ([#275](https://github.com/biface/oxiflow/issues/275)). A
   `match` on it outside the crate needs a wildcard arm; later variants will no
   longer break it.
+- **Breaking:** `ComputeContext` and `CouplingContext` are no longer
+  `UnwindSafe` and `RefUnwindSafe`, since they share the supports and the
+  boundary conditions of the domain as trait objects
+  ([#235](https://github.com/biface/oxiflow/issues/235),
+  [#239](https://github.com/biface/oxiflow/issues/239)). Only code that passes
+  one of them through `std::panic::catch_unwind` is concerned: it has to wrap
+  it in `AssertUnwindSafe`.
 - **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
   Security).
 
@@ -459,6 +470,13 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from a crafted file. `ExternalTabulated::from_hdf5` reads files given by
   the user and was exposed to it. The update also removes the unmaintained
   `proc-macro-error2` from the dependency tree.
+- `Cargo.lock` moves `serde_json` from 1.0.154 to 1.0.157, which fixes
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and replaces the
+  yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17
+  ([#264](https://github.com/biface/oxiflow/issues/264)). The first two
+  advisories need the `raw_value` feature, which oxiflow does not enable. The
+  requirements of `Cargo.toml` are unchanged: a project that depends on
+  oxiflow updates its own lockfile.
 
 ---
 
@@ -1432,7 +1450,8 @@ config-driven integrator selection DTO (`IntegratorSpec`).
 
 ---
 
-[Unreleased]: https://github.com/biface/oxiflow/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/biface/oxiflow/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/biface/oxiflow/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/biface/oxiflow/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/biface/oxiflow/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/biface/oxiflow/compare/v0.7.0...v0.8.0
