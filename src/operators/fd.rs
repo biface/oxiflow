@@ -44,25 +44,22 @@
 //! and `FDLaplacianCalculator`'s `parallel_threshold` field), mirroring how
 //! `SparseLinearSolver`'s threshold ([DA-043](https://github.com/biface/oxiflow/issues/103)) lives on the caller rather
 //! than the callee. [`DiscreteOperator::apply`] has no such caller to draw a
-//! value from, so it uses `default_parallel_threshold`, an indicative
-//! value of 49_999: sequential cost of a single stencil evaluation
-//! here (2-3 flops) is ~1 ns/node, the same order of magnitude as typical
-//! Rayon dispatch overhead well below that count. This does not transfer
-//! from `chrom-rs`'s threshold of 999, which was calibrated for a much
-//! heavier per-node cost (e.g. an isotherm evaluation) — only the
-//! operation-volume semantics carries over, not the number itself.
+//! value from, so it uses `default_parallel_threshold`, 250 000 nodes.
 //!
-//! There is no single right threshold. The crossover depends on the model
-//! and its per-node cost, the problem size, how models and calculators are
-//! chained within a time step, and the machine (core count, memory
-//! bandwidth, thermal state) -- see [DA-048](https://github.com/biface/oxiflow/issues/140) and [#140](https://github.com/biface/oxiflow/issues/140). The default is a
-//! starting point; the benchmarks under `benches/` are there to build the
-//! charts that replace it for a given use.
+//! That default is indicative. On the design machine (Intel Core i5-1335U,
+//! 12 Rayon threads), a node costs about 0.45 ns, and the centred gradient and
+//! the Laplacian cross at the same size ([#284](https://github.com/biface/oxiflow/issues/284)). Parallel
+//! time over sequential time:
 //!
-//! A stencil loop is limited by memory bandwidth more than by arithmetic,
-//! so its own crossover lies far above the default: in the reference run
-//! for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)), the Laplacian ran 1.7x slower in parallel at
-//! 100,000 nodes, broke even around 10⁷ and gained under 5 % at 3·10⁷.
+//! | Nodes | 10 000 | 100 000 | 200 000 | 300 000 | 1 000 000 |
+//! |---|---|---|---|---|---|
+//! | centred gradient | 6.6 | 1.48 | 1.07 | 0.96 | 0.68 |
+//! | Laplacian | 5.9 | 1.32 | 1.07 | 0.94 | 0.65 |
+//!
+//! The upwind gradients run the same loop and are not measured. The crossover
+//! moves with the machine, its state, and what surrounds the call in a time
+//! step ([DA-048](https://github.com/biface/oxiflow/issues/140)): the
+//! benchmarks under `benches/` measure it for a given use.
 //! How to read a crossover is explained in the documentation of
 //! `solver::parallel` (`parallel` feature); the abaques of every dispatch
 //! site are on the wiki: [Dispatch abaques](https://github.com/biface/oxiflow/wiki/Dispatch-abaques).
@@ -79,19 +76,15 @@ use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::{BoundaryNode, BoundaryRegion, FaceSide, Mesh};
 use crate::operators::DiscreteOperator;
 
-/// Default Rayon dispatch threshold for the `compute_from_dx` functions in
-/// this module ([DT-014](https://github.com/biface/oxiflow/issues/14), [#51](https://github.com/biface/oxiflow/issues/51)) — an indicative value, see the module
-/// documentation for its reasoning and limits. Used by [`DiscreteOperator::apply`], which has
-/// no per-calculator config to draw a threshold from; calculators
-/// (`FDGradientCalculator`/`FDLaplacianCalculator`) use this as their own
-/// field default but may override it via `with_parallel_threshold`, and so do
-/// the flux schemes of `fv`, `limiters`, `weno` and `adaptive`. Gated
-/// like everything else here: every call site already only exists under
-/// `parallel`, so an unconditional definition would sit unused (and warn)
-/// in a default build.
+/// Default Rayon dispatch threshold of the finite-difference stencils, in
+/// nodes ([#284](https://github.com/biface/oxiflow/issues/284)) — an
+/// indicative value, see the module documentation. [`DiscreteOperator::apply`]
+/// always uses it; the calculators (`FDGradientCalculator`,
+/// `FDLaplacianCalculator`) use it until another is set with
+/// `with_parallel_threshold`.
 #[cfg(feature = "parallel")]
 pub(crate) fn default_parallel_threshold() -> usize {
-    49_999
+    250_000
 }
 
 // ── GridEnds ──────────────────────────────────────────────────────────────────

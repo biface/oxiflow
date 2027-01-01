@@ -286,7 +286,7 @@ impl WENO3 {
 }
 
 #[cfg(feature = "parallel")]
-tunable_dispatch!(WENO3);
+tunable_dispatch!(WENO3, crate::operators::default_reconstruction_threshold);
 
 impl RequiresContext for WENO3 {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -462,7 +462,7 @@ impl WENO5 {
 }
 
 #[cfg(feature = "parallel")]
-tunable_dispatch!(WENO5);
+tunable_dispatch!(WENO5, crate::operators::default_reconstruction_threshold);
 
 impl RequiresContext for WENO5 {
     fn required_variables(&self) -> Vec<ContextVariable> {

@@ -215,7 +215,10 @@ impl LimitedFlux {
 }
 
 #[cfg(feature = "parallel")]
-tunable_dispatch!(LimitedFlux);
+tunable_dispatch!(
+    LimitedFlux,
+    crate::operators::default_reconstruction_threshold
+);
 
 impl RequiresContext for LimitedFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {

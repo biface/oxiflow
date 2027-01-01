@@ -147,7 +147,10 @@ impl AdaptiveFlux {
 }
 
 #[cfg(feature = "parallel")]
-tunable_dispatch!(AdaptiveFlux);
+tunable_dispatch!(
+    AdaptiveFlux,
+    crate::operators::default_reconstruction_threshold
+);
 
 impl RequiresContext for AdaptiveFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {

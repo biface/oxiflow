@@ -86,3 +86,17 @@ fn each_scheme_has_a_threshold_of_its_own() {
     }
     for_each_scheme!(1.0, FluxBoundary::Periodic, check);
 }
+
+#[test]
+fn a_scheme_dispatches_by_default_from_the_size_of_its_cost_family() {
+    macro_rules! check {
+        ($name:expr, $scheme:expr) => {{
+            let expected = match $name {
+                "centered" | "upwind" => 100_000,
+                _ => 20_000,
+            };
+            assert_eq!($scheme.parallel_threshold(), expected, "{}", $name);
+        }};
+    }
+    for_each_scheme!(1.0, FluxBoundary::Periodic, check);
+}

@@ -240,6 +240,13 @@ fn ghost_cell_divergence(
     }))
 }
 
+/// Default Rayon dispatch threshold of the two finite-volume schemes, in
+/// cells — an indicative value, see [`operators`](crate::operators).
+#[cfg(feature = "parallel")]
+fn default_parallel_threshold() -> usize {
+    100_000
+}
+
 // ── FVCenteredFlux ────────────────────────────────────────────────────────────
 
 /// 2nd-order centered advective flux + centered Fick's-law diffusive flux.
@@ -270,7 +277,7 @@ impl FVCenteredFlux {
 }
 
 #[cfg(feature = "parallel")]
-tunable_dispatch!(FVCenteredFlux);
+tunable_dispatch!(FVCenteredFlux, default_parallel_threshold);
 
 impl RequiresContext for FVCenteredFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -379,7 +386,7 @@ impl FVUpwindFlux {
 }
 
 #[cfg(feature = "parallel")]
-tunable_dispatch!(FVUpwindFlux);
+tunable_dispatch!(FVUpwindFlux, default_parallel_threshold);
 
 impl RequiresContext for FVUpwindFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {

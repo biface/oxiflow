@@ -269,8 +269,8 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AdaptiveFlux` have a Rayon dispatch threshold of their own, as the
   calculators and the implicit solvers do: `with_parallel_threshold`,
   `set_parallel_threshold` and `parallel_threshold`, with the `parallel`
-  feature ([DA-048](https://github.com/biface/oxiflow/issues/140)). The
-  default does not change.
+  feature ([DA-048](https://github.com/biface/oxiflow/issues/140)). Their
+  default depends on the cost of the scheme (see *Changed*).
 
 ### Changed
 
@@ -345,6 +345,12 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#246](https://github.com/biface/oxiflow/issues/246)). The
   finite-difference calculators no longer go through it: they read the
   component in place, without a copy.
+- The default Rayon dispatch thresholds of the operators follow their cost
+  ([#284](https://github.com/biface/oxiflow/issues/284)). They were 49 999 nodes for all of them.
+  The finite-difference gradients and Laplacian now dispatch from 250 000
+  nodes, the finite-volume schemes from 100 000, and the limited, WENO and
+  adaptive schemes from 20 000. Results do not change; the time of a run can.
+  `with_parallel_threshold` sets another value.
 - The finite-difference gradients, centred and upwind, and the Laplacian run
   over the windows of the field and write their result without filling it with
   zeros first.

@@ -46,14 +46,34 @@
 //! Each flux scheme holds its own dispatch threshold, in nodes, set with
 //! `with_parallel_threshold` or `set_parallel_threshold`
 //! ([DA-048](https://github.com/biface/oxiflow/issues/140)). Two domains can so dispatch the same scheme differently.
-//! Until it is set, a scheme uses the default of [`fd`], measured on stencils
-//! that cost far less per node than a WENO reconstruction: a wide scheme may
-//! gain from a lower value. `solver::parallel` explains how to size it.
+//! Until it is set, a scheme uses the default of its cost family
+//! ([#284](https://github.com/biface/oxiflow/issues/284)):
+//!
+//! | Schemes | Cost of a cell | Default, in cells |
+//! |---|---|---|
+//! | [`fv`] | 2 ns | 100 000 |
+//! | [`limiters`], [`weno`], [`adaptive`] | 9 to 24 ns | 20 000 |
+//!
+//! Measured on the design machine in a run where its parallel code was about
+//! twice as slow as usual, the second family crosses between 6 000 and 20 000
+//! cells, and the first between 200 000 and 270 000. The crossovers are lower
+//! on a host in its usual state: 20 000 is safe in both, and 100 000 is a
+//! compromise. `flux_schemes_dispatch`, in the benchmarks, measures them on the
+//! machine at hand; `solver::parallel` explains how to size a threshold.
 
-/// Gives a flux scheme the three methods of its `parallel_threshold` field.
+/// Default Rayon dispatch threshold of the schemes that reconstruct the field
+/// at each face (`limiters`, `weno`, `adaptive`), in cells — an indicative
+/// value, see the module documentation.
+#[cfg(feature = "parallel")]
+fn default_reconstruction_threshold() -> usize {
+    20_000
+}
+
+/// Gives a flux scheme the three methods of its `parallel_threshold` field,
+/// with the function that gives its default.
 #[cfg(feature = "parallel")]
 macro_rules! tunable_dispatch {
-    ($scheme:ty) => {
+    ($scheme:ty, $default:path) => {
         impl $scheme {
             /// Overrides the Rayon dispatch threshold, in nodes, at
             /// construction time. Only exists when the crate is built with the
@@ -79,12 +99,12 @@ macro_rules! tunable_dispatch {
             }
 
             /// The effective Rayon dispatch threshold, in nodes: the value set,
-            /// or the default of [`operators::fd`](crate::operators::fd). A field
-            /// of that many nodes or more is dispatched. Only exists when the
-            /// crate is built with the `parallel` feature.
+            /// or the default of its cost family, given in
+            /// [`operators`](crate::operators). A field of that many nodes or more
+            /// is dispatched. Only exists when the crate is built with the
+            /// `parallel` feature.
             pub fn parallel_threshold(&self) -> usize {
-                self.parallel_threshold
-                    .get(crate::operators::fd::default_parallel_threshold())
+                self.parallel_threshold.get($default())
             }
         }
     };
