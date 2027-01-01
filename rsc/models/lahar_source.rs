@@ -61,18 +61,16 @@ pub(crate) struct LaharSource {
 
 /// Measured: `benches/lahar_multifield.rs`'s `source_dispatch_diagnostic`,
 /// which times this model's `compute_physics` on a uniform synthetic flow
-/// (h = 0.5 m, u = 2 m/s on every node), shows the crossover between 100
-/// (1.66x slower) and 1,000 nodes (0.47x the sequential time) on the
-/// design machine (12 logical cores), in the reference run for v0.10.0
-/// ([#214](https://github.com/biface/oxiflow/issues/214)): the same profile as `langmuir_multi`'s rows.
+/// (h = 0.5 m, u = 2 m/s on every node), shows the crossover between 300 and
+/// 450 nodes on the design machine (12 logical cores) for v0.11.0
+/// ([#284](https://github.com/biface/oxiflow/issues/284)): 2.2x slower at 100
+/// nodes, 0.57x the sequential time at 1,000.
 ///
 /// The cost of a node depends on the state of the flow, and the
-/// synthetic state is a costly one. In a real run, a step of the
-/// validation scenario (Chézy regime) on 1,000 nodes lasts about 94 µs
-/// sequentially, flux included, so the source takes well under the 105 µs
-/// the diagnostic measures; under `MultiDomainOrchestrator`, with the
-/// orchestrator sequential, this loop at its default made the steps 1.1x
-/// to 1.7x slower than forced sequential, from 1,000 to 4,000 nodes per
+/// synthetic state is a costly one. In a real run the source costs less: under
+/// `MultiDomainOrchestrator`, with the orchestrator sequential, this loop at
+/// its default made the steps 1.5x to 1.7x slower than forced sequential at
+/// 1,000 nodes per domain, and still 1.1x slower at 4,000 nodes per
 /// domain. Measure on the target flow before relying on the default.
 /// Abaques: <https://github.com/biface/oxiflow/wiki/Dispatch-abaques>.
 #[cfg(feature = "parallel")]

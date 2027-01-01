@@ -114,20 +114,25 @@ const FD_EPSILON: f64 = 1e-7;
 /// Jacobian's columns on the dense path and its colors on the banded path
 /// (2b + 1 for a bandwidth b), each a full derivative evaluation, so the
 /// crossover depends on the model far more than on the number of
-/// unknowns. Reference run for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)), one Backward Euler step:
+/// unknowns. Measured for v0.11.0 on the design machine
+/// ([#284](https://github.com/biface/oxiflow/issues/284)), one Backward Euler
+/// step:
 ///
 /// - dense path: a two-species Langmuir column runs about twice as fast
 ///   from 32 nodes (64 unknowns) on, while 1D diffusion, whose derivative
-///   costs a few flops per node, is still 1.06x slower at 512 nodes;
+///   costs a few flops per node, is 1.11x slower at 256 nodes and breaks even
+///   near 500;
 /// - banded path: with at most 2b + 1 tasks, parallelism stays limited at
-///   any size. Langmuir (7 colors) is neutral at 1,000 nodes and gains 10
-///   to 14 % from 10,000 on; diffusion (3 colors) is still 1.14x slower at
-///   100,000. Under `MultiDomainOrchestrator`, Crank–Nicolson on the banded
-///   path ran up to 1.9x slower at 250 nodes per domain, where this
+///   any size. Langmuir (7 colors) gains 7 % at 1,000 nodes and 16 % from
+///   10,000 on; diffusion (3 colors) is still 1.06x slower at 100,000. Under
+///   `MultiDomainOrchestrator` run sequentially, Crank–Nicolson on the banded
+///   path was 1.3x to 1.4x slower at 250 nodes per domain, where this
 ///   assembly was the only dispatch site.
 ///
-/// On the banded path, keep the assembly sequential below about 10⁴ nodes
-/// (`with_parallel_threshold(usize::MAX)`); on the dense path, measure the
+/// The default lies between the two models of the dense path. On the banded
+/// path, keep the assembly sequential (`with_parallel_threshold(usize::MAX)`)
+/// below about 1,000 nodes, and at any size for a derivative of a few flops
+/// per node; on the dense path, measure the
 /// model. [`crate::solver::parallel`] explains how to read a crossover and
 /// points to the abaques.
 #[cfg(feature = "parallel")]

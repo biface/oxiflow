@@ -157,23 +157,21 @@ pub(crate) struct LangmuirMulti {
     /// allocation for the jacobian on every row) -- the real cost site
     /// for this model, unlike [#136](https://github.com/biface/oxiflow/issues/136)/[#137](https://github.com/biface/oxiflow/issues/137) where a single calculator call
     /// dominated. Measured: `benches/langmuir_multi.rs`'s
-    /// `row_dispatch_diagnostic` puts the real crossover between n=100
-    /// and n=1,000 -- see [`default_parallel_threshold`]'s own docs for
-    /// the numbers.
+    /// `row_dispatch_diagnostic` -- see [`default_parallel_threshold`]'s own
+    /// docs for the numbers.
     #[cfg(feature = "parallel")]
     pub(crate) parallel_threshold: usize,
 }
 
 /// Measured: `benches/langmuir_multi.rs`'s `row_dispatch_diagnostic`,
 /// which times this model's `compute_physics`, shows the crossover between
-/// n=100 (1.42x slower) and n=1,000 (0.65x the sequential time) on the
-/// design machine (12 logical cores), in the reference run for v0.10.0
-/// ([#214](https://github.com/biface/oxiflow/issues/214)); the win grows past it (0.35x by n=10,000). One call of 1,000
-/// rows lasts about 135 µs sequentially, the order from which loops limited
-/// by arithmetic pay. The default holds under `MultiDomainOrchestrator`
-/// too: with the orchestrator sequential, explicit Euler steps on 1,000 and
-/// 4,000-node columns ran in 0.51x to 0.73x the time with this loop at its
-/// default than forced sequential. Abaques:
+/// 500 and 1,250 rows on the design machine (12 logical cores) for v0.11.0
+/// ([#284](https://github.com/biface/oxiflow/issues/284)): 1.8x slower at 100
+/// rows, 0.93x the sequential time at 1,000, 0.49x at 10,000. The default
+/// holds under `MultiDomainOrchestrator` too: with the orchestrator
+/// sequential, explicit Euler steps with this loop at its default took 0.89x
+/// to 1.01x the time of the same steps forced sequential on 1,000-node
+/// columns, and 0.58x to 0.67x on 4,000-node ones. Abaques:
 /// <https://github.com/biface/oxiflow/wiki/Dispatch-abaques>.
 #[cfg(feature = "parallel")]
 pub(crate) fn default_parallel_threshold() -> usize {

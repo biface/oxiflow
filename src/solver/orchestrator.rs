@@ -131,31 +131,27 @@ fn interface_sites(
 /// threshold forced to `usize::MAX` and to `1`, and the dispatch inside the
 /// domains forced sequential, left at its defaults or forced parallel. On
 /// one host (Intel Core i5-1335U: two performance and eight efficiency
-/// cores, 12 Rayon threads), run from a terminal, the reference run for
-/// v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)) gives, with the dispatch inside the domains forced
-/// sequential:
+/// cores, 12 Rayon threads), run from a terminal for v0.11.0
+/// ([#284](https://github.com/biface/oxiflow/issues/284)), and with the
+/// dispatch inside the domains forced sequential:
 ///
-/// - two domains lost up to about 2,000 nodes, by up to 1.12x for the
-///   Langmuir columns under explicit Euler and for the lahar, and gained
-///   from 8,000 (0.68x to 0.75x the sequential time); the coupled
-///   lahar–lake scenario gained from 702 nodes on (0.83x);
-/// - four and eight domains gained from the smallest volumes measured:
-///   0.69x to 0.85x for four domains at 1,000 to 2,000 nodes, 0.37x to
-///   0.46x for eight domains at 2,000 to 4,000;
-/// - costly domains gained most: eight Crank–Nicolson columns ran 2.3 to
-///   3.2 times faster.
+/// - two domains lost up to 1.2x at 500 nodes (Crank–Nicolson) and 1,000
+///   (lahar), and gained from 2,000 (0.77x to 0.84x the sequential time); the
+///   coupled lahar–lake scenario gained from 702 nodes on (0.87x);
+/// - four and eight domains gained from the smallest volumes measured: 0.64x
+///   to 0.75x for four domains at 1,000 to 2,000 nodes, 0.39x to 0.58x for
+///   eight domains at 2,000 to 4,000;
+/// - costly domains gained most: eight Crank–Nicolson columns ran 2.5 to 3.4
+///   times faster.
 ///
-/// With the dispatch inside the domains left at its defaults, the parallel
-/// orchestrator mostly gained more, down to 0.2x the sequential time. At
-/// eight domains, forcing the inner dispatch parallel mostly lost, by
-/// 1.06x to 1.9x against keeping it sequential: the domains already fill
-/// the pool.
+/// At eight domains, forcing the inner dispatch parallel lost, by 1.05x to
+/// 2.5x against keeping it sequential: the domains already fill the pool.
 ///
 /// The default, 5,000 nodes, stays clear of the losing two-domain cases
-/// and leaves the gains of four or more small domains unused. Measure from
-/// a terminal, on an otherwise idle host: the run conditions shift the
-/// figures. [`crate::solver::parallel`] explains how to read a crossover;
-/// the abaques of the reference run are on the wiki:
+/// and leaves the gains of smaller volumes unused, those of four domains or
+/// more first. Measure from a terminal, on an otherwise idle host: the run
+/// conditions shift the figures. [`crate::solver::parallel`] explains how to
+/// read a crossover; the abaques are on the wiki:
 /// [Dispatch abaques](https://github.com/biface/oxiflow/wiki/Dispatch-abaques).
 ///
 /// Only explicit Euler and Crank–Nicolson are measured so far; the

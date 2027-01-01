@@ -66,33 +66,36 @@ use crate::solver::parallel::ParallelThreshold;
 ///
 /// Measured by `benches/heat_transfer_1d.rs`'s `coefficient_dispatch` on the
 /// design machine (12 logical cores) for v0.11.0
-/// ([#278](https://github.com/biface/oxiflow/issues/278)), as parallel time
+/// ([#284](https://github.com/biface/oxiflow/issues/284)), as parallel time
 /// over sequential time:
 ///
 /// | Nodes | 1 000 | 10 000 | 100 000 |
 /// |---|---|---|---|
-/// | graded profile | 24 | 4.3 | 1.14 |
-/// | layered profile | 11 | 1.7 | 0.64 |
+/// | graded profile | 11 | 1.9 | 0.54 |
+/// | layered profile | 4.3 | 0.88 | 0.36 |
 ///
-/// The graded profile, the cheapest function measured, crosses between
-/// 100 000 and a million nodes, the layered one between 10 000 and 100 000:
-/// the default is a compromise. Measure the crossover on the target function
-/// and mesh, and set it with [`CoefficientField::with_parallel_threshold`].
+/// The graded profile, the cheapest function measured, crosses near 32 000
+/// nodes and the layered one near 8 000. When the same host ran parallel code
+/// slowly, they crossed near 420 000 and 45 000: the default sits between the
+/// two states. Measure the crossover on the target function and mesh, and set
+/// it with [`CoefficientField::with_parallel_threshold`].
 #[cfg(feature = "parallel")]
 pub(crate) fn default_parallel_threshold() -> usize {
     100_000
 }
 
 /// [`default_parallel_threshold`] of a coefficient given by an expression,
-/// which costs more per node than its closure: 44 ns against 4 ns for the
+/// which costs more per node than its closure: 35 ns against 3 ns for the
 /// graded profile. From the same run:
 ///
 /// | Nodes | 1 000 | 10 000 | 100 000 |
 /// |---|---|---|---|
-/// | graded profile | 3.4 | 0.67 | 0.36 |
-/// | layered profile | 1.6 | 0.55 | 0.36 |
+/// | graded profile | 1.5 | 0.38 | 0.24 |
+/// | layered profile | 1.1 | 0.34 | 0.23 |
 ///
-/// An expression of a few terms costs less than these two, and crosses later.
+/// They cross below 2 000 nodes, and below 5 000 when the host ran parallel
+/// code slowly. The default keeps a margin for an expression of a few terms,
+/// which costs less than these two and crosses later.
 #[cfg(feature = "parallel")]
 fn default_expression_threshold() -> usize {
     10_000

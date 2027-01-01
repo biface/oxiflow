@@ -38,9 +38,9 @@ pub(crate) struct ShallowLayerFlux {
     pub(crate) limiter: Limiter,
     /// Rayon dispatch threshold for the loop over the inner faces, in number
     /// of faces (one [`ShallowLayerFlux::rusanov_face`] evaluation each --
-    /// primitives + physical flux each side) -- default measured for
-    /// v0.10.0, see [`default_flux_parallel_threshold`]. Per-
-    /// instance, not global ([DA-048](https://github.com/biface/oxiflow/issues/140) P1/P2/P3): this site's own coupling
+    /// primitives + physical flux each side) -- default in
+    /// [`default_flux_parallel_threshold`]. Per-instance, not global
+    /// ([DA-048](https://github.com/biface/oxiflow/issues/140) P1/P2/P3): this site's own coupling
     /// granularity (one node's flux touches only its immediate face
     /// neighbours) has nothing to do with `LaharSource`'s per-node cost
     /// profile, so each gets its own threshold rather than sharing one.
@@ -50,13 +50,13 @@ pub(crate) struct ShallowLayerFlux {
 
 /// Measured: `benches/lahar_multifield.rs`'s `flux_dispatch_diagnostic`,
 /// which times this operator's `apply` on a uniform synthetic flow, on the
-/// design machine (12 logical cores) for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)), and measured
-/// again once `apply` no longer checked the advective stability condition
-/// itself ([#228](https://github.com/biface/oxiflow/issues/228)): parallel is 1.05x slower than sequential at
-/// 10,000 nodes and 0.69x its time at 100,000, so the default sits at
-/// 100,000. Both figures are from before each face was computed once
-/// instead of twice. Each node reads and writes more memory than it computes, which
-/// puts the crossover well beyond `LaharSource`'s.
+/// design machine (12 logical cores) for v0.11.0
+/// ([#284](https://github.com/biface/oxiflow/issues/284)). Parallel is 1.6x to
+/// 1.7x slower than sequential at 10,000 nodes, takes 0.92x to 1.05x its time
+/// at 100,000 and 0.75x to 0.91x at a million: the crossover lies between
+/// 70,000 and 200,000 nodes, and the default sits inside. Each node reads and
+/// writes more memory than it computes, which puts the crossover well beyond
+/// `LaharSource`'s.
 #[cfg(feature = "parallel")]
 pub(crate) fn default_flux_parallel_threshold() -> usize {
     100_000

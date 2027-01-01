@@ -28,16 +28,26 @@
 //! it to the Rayon pool. That work reads best as the sequential time of
 //! one call of the dispatched loop, the number of items times the cost of
 //! one item, rather than as a node count, which means nothing without the
-//! cost of a node. On the design machine (Intel Core i5-1335U, 12 Rayon
-//! threads), the reference run of the `oxiflow_parallel` benchmarks for
-//! v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)) puts the crossover early for loops limited by
-//! arithmetic: parallel loses while one call lasts 10 to 30 µs
-//! sequentially, and wins from about 100 µs for heavy items (a Langmuir
-//! row, a lahar source node) and 300 µs for the lightest (a closed-form
-//! coefficient), that is from about 10³ items at 100 ns each or 10⁵ items
-//! at 3 ns each. Loops limited by memory bandwidth cross much later:
-//! between 0.4 and 4 ms of sequential work for the lahar flux, around
-//! 30 ms for the FD Laplacian.
+//! cost of a node.
+//!
+//! On the design machine (Intel Core i5-1335U, 12 Rayon threads), almost
+//! every dispatched loop of the crate crosses between 30 and 150 µs of
+//! sequential work, whatever the item costs ([#284](https://github.com/biface/oxiflow/issues/284)):
+//!
+//! | Loop | Cost of an item | Crossover, in items |
+//! |---|---|---|
+//! | finite-difference gradient, Laplacian | 0.45 ns | 250 000 |
+//! | coefficient given by a function | 3 to 9 ns | 8 000 to 33 000 |
+//! | coefficient given by an expression | 35 to 50 ns | 1 200 to 1 900 |
+//! | Langmuir row, lahar source | 90 to 115 ns | 300 to 1 200 |
+//!
+//! For a new loop, divide 100 µs by the cost of an item to get a first
+//! threshold. The lahar flux is the exception: it moves more memory than it
+//! computes, and crosses between 70 000 and 200 000 faces, after 1.5 to 6 ms.
+//!
+//! The state of the machine counts as much as the loop. In one session on the
+//! same host, parallel code ran about twice as slow for a cause that was not
+//! found, and every crossover moved up, by 2 to 14 times.
 //!
 //! Two effects move the crossover in a full run. Inside a time step, a
 //! dispatch sits between sequential phases and costs more than in a
@@ -101,8 +111,7 @@ impl ParallelThreshold {
     /// own measurement (see [`calibrate_parallel_threshold`]), consistent
     /// with `sparse_threshold`/`jacobian_bandwidth` ([DA-043](https://github.com/biface/oxiflow/issues/103)), which
     /// validate nothing at all: there is no threshold floor that is
-    /// universally sensible across workloads (chrom-rs's 999 is nearly a
-    /// total loss for the FD stencils [DT-014](https://github.com/biface/oxiflow/issues/14) calibrated 49999 against).
+    /// universally sensible across workloads.
     pub(crate) fn set(&self, threshold: usize) {
         assert!(threshold > 0, "parallel threshold must be at least 1");
         self.0.store(threshold, Ordering::Relaxed);
