@@ -17,10 +17,13 @@ use oxiflow::{
     boundary::{BoundaryCondition, Dirichlet},
     context::{
         calculators::FDLaplacianCalculator, compute::ComputeContext, error::OxiflowError,
-        value::ContextValue, variable::ContextVariable,
+        quantity::PhysicalQuantity, value::ContextValue, variable::ContextVariable,
     },
-    mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D},
-    model::traits::{PhysicalModel, RequiresContext},
+    mesh::{Mesh, UniformGrid1D},
+    model::{
+        traits::{PhysicalModel, RequiresContext},
+        FieldDefinition, FieldRank,
+    },
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::BDF2Solver,
@@ -32,11 +35,7 @@ use oxiflow::{
 // ── Model ─────────────────────────────────────────────────────────────────
 
 /// Context slot of the FD Laplacian of the field.
-fn laplacian_variable() -> ContextVariable {
-    ContextVariable::External {
-        name: "laplacian".into(),
-    }
-}
+const LAPLACIAN: ContextVariable = ContextVariable::laplacian();
 
 /// `dB/dt = eta * d2B/dx2`, from the FD Laplacian of the field.
 struct MagneticDiffusion1D {
@@ -46,17 +45,26 @@ struct MagneticDiffusion1D {
 
 impl RequiresContext for MagneticDiffusion1D {
     fn required_variables(&self) -> Vec<ContextVariable> {
-        vec![laplacian_variable()]
+        vec![LAPLACIAN]
     }
 }
 
 impl PhysicalModel for MagneticDiffusion1D {
+    /// One field, the component of B parallel to the surface.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![FieldDefinition::new(
+            "magnetic_field",
+            PhysicalQuantity::custom("MagneticFluxDensity"),
+            FieldRank::Scalar,
+        )]
+    }
+
     fn compute_physics(
         &self,
         _state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
-        let laplacian = ctx.external(laplacian_variable())?.as_scalar_field()?;
+        let laplacian = ctx.external(&LAPLACIAN)?.as_scalar_field()?;
         Ok(ContextValue::ScalarField(laplacian.map(|v| self.eta * v)))
     }
 
@@ -101,34 +109,27 @@ pub(crate) fn positions(mesh: &dyn Mesh) -> Vec<f64> {
     (0..mesh.n_dof()).map(|i| mesh.coordinates(i)[0]).collect()
 }
 
-fn face(side: FaceSide) -> BoundaryRegion {
-    BoundaryRegion::Face { axis: 0, side }
-}
-
 /// Solves the field step in a conductor of diffusivity `eta`, saving one
 /// state every `save_every` steps ([`SAVE_EVERY`] for the reference runs).
 pub(crate) fn solve(eta: f64, save_every: usize) -> Result<SimulationResult, OxiflowError> {
+    let grid = Arc::new(plate()?);
     let conditions: Vec<Box<dyn BoundaryCondition>> = vec![
-        Box::new(Dirichlet::constant(face(FaceSide::Lower), SURFACE_FIELD)),
-        Box::new(Dirichlet::constant(face(FaceSide::Upper), 0.0)),
+        Box::new(Dirichlet::constant(grid.region("x_min")?, SURFACE_FIELD)),
+        Box::new(Dirichlet::constant(grid.region("x_max")?, 0.0)),
     ];
     let domain = Domain::new(
         "conductor",
         Box::new(MagneticDiffusion1D { eta }),
-        Box::new(plate()?),
+        Box::new(Arc::clone(&grid)),
     )
     .with_boundary_conditions(conditions);
     let scenario = Scenario::multi(vec![domain])?;
 
-    let mesh: Arc<dyn Mesh> = Arc::new(plate()?);
     let config = SolverConfiguration::new(
         TimeConfiguration::new(END_TIME, StepControl::Fixed { dt: DT }).saving_every(save_every),
         IntegratorKind::BDF2,
     )
-    .with_calculator(Box::new(FDLaplacianCalculator::new(
-        mesh,
-        laplacian_variable(),
-    )));
+    .with_calculator(Box::new(FDLaplacianCalculator::new(grid, LAPLACIAN)));
     BDF2Solver::new().solve(&scenario, &config)
 }
 

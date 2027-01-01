@@ -14,12 +14,16 @@
 //! makes every failure case a first-class type.
 
 use crate::context::variable::ContextVariable;
+use crate::expression::ExpressionError;
 
 /// Typed error enum for all oxiflow engine failures.
 ///
 /// Each variant corresponds to a distinct, matchable failure mode.
 /// The `source` field in `ComputationFailed` preserves the original error
 /// for error-chain display while keeping the variant matchable.
+///
+/// The enum is `#[non_exhaustive]`: a `match` outside the crate needs a
+/// wildcard arm, and a new variant does not break it.
 ///
 /// # Serialisation
 ///
@@ -44,10 +48,11 @@ use crate::context::variable::ContextVariable;
 /// };
 /// assert!(matches!(err, OxiflowError::TypeMismatch { .. }));
 /// ```
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum OxiflowError {
     /// No calculator registered for the required variable.
-    #[error("missing calculator for variable: {0}")]
+    #[error("missing calculator for variable: {0}{note}", note = .0.missing_note())]
     MissingCalculator(ContextVariable),
 
     /// A calculator returned an error while computing a variable.
@@ -176,6 +181,40 @@ pub enum OxiflowError {
     /// only produced under specific features.
     #[error("no GPU adapter available (gpu feature enabled but no compatible device found)")]
     GpuUnavailable,
+
+    /// An [`Expression`](crate::expression::Expression) has no value at the
+    /// point, or reads a coordinate the position does not have
+    /// ([DD-072](https://github.com/biface/oxiflow/issues/215)).
+    #[error("expression error{}: {error}", in_place(.place))]
+    Expression {
+        /// What the expression was evaluated for: the condition and its
+        /// region, the node or the point, the time. `None` when it comes from
+        /// [`Expression::evaluate`](crate::expression::Expression::evaluate)
+        /// itself, whose caller knows the point.
+        place: Option<String>,
+        /// Why it has no value there.
+        error: ExpressionError,
+    },
+}
+
+fn in_place(place: &Option<String>) -> String {
+    place
+        .as_ref()
+        .map_or_else(String::new, |place| format!(" in {place}"))
+}
+
+impl OxiflowError {
+    /// Says what the expression was evaluated for, if this is the error of
+    /// one that does not say it yet. `place` is called in that case only.
+    pub(crate) fn evaluated_for(self, place: impl FnOnce() -> String) -> Self {
+        match self {
+            Self::Expression { place: None, error } => Self::Expression {
+                place: Some(place()),
+                error,
+            },
+            other => other,
+        }
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -185,12 +224,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_first_place_given_to_an_expression_error_is_kept() {
+        let axis = OxiflowError::Expression {
+            place: None,
+            error: ExpressionError::UnknownAxis {
+                axis: 1,
+                dimension: 1,
+            },
+        };
+        let text = "the expression reads coordinate 1 in dimension 1";
+        assert_eq!(axis.to_string(), format!("expression error: {text}"));
+        let placed = axis.evaluated_for(|| "node 3".into());
+        let placed = placed.evaluated_for(|| "the domain".into());
+        assert_eq!(
+            placed.to_string(),
+            format!("expression error in node 3: {text}")
+        );
+    }
+
+    #[test]
     fn missing_calculator_matches_variable() {
         let err = OxiflowError::MissingCalculator(ContextVariable::Time);
         assert!(matches!(
             err,
             OxiflowError::MissingCalculator(ContextVariable::Time)
         ));
+    }
+
+    #[test]
+    fn a_missing_calculator_says_when_the_crate_has_none() {
+        use crate::context::derivation::{Derivation, Operand, Operator};
+        let message = |v: ContextVariable| OxiflowError::MissingCalculator(v).to_string();
+        let divergence = Derivation::new(Operator::Divergence, "velocity");
+        let tau = Operand::Variable { name: "tau".into() };
+        for variable in [
+            divergence.clone().into(),
+            ContextVariable::partial_of(tau, 0),
+        ] {
+            assert!(message(variable).contains("no built-in calculator"));
+        }
+        for variable in [
+            ContextVariable::partial(0),
+            ContextVariable::laplacian_of("u"),
+        ] {
+            assert!(!message(variable).contains("no built-in calculator"));
+        }
     }
 
     #[test]
@@ -204,10 +282,7 @@ mod tests {
         let source: Box<dyn std::error::Error + Send + Sync> =
             Box::new(std::io::Error::other("calculator error"));
         let err = OxiflowError::ComputationFailed {
-            variable: ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            },
+            variable: ContextVariable::partial(0),
             source,
         };
         assert!(matches!(err, OxiflowError::ComputationFailed { .. }));
@@ -218,14 +293,11 @@ mod tests {
         let source: Box<dyn std::error::Error + Send + Sync> =
             Box::new(std::io::Error::other("overflow"));
         let err = OxiflowError::ComputationFailed {
-            variable: ContextVariable::SpatialGradient {
-                dimension: 1,
-                component: None,
-            },
+            variable: ContextVariable::partial(1),
             source,
         };
         let msg = err.to_string();
-        assert!(msg.contains("SpatialGradient"));
+        assert!(msg.contains("Partial(axis=1"));
         assert!(msg.contains("overflow"));
     }
 

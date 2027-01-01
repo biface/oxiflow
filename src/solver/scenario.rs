@@ -10,17 +10,24 @@
 //! case without verbosity; additional domains and coupling operators are added
 //! without any API change ([DD-020](https://github.com/biface/oxiflow/issues/57)).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::boundary::{BoundaryCondition, BoundaryConditionSpec};
+use crate::boundary::{BoundaryCondition, BoundaryConditionSpec, BoundarySite, SharedUnknown};
 use crate::context::error::OxiflowError;
-use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
 use crate::coupling::{CouplingOperator, Interface};
-use crate::mesh::{Mesh, MeshSpec, UniformGrid1D};
+use crate::discretization::support::{BoundSupport, BoundSupports};
+use crate::discretization::{FieldSupport, FieldSupports};
+use crate::expression::Expression;
+use crate::mesh::spec::DescribedMesh;
+use crate::mesh::{BoundaryRegion, Discretization, Mesh, MeshSpec};
+use crate::model::spec::InitialSource;
 use crate::model::traits::PhysicalModel;
 use crate::model::{InitialStateSpec, ModelSpec, PrescribedInitialState};
+use crate::solver::initialisation::{initial_state, InitialExpression};
+use crate::solver::prepared::domain_conditions;
 
 // ── DomainId ──────────────────────────────────────────────────────────────────
 
@@ -85,7 +92,7 @@ impl From<&str> for DomainId {
 /// # Serialisation
 ///
 /// `Domain` does not implement `serde::Serialize` / `serde::Deserialize`.
-/// It holds `Box<dyn PhysicalModel>`, `Box<dyn Mesh>`, and
+/// It holds `Box<dyn PhysicalModel>`, `Arc<dyn Mesh>`, and
 /// `Box<dyn BoundaryCondition>` (trait objects), which cannot be serialised
 /// directly. See `SimulationSnapshot` ([DT-025](https://github.com/biface/oxiflow/issues/66) Option B).
 #[non_exhaustive]
@@ -94,10 +101,19 @@ pub struct Domain {
     pub id: DomainId,
     /// Physical model — declares and computes field equations.
     pub model: Box<dyn PhysicalModel>,
-    /// Spatial mesh — INV-1.
-    pub mesh: Box<dyn Mesh>,
+    /// Spatial mesh, the geometry of the domain — INV-1.
+    ///
+    /// Shared, so that what is built on this geometry (the support of a
+    /// field, a flux scheme, a calculator) can hold it without copying the
+    /// nodes ([DA-074](https://github.com/biface/oxiflow/issues/233), item 8).
+    pub mesh: Arc<dyn Mesh>,
     /// Boundary conditions applied after context calculation, before physics.
-    pub boundary_conditions: Vec<Box<dyn BoundaryCondition>>,
+    pub boundary_conditions: Vec<Arc<dyn BoundaryCondition>>,
+    /// Supports bound to the fields of the model, by name; the nodes of the
+    /// mesh for the others.
+    bound_supports: BoundSupports,
+    /// Expressions the fields start from, in the order of the calls.
+    initial_expressions: Vec<InitialExpression>,
 }
 
 impl Domain {
@@ -105,6 +121,9 @@ impl Domain {
     ///
     /// `boundary_conditions` is initialised to an empty list. Use
     /// `with_boundary_conditions` to attach BCs.
+    ///
+    /// The domain takes the boxed mesh over as a shared one, `domain.mesh`:
+    /// clone that `Arc` to build a component on the same nodes.
     pub fn new(
         id: impl Into<DomainId>,
         model: Box<dyn PhysicalModel>,
@@ -113,9 +132,173 @@ impl Domain {
         Self {
             id: id.into(),
             model,
-            mesh,
+            mesh: Arc::from(mesh),
             boundary_conditions: vec![],
+            bound_supports: BoundSupports::default(),
+            initial_expressions: vec![],
         }
+    }
+
+    /// Places the unknowns of a field the model defines
+    /// ([`PhysicalModel::fields`]) on `support`
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233), item 3).
+    ///
+    /// A field without a support of its own is on the nodes of the domain
+    /// mesh. The model does not know its supports: the same one runs on
+    /// other supports by changing the domain (INV-8).
+    ///
+    /// The binding is checked with the initial state, by
+    /// [`Scenario::validate`] and by the solvers: a field the model does not
+    /// define, a field bound twice or a support of another dimension than the
+    /// mesh is an `OxiflowError::InvalidDomain`.
+    ///
+    /// # Examples
+    ///
+    /// The velocity of an acoustic model on the midpoints of the grid that
+    /// carries the pressure:
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::discretization::{Discretization, FieldSupport};
+    /// use oxiflow::mesh::UniformGrid1D;
+    /// use oxiflow::solver::Domain;
+    /// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError, PhysicalQuantity};
+    /// # use oxiflow::mesh::Mesh;
+    /// # use oxiflow::model::{FieldDefinition, FieldRank, PhysicalModel, RequiresContext};
+    /// # struct Acoustics;
+    /// # impl RequiresContext for Acoustics {
+    /// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+    /// # }
+    /// # impl PhysicalModel for Acoustics {
+    /// #     fn compute_physics(&self, state: &ContextValue, _: &ComputeContext)
+    /// #         -> Result<ContextValue, OxiflowError> { Ok(state.clone()) }
+    /// #     fn initial_state(&self, _: &dyn Mesh) -> ContextValue { ContextValue::Scalar(0.0) }
+    /// #     fn name(&self) -> &str { "acoustics" }
+    /// #     fn fields(&self) -> Vec<FieldDefinition> {
+    /// #         vec![
+    /// #             FieldDefinition::new("pressure", PhysicalQuantity::pressure(), FieldRank::Scalar),
+    /// #             FieldDefinition::new("velocity", PhysicalQuantity::velocity(), FieldRank::Vector),
+    /// #         ]
+    /// #     }
+    /// # }
+    /// let midpoints = UniformGrid1D::new(4, 0.125, 0.875)?;
+    /// let domain = Domain::new("pipe", Box::new(Acoustics), Box::new(UniformGrid1D::new(5, 0.0, 1.0)?))
+    ///     .with_field_support("velocity", FieldSupport::Mesh(Arc::new(midpoints)));
+    ///
+    /// assert_eq!(domain.supports().of("pressure").n_dof(), 5);
+    /// assert_eq!(domain.supports().of("velocity").n_dof(), 4);
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    pub fn with_field_support(
+        mut self,
+        field: impl Into<Cow<'static, str>>,
+        support: FieldSupport,
+    ) -> Self {
+        self.bound_supports = self.bound_supports.with(field.into(), support);
+        self
+    }
+
+    /// The supports bound to fields, in the order of the calls.
+    pub(crate) fn bound_supports(&self) -> &[BoundSupport] {
+        self.bound_supports.as_slice()
+    }
+
+    /// The supports of the fields, over the mesh of the domain: what the
+    /// engine places in each [`ComputeContext`](crate::context::ComputeContext).
+    pub fn supports(&self) -> FieldSupports {
+        FieldSupports::from_parts(Arc::clone(&self.mesh), self.bound_supports.clone())
+    }
+
+    /// Starts the only field of the domain from `value`, a function u₀(x, t)
+    /// written as data ([DD-072](https://github.com/biface/oxiflow/issues/215)),
+    /// instead of the initial condition of the model.
+    ///
+    /// It is evaluated at the position of each unknown of the support of the
+    /// field, and at the time the run starts: the same expression describes
+    /// the state on any mesh, in 1D, 2D or 3D. For a model that defines no
+    /// field ([`PhysicalModel::fields`]), the state is a `ScalarField` on the
+    /// nodes of the mesh. For one that defines several, use
+    /// [`with_field_initial_expression`](Self::with_field_initial_expression).
+    ///
+    /// A state prescribed by [`PrescribedInitialState`], a snapshot for
+    /// instance, takes precedence over the expression.
+    ///
+    /// The expression is checked with the initial state, by
+    /// [`Scenario::validate`] and by the solvers: a coordinate the mesh does
+    /// not have is an `OxiflowError::InvalidDomain`, a point where the
+    /// expression has no value an `OxiflowError::Expression` that gives the
+    /// position and the time.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use oxiflow::expression::Expression;
+    /// use oxiflow::mesh::UniformGrid1D;
+    /// use oxiflow::solver::{initialisation::initial_state, Domain};
+    /// # use oxiflow::context::{ComputeContext, ContextValue, ContextVariable, OxiflowError};
+    /// # use oxiflow::model::{PhysicalModel, RequiresContext};
+    /// # struct Heat;
+    /// # impl RequiresContext for Heat {
+    /// #     fn required_variables(&self) -> Vec<ContextVariable> { vec![] }
+    /// # }
+    /// # impl PhysicalModel for Heat {
+    /// #     fn compute_physics(&self, state: &ContextValue, _: &ComputeContext)
+    /// #         -> Result<ContextValue, OxiflowError> { Ok(state.clone()) }
+    /// #     fn name(&self) -> &str { "heat" }
+    /// # }
+    /// let grid = UniformGrid1D::new(3, 0.0, 1.0)?;
+    /// let bar = Domain::new("bar", Box::new(Heat), Box::new(grid))
+    ///     .with_initial_expression(300.0 + 10.0 * Expression::Coord(0));
+    ///
+    /// let start = initial_state(&bar, 0.0)?;
+    /// assert_eq!(start.as_scalar_field()?.as_slice(), &[300.0, 305.0, 310.0]);
+    /// # Ok::<(), OxiflowError>(())
+    /// ```
+    pub fn with_initial_expression(mut self, value: impl Into<Expression>) -> Self {
+        self.initial_expressions.push(InitialExpression {
+            field: None,
+            components: vec![value.into()],
+        });
+        self
+    }
+
+    /// Starts the field `field` of the model from `components`, one
+    /// expression per component of the field; see
+    /// [`with_initial_expression`](Self::with_initial_expression).
+    ///
+    /// The fields without an expression keep the initial condition of the
+    /// model. A field the model does not define, one given twice and a wrong
+    /// number of components are each an `OxiflowError::InvalidDomain`, found
+    /// with the initial state.
+    ///
+    /// # Examples
+    ///
+    /// A pressure pulse in a pipe, the velocity being at rest:
+    ///
+    /// ```rust
+    /// # use oxiflow::expression::Expression;
+    /// # use oxiflow::solver::Domain;
+    /// # fn start(pipe: Domain) -> Domain {
+    /// let x = Expression::Coord(0);
+    /// pipe.with_field_initial_expression("pressure", [(-(x - 0.5).powi(2) / 0.01).exp()])
+    ///     .with_field_initial_expression("velocity", [0.0.into()])
+    /// # }
+    /// ```
+    pub fn with_field_initial_expression(
+        mut self,
+        field: impl Into<Cow<'static, str>>,
+        components: impl IntoIterator<Item = Expression>,
+    ) -> Self {
+        self.initial_expressions.push(InitialExpression {
+            field: Some(field.into()),
+            components: components.into_iter().collect(),
+        });
+        self
+    }
+
+    /// The initial expressions, in the order of the calls.
+    pub(crate) fn initial_expressions(&self) -> &[InitialExpression] {
+        &self.initial_expressions
     }
 
     /// Attaches boundary conditions to this domain.
@@ -162,7 +345,7 @@ impl Domain {
     /// # Ok::<(), OxiflowError>(())
     /// ```
     pub fn with_boundary_conditions(mut self, bcs: Vec<Box<dyn BoundaryCondition>>) -> Self {
-        self.boundary_conditions = bcs;
+        self.boundary_conditions = bcs.into_iter().map(Arc::from).collect();
         self
     }
 }
@@ -177,8 +360,8 @@ impl Domain {
 /// A `DomainSpec` is consumed once, by `TryFrom<DomainSpec> for Domain`:
 /// the mesh is built once and shared between the domain and the model that
 /// needs it (a flux scheme), the model is wrapped in a
-/// [`PrescribedInitialState`] when `initial_state` is given, and the domain
-/// is checked against its mesh as [`Scenario::validate`] would. `Domain`
+/// [`PrescribedInitialState`] when `initial_state` gives values (an
+/// expression is given to the domain instead), and the domain is checked against its mesh as [`Scenario::validate`] would. `Domain`
 /// itself stays non-serialisable ([DT-025](https://github.com/biface/oxiflow/issues/66)):
 /// the spec is the external form, never a serialised domain.
 ///
@@ -201,8 +384,8 @@ impl Domain {
 /// # Examples
 ///
 /// ```rust
-/// use oxiflow::boundary::{BoundaryConditionSpec, TimeFunctionSpec};
-/// use oxiflow::mesh::{BoundaryRegion, FaceSide, MeshSpec};
+/// use oxiflow::boundary::{BoundaryConditionSpec, BoundaryValueSpec};
+/// use oxiflow::mesh::MeshSpec;
 /// use oxiflow::model::{InitialStateSpec, ModelSpec};
 /// use oxiflow::operators::{FluxBoundarySpec, FluxSchemeSpec};
 /// use oxiflow::solver::{Domain, DomainSpec};
@@ -220,8 +403,8 @@ impl Domain {
 ///     },
 /// )
 /// .with_boundary_conditions(vec![BoundaryConditionSpec::Dirichlet {
-///     region: BoundaryRegion::Face { axis: 0, side: FaceSide::Lower },
-///     value: TimeFunctionSpec::Constant(1.0),
+///     region: "x_min".into(),
+///     value: BoundaryValueSpec::Constant(1.0),
 /// }])
 /// .with_initial_state(InitialStateSpec::Uniform(0.0));
 ///
@@ -281,33 +464,78 @@ impl TryFrom<DomainSpec> for Domain {
     ///
     /// # Errors
     ///
-    /// - `OxiflowError::PreconditionFailed` if the mesh parameters are
-    ///   invalid (see [`UniformGrid1D::new`]);
+    /// - those of `Arc::<dyn Mesh>::try_from` if the mesh parameters are
+    ///   invalid ([`MeshSpec`]);
+    /// - `OxiflowError::InvalidDomain` if the mesh is not a uniform 1D grid:
+    ///   every model [`ModelSpec`] describes is built on one, until the
+    ///   finite-element discretisation
+    ///   ([#218](https://github.com/biface/oxiflow/issues/218));
+    /// - `OxiflowError::InvalidDomain` if a boundary condition is on a region
+    ///   whose name the mesh does not know, with those it knows;
     /// - `OxiflowError::ExternalData` if a tabulated value of a boundary
     ///   condition has fewer than two points or unordered times;
+    /// - `OxiflowError::InvalidDomain` if a boundary condition cannot act on
+    ///   the mesh ([`BoundaryCondition::check_on`]);
     /// - `OxiflowError::InvalidDomain` if the initial state does not have one
-    ///   value per node of the mesh.
+    ///   value per node of the mesh, or is an expression that reads a
+    ///   coordinate the mesh does not have;
+    /// - `OxiflowError::Expression` if the initial expression has no value at
+    ///   a node. One that reads the time is evaluated when the run starts,
+    ///   since the start time belongs to the [`Scenario`].
     fn try_from(spec: DomainSpec) -> Result<Self, OxiflowError> {
-        let grid = match spec.mesh {
-            MeshSpec::UniformGrid1D {
-                n_points,
-                x_start,
-                x_end,
-            } => Arc::new(UniformGrid1D::new(n_points, x_start, x_end)?),
+        let grid = match spec.mesh.describe()? {
+            DescribedMesh::Grid(grid) => grid,
+            DescribedMesh::Elements(mesh) => {
+                return Err(OxiflowError::InvalidDomain(format!(
+                    "domain '{}': its model needs a uniform 1D grid, its mesh is made of \
+                     elements in dimension {}; no model on such a mesh can be described yet",
+                    spec.id,
+                    mesh.spatial_dimension()
+                )))
+            }
         };
         let mut model = spec.model.into_model(Arc::clone(&grid));
-        if let Some(initial_state) = spec.initial_state {
-            let state = initial_state.into_state(grid.n_dof());
-            model = Box::new(PrescribedInitialState::new(model, state));
+        let mut initial_expressions = vec![];
+        let mut starts_from_time = false;
+        match spec.initial_state.map(|s| s.into_source(grid.n_dof())) {
+            Some(InitialSource::State(state)) => {
+                model = Box::new(PrescribedInitialState::new(model, state));
+            }
+            Some(InitialSource::Expression(expression)) => {
+                starts_from_time = expression.reads_time();
+                initial_expressions.push(InitialExpression {
+                    field: None,
+                    components: vec![expression],
+                });
+            }
+            None => {}
         }
         let boundary_conditions = spec
             .boundary_conditions
             .into_iter()
-            .map(BoundaryConditionSpec::into_condition)
-            .collect::<Result<Vec<_>, _>>()?;
-        let domain = Domain::new(spec.id, model, Box::new(grid))
-            .with_boundary_conditions(boundary_conditions);
-        check_domain(&domain)?;
+            .map(|condition| condition.into_condition(grid.as_ref()).map(Arc::from))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| in_domain(&spec.id, error))?;
+        let domain = Domain {
+            id: spec.id,
+            model,
+            mesh: grid,
+            boundary_conditions,
+            bound_supports: BoundSupports::default(),
+            initial_expressions,
+        };
+        check_mesh(&domain)?;
+        for condition in &domain.boundary_conditions {
+            condition
+                .check_on(domain.mesh.as_ref())
+                .map_err(|error| in_domain(&domain.id, error))?;
+        }
+        match initial_state(&domain, 0.0) {
+            // It may have a value at the start time of the scenario.
+            Err(OxiflowError::Expression { .. }) if starts_from_time => {}
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
         Ok(domain)
     }
 }
@@ -328,7 +556,7 @@ impl TryFrom<DomainSpec> for Domain {
 ///
 /// `Scenario` does not implement `serde::Serialize` / `serde::Deserialize`.
 /// It contains `Vec<Domain>`, which holds trait objects (`Box<dyn PhysicalModel>`,
-/// `Box<dyn Mesh>`). Restoring a simulation from a snapshot requires user code
+/// `Arc<dyn Mesh>`). Restoring a simulation from a snapshot requires user code
 /// to reconstruct `Scenario` from its own configuration and inject the physical
 /// state from `SimulationSnapshot` ([DT-025](https://github.com/biface/oxiflow/issues/66) Option B, v0.6.0).
 ///
@@ -542,26 +770,34 @@ impl Scenario {
     /// Collects the requirements of the models, of the boundary conditions
     /// and of the coupling operators, sorted and deduplicated.
     pub fn context_requirements(&self) -> Vec<ContextVariable> {
-        let mut requirements: Vec<ContextVariable> = self
-            .domains
-            .iter()
-            .flat_map(|d| d.model.required_variables())
-            .collect();
+        self.requirements_where(|_| true)
+    }
 
-        // J2: extend with BC requirements
-        self.domains.iter().for_each(|d| {
-            requirements.extend(
-                d.boundary_conditions
-                    .iter()
-                    .flat_map(|bc| bc.required_variables()),
-            );
-        });
+    /// The variables required on the domain `id`: by its model, by its
+    /// boundary conditions, and by the coupling operators whose interface
+    /// has it on one side, since an operator reads its requirements on both
+    /// ([`CouplingContext`](crate::coupling::CouplingContext)). Sorted and
+    /// deduplicated.
+    pub(crate) fn domain_requirements(&self, id: &DomainId) -> Vec<ContextVariable> {
+        self.requirements_where(|domain| domain == id)
+    }
 
-        // J3: extend with coupling operator requirements
-        self.couplings.iter().for_each(|c| {
-            requirements.extend(c.required_variables());
-        });
-
+    /// The requirements of the domains `wanted` and of the couplings with
+    /// one of them on a side, sorted and deduplicated.
+    fn requirements_where(&self, wanted: impl Fn(&DomainId) -> bool) -> Vec<ContextVariable> {
+        let mut requirements = Vec::new();
+        for domain in self.domains.iter().filter(|domain| wanted(&domain.id)) {
+            requirements.extend(domain.model.required_variables());
+            for condition in &domain.boundary_conditions {
+                requirements.extend(condition.required_variables());
+            }
+        }
+        for coupling in &self.couplings {
+            let interface = coupling.interface();
+            if wanted(interface.source()) || wanted(interface.target()) {
+                requirements.extend(coupling.required_variables());
+            }
+        }
         requirements.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         requirements.dedup();
         requirements
@@ -574,30 +810,93 @@ impl Scenario {
     /// Verifies that at least one domain is present, that no two domains
     /// share an identifier, that every coupling interface names two domains
     /// of the scenario ([#230](https://github.com/biface/oxiflow/issues/230)),
-    /// that no domain has an empty mesh, and that each domain's initial state
-    /// has one row per mesh node: the length of a `ScalarField`, the row
-    /// count of a `VectorField`, against `mesh.n_dof()`. Other `ContextValue`
-    /// variants are not sized by the mesh and are left unchecked. The initial
-    /// state is checked here because [`PhysicalModel::initial_state`] cannot
-    /// report an error, and a state prescribed from outside the model
-    /// ([`PrescribedInitialState`]) can be of any size.
+    /// that no domain has an empty mesh, and that the initial state of each
+    /// domain can be built and has the shape of its fields
+    /// ([`initial_state`]):
+    ///
+    /// - a model that defines fields ([`PhysicalModel::fields`]) has each of
+    ///   them bound to one support at most, of the dimension of the mesh, and
+    ///   an initial state with as many rows as the support has unknowns and
+    ///   as many components as the definition gives;
+    /// - for a model that defines none, the length of a `ScalarField` or the
+    ///   row count of a `VectorField` is the number of nodes of the mesh. The
+    ///   other `ContextValue` variants are not sized by the mesh and are left
+    ///   unchecked.
+    ///
+    /// The boundary conditions of each domain must designate regions its mesh
+    /// has and fields its model defines, and only one of them the rest of the
+    /// boundary of a field. If the model defines its fields, each part of the
+    /// boundary must be covered for every field whose equation has spatial
+    /// derivatives: by a condition, or by a coupling interface placed there
+    /// with [`Interface::with_regions`]
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
     ///
     /// Context requirements are not checked here: a requirement that no
     /// calculator provides is reported when the calculator chain is built
     /// ([`build_calculator_chain`](crate::solver::chain::build_calculator_chain)).
     ///
+    /// This method builds the initial states and drops them.
     /// [`Solver::solve`](crate::solver::Solver::solve) and the orchestrator
-    /// call it before the first step; a caller that drives
+    /// make the same checks before the first step, on the state they start
+    /// from; a caller that drives
     /// [`SteppableSolver::step`](crate::solver::methods::SteppableSolver::step)
-    /// in its own loop calls it itself.
+    /// in its own loop calls this method, or `initial_state`, itself.
     ///
     /// # Errors
     ///
     /// `OxiflowError::InvalidDomain` if the scenario has no domain, if two
     /// domains share an identifier, if an interface names a domain the
-    /// scenario does not hold, if a domain's mesh is empty, or if a domain's
-    /// initial state does not match its mesh.
+    /// scenario does not hold or a region its mesh does not have, if a
+    /// domain's mesh is empty, if a part of a boundary is not covered; the
+    /// errors of
+    /// [`DomainConditions::with_fields`](crate::boundary::DomainConditions::with_fields);
+    /// and those of `initial_state`.
     pub fn validate(&self) -> Result<(), OxiflowError> {
+        self.check_structure()?;
+        self.domains.iter().try_for_each(|domain| {
+            initial_state(domain, self.t_start)?;
+            domain_conditions(domain, &self.interface_regions(&domain.id)).map(drop)
+        })
+    }
+
+    /// The unknowns of the domain `id` that several boundary conditions hold:
+    /// the corner of two walls, or a region designated twice
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// The condition declared last prevails. The solvers do not call this
+    /// method: it is there to check a scenario.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`validate`](Self::validate) for this domain;
+    /// `OxiflowError::InvalidDomain` if the scenario does not hold it.
+    pub fn shared_unknowns(&self, id: &DomainId) -> Result<Vec<SharedUnknown>, OxiflowError> {
+        let domain = self.domain(id).ok_or_else(|| {
+            OxiflowError::InvalidDomain(format!("the scenario does not hold domain '{id}'"))
+        })?;
+        let state = initial_state(domain, self.t_start)?;
+        let conditions = domain_conditions(domain, &self.interface_regions(id))?;
+        Ok(conditions.shared_unknowns(&state))
+    }
+
+    fn domain(&self, id: &DomainId) -> Option<&Domain> {
+        self.domains.iter().find(|domain| &domain.id == id)
+    }
+
+    /// The regions of the boundary of the domain `id` that belong to a
+    /// coupling interface.
+    pub(crate) fn interface_regions(&self, id: &DomainId) -> Vec<BoundaryRegion> {
+        let sides = self.interfaces.iter().flat_map(Interface::sides);
+        sides
+            .filter(|(domain, _)| *domain == id)
+            .filter_map(|(_, region)| region)
+            .collect()
+    }
+
+    /// The part of [`validate`](Self::validate) that does not need the
+    /// initial states: the solvers call it, then build each state, checked,
+    /// once.
+    pub(crate) fn check_structure(&self) -> Result<(), OxiflowError> {
         if self.domains.is_empty() {
             return Err(OxiflowError::InvalidDomain(
                 "Scenario has no domains".into(),
@@ -605,19 +904,37 @@ impl Scenario {
         }
         check_unique_ids(&self.domains)?;
         self.check_interfaces()?;
-        self.domains.iter().try_for_each(check_domain)
+        self.domains.iter().try_for_each(check_mesh)?;
+        self.check_derived_quantities()
+    }
+
+    /// Checks that every derived quantity required on a domain exists there:
+    /// its field, its axis and the rank its operator applies to
+    /// ([DA-079](https://github.com/biface/oxiflow/issues/267)).
+    fn check_derived_quantities(&self) -> Result<(), OxiflowError> {
+        self.domains.iter().try_for_each(|domain| {
+            let required = self.domain_requirements(&domain.id);
+            check_derived(domain, &required)
+        })
     }
 
     /// Checks that every coupling interface names two domains of the
-    /// scenario: the orchestrator reads and writes the coupled states under
-    /// these identifiers.
+    /// scenario, and regions of their boundaries: the orchestrator reads and
+    /// writes the coupled states under these identifiers.
     fn check_interfaces(&self) -> Result<(), OxiflowError> {
         for interface in &self.interfaces {
-            for id in [interface.source(), interface.target()] {
-                if !self.domains.iter().any(|domain| &domain.id == id) {
+            for (id, region) in interface.sides() {
+                let Some(domain) = self.domain(id) else {
                     return Err(OxiflowError::InvalidDomain(format!(
                         "{interface} names domain '{id}', which the scenario does not hold"
                     )));
+                };
+                if let Some(region) = region {
+                    BoundarySite::new(Arc::clone(&domain.mesh), region).map_err(|error| {
+                        OxiflowError::InvalidDomain(format!(
+                            "{interface} is on {region} of domain '{id}': {error}"
+                        ))
+                    })?;
                 }
             }
         }
@@ -639,25 +956,45 @@ fn check_unique_ids(domains: &[Domain]) -> Result<(), OxiflowError> {
     Ok(())
 }
 
-/// Checks that `domain` has a non-empty mesh and an initial state sized by
-/// it: the per-domain part of [`Scenario::validate`], also run on a domain
-/// built from a [`DomainSpec`].
-fn check_domain(domain: &Domain) -> Result<(), OxiflowError> {
-    let n_dof = domain.mesh.n_dof();
-    if n_dof == 0 {
+/// Checks that the derived quantities among `variables` exist for the model of
+/// `domain`.
+pub(crate) fn check_derived(
+    domain: &Domain,
+    variables: &[ContextVariable],
+) -> Result<(), OxiflowError> {
+    let mut derived = variables
+        .iter()
+        .filter_map(|variable| match variable {
+            ContextVariable::Derived(derivation) => Some(derivation),
+            _ => None,
+        })
+        .peekable();
+    if derived.peek().is_none() {
+        return Ok(());
+    }
+    let (fields, dimension) = (domain.model.fields(), domain.mesh.spatial_dimension());
+    derived.try_for_each(|derivation| {
+        derivation.check(&fields, dimension).map_err(|reason| {
+            OxiflowError::InvalidDomain(format!("domain '{}': {derivation}: {reason}", domain.id))
+        })
+    })
+}
+
+/// Names the domain an `InvalidDomain` error is about.
+pub(crate) fn in_domain(id: &DomainId, error: OxiflowError) -> OxiflowError {
+    match error {
+        OxiflowError::InvalidDomain(message) => {
+            OxiflowError::InvalidDomain(format!("domain '{id}': {message}"))
+        }
+        other => other,
+    }
+}
+
+/// Checks that `domain` has a non-empty mesh.
+fn check_mesh(domain: &Domain) -> Result<(), OxiflowError> {
+    if domain.mesh.n_dof() == 0 {
         return Err(OxiflowError::InvalidDomain(format!(
             "domain '{}' has empty mesh",
-            domain.id
-        )));
-    }
-    let rows = match domain.model.initial_state(domain.mesh.as_ref()) {
-        ContextValue::ScalarField(field) => Some(field.len()),
-        ContextValue::VectorField(field) => Some(field.nrows()),
-        _ => None,
-    };
-    if let Some(rows) = rows.filter(|&rows| rows != n_dof) {
-        return Err(OxiflowError::InvalidDomain(format!(
-            "domain '{}': initial state has {rows} rows, its mesh has {n_dof} nodes",
             domain.id
         )));
     }
@@ -704,10 +1041,7 @@ mod tests {
     struct NeedsGradient;
     impl RequiresContext for NeedsGradient {
         fn required_variables(&self) -> Vec<ContextVariable> {
-            vec![ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None,
-            }]
+            vec![ContextVariable::partial(0)]
         }
     }
     impl PhysicalModel for NeedsGradient {
@@ -855,10 +1189,7 @@ mod tests {
         let s = Scenario::multi(vec![d1, d2]).unwrap();
         let reqs = s.context_requirements();
         assert!(reqs.contains(&ContextVariable::Time));
-        assert!(reqs.contains(&ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: None
-        }));
+        assert!(reqs.contains(&ContextVariable::partial(0)));
     }
 
     // ── validate ──────────────────────────────────────────────────────────────
@@ -998,9 +1329,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &Ctx,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }
@@ -1012,6 +1343,19 @@ mod tests {
         let domain =
             Domain::new("col", Box::new(NeedsTime), make_mesh()).with_boundary_conditions(vec![bc]);
         assert_eq!(domain.boundary_conditions.len(), 1);
+    }
+
+    #[test]
+    fn the_domain_mesh_is_shared_without_a_copy() {
+        let grid = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
+        let nodes = grid.coordinates(0).as_ptr();
+        let domain = Domain::new("d", Box::new(NeedsTime), Box::new(Arc::clone(&grid)));
+        assert_eq!(domain.mesh.coordinates(0).as_ptr(), nodes);
+
+        let held = Arc::clone(&domain.mesh);
+        drop(domain);
+        assert_eq!(held.n_dof(), 5);
+        assert_eq!(held.coordinates(0).as_ptr(), nodes);
     }
 
     #[test]
@@ -1027,12 +1371,9 @@ mod tests {
             .with_boundary_conditions(vec![bc]);
         let scenario = Scenario::multi(vec![domain]).unwrap();
         let reqs = scenario.context_requirements();
-        // NeedsGradient requires SpatialGradient; TimeDependentBC requires Time.
+        // NeedsGradient requires a derivative; TimeDependentBC requires Time.
         assert!(reqs.contains(&ContextVariable::Time));
-        assert!(reqs.contains(&ContextVariable::SpatialGradient {
-            dimension: 0,
-            component: None
-        }));
+        assert!(reqs.contains(&ContextVariable::partial(0)));
     }
 
     #[test]
@@ -1047,5 +1388,25 @@ mod tests {
             reqs.iter().filter(|v| **v == ContextVariable::Time).count(),
             1
         );
+    }
+
+    // ── Field supports ───────────────────────────────────────────────────────
+
+    #[test]
+    fn a_bound_support_reaches_the_supports_of_the_domain() {
+        use crate::discretization::support::tests::Midpoints;
+        use crate::model::DefinedFields;
+
+        let grid = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
+        let domain = Domain::new(
+            "pipe",
+            Box::new(DefinedFields::acoustic()),
+            Box::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap()),
+        )
+        .with_field_support("velocity", FieldSupport::Nodal(Arc::new(Midpoints(grid))));
+
+        let supports = domain.supports();
+        assert_eq!(supports.of("velocity").n_dof(), 4);
+        assert!(Arc::ptr_eq(supports.mesh(), &domain.mesh));
     }
 }

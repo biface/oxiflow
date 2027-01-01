@@ -31,12 +31,10 @@
 //!
 //! The model is `rsc/models/langmuir_multi.rs`, shared with the
 //! `langmuir_multi` benchmark and used here unchanged: the column and the
-//! isotherm of its `ascorbic_erythorbic` case, fed through a
-//! `TemporalInjection::SustainedStep`. It writes the transport equation
-//! as dc/dt = -(I + Fe * M)^-1 * ue * dc/dz, with M = dq/dc, and takes the
-//! first-order upwind gradient (`FDGradientCalculator`, `FDScheme::Backward`),
-//! the feed concentration standing in as the ghost value upstream of the
-//! inlet node.
+//! isotherm of its `ascorbic_erythorbic` case. It writes the transport
+//! equation as dc/dt = -(I + Fe * M)^-1 * ue * dc/dz, with M = dq/dc, and
+//! takes the first-order upwind gradient (`FDGradientCalculator`,
+//! `FDScheme::Backward`).
 //!
 //! | Parameter | Value |
 //! |---|---|
@@ -52,6 +50,24 @@
 //! from the linear regime for the competition to show (a 29 % roll-up),
 //! while the explicit integration stays well inside its stability limit
 //! (see "Grid and integrator").
+//!
+//! ## Field and boundary conditions
+//!
+//! The model defines one field, the mobile-phase concentrations, with one
+//! component per solute. The feed is not part of it. The domain declares
+//! both ends, by region name (`column_domain`):
+//!
+//! | Region | Condition | Effect |
+//! |---|---|---|
+//! | `x_min` | `InjectionInlet`, `TemporalInjection::SustainedStep` at c_F | the gradient at node 0 takes c_F as its value one spacing upstream |
+//! | `x_max` | `Outflow` | none: the upwind gradient reads nothing downstream |
+//!
+//! Neither condition names a component: the two solutes share the feed.
+//!
+//! A `Dirichlet` at `x_min` would hold node 0 at c_F instead. Node 0 would
+//! then no longer carry the cell that the mass balance counts (see "Grid and
+//! integrator"): the fronts would come out 1.1 s and 1.2 s earlier, and the
+//! balance would be off by 2e-3, above its tolerance.
 //!
 //! ## Exact solution (equilibrium theory)
 //!
@@ -140,12 +156,13 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/langmuir_multi.rs"]
 mod langmuir_multi_model;
 
 use langmuir_multi_model::{
-    ascorbic_erythorbic, column_grid, column_spacing, gradient_calculators, LangmuirMulti,
-    COLUMN_LENGTH,
+    column_domain, gradient_calculators, make_model, LangmuirMulti, COLUMN_LENGTH,
 };
 
 // ── Scenario ──────────────────────────────────────────────────────────────
@@ -164,32 +181,27 @@ const PLATEAU_TOLERANCE: f64 = 2.5e-2;
 /// Tolerance on the relative mass-balance error of each solute.
 const MASS_BALANCE_TOLERANCE: f64 = 1e-6;
 
-fn column() -> LangmuirMulti {
-    ascorbic_erythorbic(
-        column_spacing(N_NODES),
-        TemporalInjection::SustainedStep {
-            start: 0.0,
-            concentration: FEED,
-        },
-    )
-}
-
 /// Feeds the clean column up to `END_TIME`.
 fn solve() -> Result<SimulationResult, OxiflowError> {
+    let model = make_model();
     let mut config = SolverConfiguration::new(
         TimeConfiguration::new(END_TIME, StepControl::Fixed { dt: TIME_STEP }),
         IntegratorKind::RK4,
     );
     for calculator in gradient_calculators(
         N_NODES,
-        column().n_species(),
+        model.n_species(),
         #[cfg(feature = "parallel")]
         None,
     )? {
         config = config.with_calculator(calculator);
     }
-    let scenario = Scenario::single(Box::new(column()), Box::new(column_grid(N_NODES)?));
-    RK4Solver.solve(&scenario, &config)
+    let feed = TemporalInjection::SustainedStep {
+        start: 0.0,
+        concentration: FEED,
+    };
+    let column = column_domain("column", model, N_NODES, feed)?;
+    RK4Solver.solve(&Scenario::multi(vec![column])?, &config)
 }
 
 // ── Exact solution ────────────────────────────────────────────────────────
@@ -284,10 +296,11 @@ fn mass_balance_error(
         .ok_or("no saved state")?
         .as_vector_field()?;
     let eps = model.porosity;
+    let dz = COLUMN_LENGTH / (N_NODES as f64 - 1.0);
     let held: f64 = (0..N_NODES)
         .map(|node| {
             let c = [last[(node, 0)], last[(node, 1)]];
-            column_spacing(N_NODES) * (eps * c[species] + (1.0 - eps) * adsorbed(model, c, species))
+            dz * (eps * c[species] + (1.0 - eps) * adsorbed(model, c, species))
         })
         .sum();
     let values = outlet(result, species)?;
@@ -310,7 +323,7 @@ fn check(quantity: &str, error: f64, tolerance: f64) -> Result<(), Box<dyn Error
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let model = column();
+    let model = make_model();
     let exact = exact_fronts(&model);
     println!(
         "Binary frontal analysis, c_F = {FEED} mol/L of each solute, {N_NODES} nodes, RK4, dt = {TIME_STEP} s"
@@ -324,6 +337,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     let result = solve()?;
+    fingerprint::print(&result);
     let solute_1 = outlet(&result, 0)?;
     let solute_2 = outlet(&result, 1)?;
     let front_1 = crossing_time(&result.times, &solute_1, 0.5 * exact.plateau)?;

@@ -96,214 +96,28 @@ pub use step_control::StepSizeController;
 
 use std::collections::HashMap;
 
-use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::variable::ContextVariable;
-use crate::context::ContextCalculator;
-use crate::solver::chain::build_calculator_chain;
-use crate::solver::config::StepControl;
-use crate::solver::scenario::{Domain, Scenario};
+use crate::solver::chain::domain_chain;
+use crate::solver::initialisation::initial_state;
+use crate::solver::prepared::PreparedDomain;
+use crate::solver::scenario::Scenario;
 use crate::solver::snapshot::SimulationSnapshot;
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
 
-/// Applies every boundary condition attached to `domain` to `state`, in
-/// declaration order, with `ctx` holding the variables they require.
-///
-/// No-op if `domain` has no boundary conditions attached (J1-style scenarios).
-/// Otherwise `state` must be a `ScalarField` — see the *State variants*
-/// section of [`crate::boundary::BoundaryCondition`].
-fn apply_boundary_conditions(
-    domain: &Domain,
-    state: &mut ContextValue,
-    ctx: &ComputeContext,
-) -> Result<(), OxiflowError> {
-    if domain.boundary_conditions.is_empty() {
-        return Ok(());
-    }
-    let field = state.as_scalar_field_mut()?;
-    for bc in &domain.boundary_conditions {
-        bc.apply(field, ctx, domain.mesh.as_ref())?;
-    }
-    Ok(())
-}
-
-/// Runs one calculator of the chain on `state` and stores its value in
-/// `ctx`, through [`ContextCalculator::compute_shared`]: a calculator that
-/// keeps its value hands over the same allocation at every evaluation,
-/// without a copy ([DT-068](https://github.com/biface/oxiflow/issues/195)).
-fn run_calculator(
-    calc: &dyn ContextCalculator,
-    state: &ContextValue,
-    ctx: &mut ComputeContext,
-) -> Result<(), OxiflowError> {
-    let value = calc
-        .compute_shared(state, ctx)
-        .map_err(|e| OxiflowError::ComputationFailed {
-            variable: calc.provides(),
-            source: Box::new(e),
-        })?;
-    ctx.insert_shared(calc.provides(), value);
-    Ok(())
-}
-
-/// Marks the calculators of `chain` that provide a variable of `needed`,
-/// and, through `depends_on()`, the calculators these depend on.
-///
-/// `chain` is in execution order, so a calculator's dependencies come
-/// before it; scanning it backwards collects them transitively in one pass.
-/// The relative order of the marked calculators, and of the others, is the
-/// order of `chain`. Built-in variables (`Time`, `TimeStep`) have no
-/// calculator and mark nothing.
-fn required_calculators(
-    mut needed: Vec<ContextVariable>,
-    chain: &[&dyn ContextCalculator],
-) -> Vec<bool> {
-    let mut marked = vec![false; chain.len()];
-    for (i, calc) in chain.iter().enumerate().rev() {
-        if needed.contains(&calc.provides()) {
-            marked[i] = true;
-            needed.extend(calc.depends_on());
-        }
-    }
-    marked
-}
-
-/// The variables the boundary conditions of `domain` require.
-fn boundary_requirements(domain: &Domain) -> Vec<ContextVariable> {
-    domain
-        .boundary_conditions
-        .iter()
-        .flat_map(|bc| bc.required_variables())
-        .collect()
-}
-
-/// Marks the calculators of `chain` that run before the boundary conditions
-/// of `domain` ([DD-070](https://github.com/biface/oxiflow/issues/200)): those providing a variable a condition
-/// requires, with their dependencies (see [`required_calculators`]).
-fn boundary_calculators(domain: &Domain, chain: &[&dyn ContextCalculator]) -> Vec<bool> {
-    required_calculators(boundary_requirements(domain), chain)
-}
-
-/// Builds the context at time `t`, step `dt`, holding the values of
-/// `requirements` computed on `state`: only the calculators of `chain` that
-/// provide them, with their dependencies, run, in the order of `chain`.
-///
-/// Used for the boundary conditions of a domain
-/// ([`enforce_boundary_conditions`]) and for each side of a coupling
-/// ([DA-011](https://github.com/biface/oxiflow/issues/11) amendment 1,
-/// [#231](https://github.com/biface/oxiflow/issues/231)). No calculator runs
-/// when `requirements` holds only built-in variables, or nothing.
-pub(crate) fn context_for(
-    requirements: Vec<ContextVariable>,
-    chain: &[&dyn ContextCalculator],
-    state: &ContextValue,
-    t: f64,
-    dt: f64,
-) -> Result<ComputeContext, OxiflowError> {
-    let mut ctx = ComputeContext::new(t, dt);
-    let marked = required_calculators(requirements, chain);
-    for (calc, _) in chain.iter().zip(&marked).filter(|(_, &m)| m) {
-        run_calculator(*calc, state, &mut ctx)?;
-    }
-    Ok(ctx)
-}
-
-/// Runs the calculators marked by [`boundary_calculators`], then applies
-/// the boundary conditions of `domain` to `state`, at time `t`.
-///
-/// The solver drivers call it on the initial state and at the end of each
-/// step ([DD-070](https://github.com/biface/oxiflow/issues/200)), so that every saved state satisfies the conditions,
-/// including a value that depends on time or on neighbouring nodes. No-op
-/// if `domain` has no boundary conditions attached.
-pub(crate) fn enforce_boundary_conditions(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
-    state: &mut ContextValue,
-    t: f64,
-    dt: f64,
-) -> Result<(), OxiflowError> {
-    if domain.boundary_conditions.is_empty() {
-        return Ok(());
-    }
-    let ctx = context_for(boundary_requirements(domain), chain, state, t, dt)?;
-    apply_boundary_conditions(domain, state, &ctx)
-}
-
-/// Sets `derivative` to zero at the nodes the boundary conditions of
-/// `domain` declare ([DD-070](https://github.com/biface/oxiflow/issues/200)), so that no integrator or Newton
-/// iteration moves them.
-///
-/// # Errors
-///
-/// `OxiflowError::PreconditionFailed` if a declared node is outside the
-/// derivative; `OxiflowError::TypeMismatch` if a condition declares nodes
-/// and the derivative is not a `ScalarField`.
-fn hold_constrained_nodes(
-    domain: &Domain,
-    derivative: &mut ContextValue,
-) -> Result<(), OxiflowError> {
-    let mesh = domain.mesh.as_ref();
-    for bc in &domain.boundary_conditions {
-        let nodes = bc.constrained_nodes(mesh);
-        if nodes.is_empty() {
-            continue;
-        }
-        let field = derivative.as_scalar_field_mut()?;
-        let len = field.len();
-        for i in nodes {
-            if i >= len {
-                return Err(OxiflowError::PreconditionFailed {
-                    context: "BoundaryCondition::constrained_nodes",
-                    message: format!(
-                        "node {i} is declared by a {:?} boundary condition, but the state \
-                         has {len} nodes",
-                        bc.boundary_type()
-                    ),
-                });
-            }
-            field[i] = 0.0;
-        }
-    }
-    Ok(())
-}
-
-/// Evaluates `du/dt` for `domain` at time `t`, following the contractual
-/// order ([DD-070](https://github.com/biface/oxiflow/issues/200)):
-///
-/// 1. the calculators providing the variables the boundary conditions
-///    require (with their dependencies);
-/// 2. the boundary conditions, applied to `state`;
-/// 3. the other calculators, which therefore see the constrained state;
-/// 4. `compute_physics`;
-/// 5. the derivative set to zero at the nodes the conditions declare.
-///
-/// Without boundary conditions, this is the calculator chain followed by
-/// `compute_physics`.
-///
-/// Each calculator runs through [`ContextCalculator::compute_shared`]: a
-/// calculator that keeps its value hands over the same allocation at every
-/// evaluation, without a copy ([DT-068](https://github.com/biface/oxiflow/issues/195)).
-///
-/// `state` is mutated in-place by boundary condition application — this is
-/// intentional and mirrors the contract documented on
-/// [`crate::boundary::BoundaryCondition::apply`]. Callers pass either the
-/// persisted solution state (single-stage methods) or a transient
-/// intermediate stage state (multi-stage methods); in both cases the
-/// corrected state is also what `compute_physics` consumes. For multi-stage
-/// integrators the conditions are thus re-enforced at every stage, on that
-/// stage's intermediate state.
+/// Evaluates `du/dt` for a prepared domain at time `t`, in the contractual
+/// order documented on `PreparedDomain::evaluate`; `state` is changed in
+/// place by the boundary conditions.
 pub(crate) fn evaluate_derivative(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &mut ContextValue,
     t: f64,
     dt: f64,
 ) -> Result<ContextValue, OxiflowError> {
-    Ok(evaluate_in_context(domain, chain, state, t, dt)?.0)
+    Ok(prepared.evaluate(state, t, dt)?.0)
 }
 
-/// [`evaluate_derivative`], plus the advective step limit of `domain` on
+/// [`evaluate_derivative`], plus the advective step limit of the domain on
 /// the same state and in the same context ([DA-073](https://github.com/biface/oxiflow/issues/229)): the explicit
 /// integrators call it for their first stage, so the calculator chain runs
 /// once per step for both.
@@ -318,49 +132,27 @@ pub(crate) fn evaluate_derivative(
 /// `OxiflowError::PreconditionFailed` if the declared speed is not finite
 /// and non-negative.
 pub(crate) fn evaluate_derivative_and_step_limit(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
+    prepared: &PreparedDomain<'_>,
     state: &mut ContextValue,
     t: f64,
     dt: f64,
 ) -> Result<(ContextValue, Option<f64>), OxiflowError> {
-    let (derivative, ctx) = evaluate_in_context(domain, chain, state, t, dt)?;
+    let (derivative, ctx) = prepared.evaluate(state, t, dt)?;
+    let domain = prepared.domain();
     let speed = domain.model.max_wave_speed(state, &ctx)?;
     let limit = stability_limits::advective_step_limit(domain, speed)?;
     Ok((derivative, limit))
 }
 
-/// Body of [`evaluate_derivative`], returning the context the derivative
-/// was computed in along with it.
-fn evaluate_in_context(
-    domain: &Domain,
-    chain: &[&dyn ContextCalculator],
-    state: &mut ContextValue,
-    t: f64,
-    dt: f64,
-) -> Result<(ContextValue, ComputeContext), OxiflowError> {
-    let mut ctx = ComputeContext::new(t, dt);
-
-    if domain.boundary_conditions.is_empty() {
-        for calc in chain {
-            run_calculator(*calc, state, &mut ctx)?;
-        }
-        let derivative = domain.model.compute_physics(state, &ctx)?;
-        return Ok((derivative, ctx));
+/// Whether every value of `state` is finite, field by field.
+fn is_finite(state: &ContextValue) -> bool {
+    match state {
+        ContextValue::Scalar(x) => x.is_finite(),
+        ContextValue::Boolean(_) => true,
+        ContextValue::Vector(v) | ContextValue::ScalarField(v) => v.iter().all(|x| x.is_finite()),
+        ContextValue::Matrix(m) | ContextValue::VectorField(m) => m.iter().all(|x| x.is_finite()),
+        ContextValue::Fields(fields) => fields.iter().all(is_finite),
     }
-
-    let marked = boundary_calculators(domain, chain);
-    for (calc, _) in chain.iter().zip(&marked).filter(|(_, &m)| m) {
-        run_calculator(*calc, state, &mut ctx)?;
-    }
-    apply_boundary_conditions(domain, state, &ctx)?;
-    for (calc, _) in chain.iter().zip(&marked).filter(|(_, &m)| !m) {
-        run_calculator(*calc, state, &mut ctx)?;
-    }
-
-    let mut derivative = domain.model.compute_physics(state, &ctx)?;
-    hold_constrained_nodes(domain, &mut derivative)?;
-    Ok((derivative, ctx))
 }
 
 /// Checks that every value in `state` is finite.
@@ -370,13 +162,7 @@ fn evaluate_in_context(
 /// state: a `VectorField` is checked component by component, like a
 /// `ScalarField` ([#192](https://github.com/biface/oxiflow/issues/192)). A `Boolean` state has nothing to check.
 pub(crate) fn check_finite(state: &ContextValue, t: f64) -> Result<(), OxiflowError> {
-    let finite = match state {
-        ContextValue::Scalar(x) => x.is_finite(),
-        ContextValue::Boolean(_) => true,
-        ContextValue::Vector(v) | ContextValue::ScalarField(v) => v.iter().all(|x| x.is_finite()),
-        ContextValue::Matrix(m) | ContextValue::VectorField(m) => m.iter().all(|x| x.is_finite()),
-    };
-    if finite {
+    if is_finite(state) {
         Ok(())
     } else {
         Err(OxiflowError::SolverDivergence {
@@ -387,9 +173,8 @@ pub(crate) fn check_finite(state: &ContextValue, t: f64) -> Result<(), OxiflowEr
 }
 
 /// Snapshot handed to [`Solver::on_divergence`] when a run stops on
-/// divergence after `n_steps` steps: the offending `state` at time `t`, the
-/// `error` that stopped the run, and the states saved so far as a partial
-/// result.
+/// divergence after `n_steps` steps: the `state` at time `t`, the `error` that
+/// stopped the run, and the states saved so far as a partial result.
 ///
 /// Shared by every solver loop (fixed-step, DoPri45, operator splitting) so
 /// that the snapshot contract stays the same everywhere ([DT-025](https://github.com/biface/oxiflow/issues/66), [#134](https://github.com/biface/oxiflow/issues/134)).
@@ -415,6 +200,31 @@ pub(crate) fn divergence_snapshot(
             n_steps,
             metadata: HashMap::new(),
         }),
+    }
+}
+
+/// Hands `solver` a [`divergence_snapshot`] if `error`, returned by a step
+/// from `state` at time `t`, belongs to the errors
+/// [`Solver::on_divergence`] is called for; the caller then returns `error`.
+///
+/// A step that fails returns no state: the snapshot holds the one it started
+/// from, at the end of the `n_steps` steps completed before it.
+pub(crate) fn report_failed_step<S: Solver + ?Sized>(
+    solver: &S,
+    config: &SolverConfiguration,
+    error: &OxiflowError,
+    (state, t, n_steps): (&ContextValue, f64, usize),
+    states: &[ContextValue],
+    times: &[f64],
+) {
+    if matches!(
+        error,
+        OxiflowError::NewtonNotConverged { .. } | OxiflowError::SolverDivergence { .. }
+    ) {
+        let error = error.to_string();
+        solver.on_divergence(&divergence_snapshot(
+            config, state, t, n_steps, error, states, times,
+        ));
     }
 }
 
@@ -445,11 +255,12 @@ pub trait SteppableSolver: Solver {
         0
     }
 
-    /// Advances `state` by one step of size `dt`, at time `t`, for `domain`.
+    /// Advances `state` by one step of size `dt`, at time `t`, for the
+    /// domain of `prepared`.
     ///
-    /// `chain` is the calculator chain already built for this run (built
-    /// once by the caller, reused across steps — see
-    /// [`crate::solver::chain::build_calculator_chain`]).
+    /// `prepared` holds the domain with the calculators of the run and the
+    /// nodes of its boundary conditions: the caller builds it once and
+    /// passes it to every step.
     ///
     /// `history` holds up to [`history_depth`](Self::history_depth) past
     /// states, most recent first (`history[0]` is `u^{n-1}`) — shorter
@@ -457,7 +268,7 @@ pub trait SteppableSolver: Solver {
     /// with `history_depth() == 0` ignore this parameter entirely.
     ///
     /// `state` may be mutated in-place by boundary condition application
-    /// (see `evaluate_derivative`); the returned value is the state at
+    /// (at every evaluation of the derivative); the returned value is the state at
     /// `t + dt`. The boundary conditions are not re-applied to it: the
     /// drivers calling `step` do it ([DD-070](https://github.com/biface/oxiflow/issues/200)), so a caller using `step`
     /// directly applies them itself if it needs a state that satisfies a
@@ -465,8 +276,7 @@ pub trait SteppableSolver: Solver {
     /// time.
     fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         history: &[ContextValue],
         t: f64,
@@ -494,50 +304,31 @@ pub trait SteppableSolver: Solver {
     /// # Errors
     ///
     /// `OxiflowError::InvalidDomain` if `config.time.step_control` is not
-    /// `StepControl::Fixed`, if `dt <= 0.0`, or if `t_end <= t_start`.
+    /// `StepControl::Fixed`, if `dt` is not finite and strictly positive, if
+    /// `t_end` is not finite and after `t_start`, or if `save_every` is 0.
     fn solve_fixed_step(
         &self,
         scenario: &Scenario,
         config: &SolverConfiguration,
     ) -> Result<SimulationResult, OxiflowError> {
-        scenario.validate()?;
+        scenario.check_structure()?;
         let domain = scenario.single_domain()?;
+        let mut u = initial_state(domain, scenario.t_start)?;
 
-        let dt = match &config.time.step_control {
-            StepControl::Fixed { dt } => *dt,
-            _ => {
-                return Err(OxiflowError::InvalidDomain(
-                    "this solver only supports StepControl::Fixed (adaptive step control \
-                     not supported by this method)"
-                        .into(),
-                ))
-            }
-        };
-
-        let t_end = config.time.t_end;
         let t_start = scenario.t_start;
-
-        if dt <= 0.0 {
-            return Err(OxiflowError::InvalidDomain(
-                "dt must be strictly positive".into(),
-            ));
-        }
-        if t_end <= t_start {
-            return Err(OxiflowError::InvalidDomain(
-                "t_end must be greater than t_start".into(),
-            ));
-        }
+        let steps = config.time.fixed_steps(t_start, "this solver")?;
+        let dt = steps.dt;
 
         let requirements = scenario.context_requirements();
-        let chain = build_calculator_chain(&requirements, &config.calculators)?;
+        let calculators = config.calculators.iter().map(|c| c.as_ref()).collect();
+        let chain = domain_chain(domain, &requirements, calculators)?;
 
-        let mut u = domain.model.initial_state(domain.mesh.as_ref());
-        enforce_boundary_conditions(domain, &chain, &mut u, t_start, dt)?;
+        self.complete_initial_state(domain, &mut u, t_start)?;
+        let prepared = PreparedDomain::new(domain, &chain)?;
+        prepared.enforce_boundary_conditions(&mut u, t_start, dt)?;
         let mut history: Vec<ContextValue> = Vec::new();
 
-        let n_steps = ((t_end - t_start) / dt).round() as usize;
-        let save_every = config.time.save_every.unwrap_or(1);
-        let capacity = n_steps / save_every + 1;
+        let capacity = steps.n_saved();
         let mut states: Vec<ContextValue> = Vec::with_capacity(capacity);
         let mut times: Vec<f64> = Vec::with_capacity(capacity);
 
@@ -546,12 +337,16 @@ pub trait SteppableSolver: Solver {
 
         let depth = self.history_depth();
 
-        for step in 0..n_steps {
+        for step in 0..steps.n_steps {
             let t = t_start + (step as f64) * dt;
             let t_next = t_start + ((step + 1) as f64) * dt;
 
-            let mut next = self.step(domain, &chain, &mut u, &history, t, dt)?;
-            enforce_boundary_conditions(domain, &chain, &mut next, t_next, dt)?;
+            let mut next = self
+                .step(&prepared, &mut u, &history, t, dt)
+                .inspect_err(|e| {
+                    report_failed_step(self, config, e, (&u, t, step), &states, &times)
+                })?;
+            prepared.enforce_boundary_conditions(&mut next, t_next, dt)?;
 
             if depth > 0 {
                 // `u` was mutated in-place by BC application inside
@@ -578,7 +373,7 @@ pub trait SteppableSolver: Solver {
                 return Err(e);
             }
 
-            if (step + 1) % save_every == 0 {
+            if (step + 1) % steps.save_every == 0 {
                 states.push(u.clone());
                 times.push(t_next);
             }
@@ -587,7 +382,7 @@ pub trait SteppableSolver: Solver {
         Ok(SimulationResult {
             states,
             times,
-            n_steps,
+            n_steps: steps.n_steps,
             metadata: HashMap::new(),
         })
     }
@@ -597,6 +392,8 @@ pub trait SteppableSolver: Solver {
 
 #[cfg(test)]
 mod tests {
+    use crate::context::ContextCalculator;
+    use crate::solver::Domain;
     use nalgebra::{DMatrix, DVector};
 
     use super::*;
@@ -643,6 +440,18 @@ mod tests {
     }
 
     #[test]
+    fn check_finite_looks_into_every_field() {
+        let field = |x: f64| ContextValue::ScalarField(DVector::from_element(2, x));
+        let finite = ContextValue::Fields(vec![field(0.0), field(1.0)]);
+        assert!(check_finite(&finite, 0.0).is_ok());
+        let last = ContextValue::Fields(vec![field(0.0), field(f64::NAN)]);
+        assert!(matches!(
+            check_finite(&last, 2.0),
+            Err(OxiflowError::SolverDivergence { time, .. }) if time == 2.0
+        ));
+    }
+
+    #[test]
     fn check_finite_detects_non_finite_scalar_vector_and_matrix() {
         assert!(diverges(ContextValue::Scalar(f64::NAN)));
         assert!(diverges(ContextValue::Vector(DVector::from_vec(vec![
@@ -678,6 +487,56 @@ mod tests {
         assert_eq!(partial.states, saved);
         assert_eq!(partial.times, vec![0.0]);
         assert_eq!(partial.n_steps, 3);
+    }
+
+    #[test]
+    fn a_failed_step_is_reported_for_the_divergence_errors_only() {
+        use std::sync::Mutex;
+
+        use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
+
+        struct Recorder(Mutex<Vec<SimulationSnapshot>>);
+        impl Solver for Recorder {
+            fn solve(
+                &self,
+                _scenario: &Scenario,
+                _config: &SolverConfiguration,
+            ) -> Result<SimulationResult, OxiflowError> {
+                unreachable!("the test calls the report itself")
+            }
+            fn on_divergence(&self, snapshot: &SimulationSnapshot) {
+                self.0.lock().unwrap().push(snapshot.clone());
+            }
+        }
+
+        let config = SolverConfiguration::new(
+            TimeConfiguration::new(1.0, StepControl::Fixed { dt: 0.1 }),
+            IntegratorKind::BackwardEuler,
+        );
+        let start = ContextValue::ScalarField(DVector::from_element(2, 1.0));
+        let reported = |error: &OxiflowError| {
+            let recorder = Recorder(Mutex::default());
+            report_failed_step(&recorder, &config, error, (&start, 0.2, 2), &[], &[]);
+            recorder.0.into_inner().unwrap()
+        };
+
+        for error in [
+            OxiflowError::NewtonNotConverged {
+                iterations: 1,
+                residual: 0.5,
+            },
+            OxiflowError::SolverDivergence {
+                time: 0.2,
+                reason: "of the step".into(),
+            },
+        ] {
+            let snapshots = reported(&error);
+            assert_eq!(snapshots.len(), 1, "{error}");
+            assert_eq!(snapshots[0].state, start);
+            assert_eq!((snapshots[0].t, snapshots[0].n_steps), (0.2, 2));
+            assert_eq!(snapshots[0].error, Some(error.to_string()));
+        }
+        assert!(reported(&OxiflowError::InvalidDomain("a setting".into())).is_empty());
     }
 
     // ── evaluate_derivative ───────────────────────────────────────────────────
@@ -741,8 +600,20 @@ mod tests {
         let chain: [&dyn ContextCalculator; 1] = [&calc];
         let mut state = ContextValue::ScalarField(DVector::zeros(5));
 
-        evaluate_derivative(&domain, &chain, &mut state, 0.0, 0.1).unwrap();
-        evaluate_derivative(&domain, &chain, &mut state, 0.1, 0.1).unwrap();
+        evaluate_derivative(
+            &PreparedDomain::new(&domain, &chain).unwrap(),
+            &mut state,
+            0.0,
+            0.1,
+        )
+        .unwrap();
+        evaluate_derivative(
+            &PreparedDomain::new(&domain, &chain).unwrap(),
+            &mut state,
+            0.1,
+            0.1,
+        )
+        .unwrap();
 
         let kept = Arc::as_ptr(&calc.value) as usize;
         assert_eq!(*seen.lock().unwrap(), vec![kept, kept]);
@@ -753,6 +624,9 @@ mod tests {
 
 #[cfg(test)]
 mod boundary_condition_tests {
+    use crate::context::ComputeContext;
+    use crate::context::ContextCalculator;
+    use crate::solver::Domain;
     use std::f64::consts::PI;
     use std::sync::Arc;
 
@@ -765,7 +639,7 @@ mod boundary_condition_tests {
     use crate::context::variable::ContextVariable;
     use crate::mesh::{BoundaryRegion, FaceSide, Mesh, UniformGrid1D};
     use crate::model::{PhysicalModel, RequiresContext};
-    use crate::solver::config::{IntegratorKind, TimeConfiguration};
+    use crate::solver::config::{IntegratorKind, StepControl, TimeConfiguration};
     use crate::solver::orchestrator::{MultiDomainOrchestrator, OrchestratorConfig};
     use crate::solver::scenario::DomainId;
 
@@ -1139,7 +1013,12 @@ mod boundary_condition_tests {
         let domain = heat_domain(n, ALPHA, pinned(bc));
         let calc = laplacian_calculator(n);
         let chain: Vec<&dyn ContextCalculator> = vec![calc.as_ref()];
-        evaluate_derivative(&domain, &chain, state, 0.0, 0.01)
+        evaluate_derivative(
+            &PreparedDomain::new(&domain, &chain).unwrap(),
+            state,
+            0.0,
+            0.01,
+        )
     }
 
     #[test]
@@ -1224,16 +1103,16 @@ mod boundary_condition_tests {
         }
         fn apply(
             &self,
-            state: &mut DVector<f64>,
+            values: &mut [f64],
             ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
-            state[0] = ctx.scalar(ContextVariable::External {
+            values[0] = ctx.scalar(ContextVariable::External {
                 name: "inlet".into(),
             })?;
             Ok(())
         }
-        fn constrained_nodes(&self, _mesh: &dyn Mesh) -> Vec<usize> {
+        fn constrained_nodes(&self, _site: &crate::boundary::BoundarySite) -> Vec<usize> {
             vec![0]
         }
     }
@@ -1405,12 +1284,20 @@ mod boundary_condition_tests {
         let domain = Domain::new("bar", Box::new(Heat { alpha: ALPHA }), Box::new(grid(n)))
             .with_boundary_conditions(vec![Box::new(InletFromContext)]);
         assert_eq!(
-            boundary_calculators(&domain, &chain),
+            PreparedDomain::new(&domain, &chain)
+                .unwrap()
+                .before_conditions(),
             vec![false, true, true, false]
         );
 
         let mut state = Heat { alpha: ALPHA }.initial_state(&grid(n));
-        let derivative = evaluate_derivative(&domain, &chain, &mut state, 0.0, 0.01).unwrap();
+        let derivative = evaluate_derivative(
+            &PreparedDomain::new(&domain, &chain).unwrap(),
+            &mut state,
+            0.0,
+            0.01,
+        )
+        .unwrap();
         assert_eq!(field(&state)[0], 1.5);
         assert_eq!(field(&derivative)[0], 0.0);
     }
@@ -1435,13 +1322,21 @@ mod boundary_condition_tests {
         let chain: Vec<&dyn ContextCalculator> = vec![&unrelated, &base, &inlet];
         let external = |name: &'static str| ContextVariable::External { name: name.into() };
         let state = ContextValue::ScalarField(DVector::zeros(3));
+        let domain = Domain::new("test", Box::new(Heat { alpha: ALPHA }), Box::new(grid(3)));
 
-        let ctx = context_for(vec![external("inlet")], &chain, &state, 1.0, 0.1).unwrap();
+        let ctx = PreparedDomain::new(&domain, &chain)
+            .unwrap()
+            .context_for(vec![external("inlet")], &state, 1.0, 0.1)
+            .unwrap();
         assert_eq!(ctx.scalar(external("inlet")).unwrap(), 1.5);
         assert_eq!(ctx.scalar(external("base")).unwrap(), 3.0);
         assert!(ctx.try_get(external("unrelated")).is_none());
+        assert_eq!(ctx.supports().unwrap().mesh().n_dof(), 3);
 
-        let ctx = context_for(vec![ContextVariable::Time], &chain, &state, 1.0, 0.1).unwrap();
+        let ctx = PreparedDomain::new(&domain, &chain)
+            .unwrap()
+            .context_for(vec![ContextVariable::Time], &state, 1.0, 0.1)
+            .unwrap();
         assert_eq!(ctx.time(), 1.0);
         assert!(chain.iter().all(|c| ctx.try_get(c.provides()).is_none()));
     }

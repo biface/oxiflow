@@ -19,6 +19,7 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
+use crate::discretization::FieldSupports;
 use crate::model::traits::RequiresContext;
 
 /// Computes one context variable and injects it into `ComputeContext`.
@@ -170,6 +171,24 @@ pub trait ContextCalculator: RequiresContext + Send + Sync + std::fmt::Debug {
         ctx: &ComputeContext,
     ) -> Result<Arc<ContextValue>, OxiflowError> {
         self.compute(state, ctx).map(Arc::new)
+    }
+
+    /// Checks that the calculator suits a domain whose fields are on
+    /// `supports`.
+    ///
+    /// The solver calls it once per run, before the first step, for each
+    /// calculator the domain reads. A calculator that keeps a mesh compares
+    /// it there with those of the domain: on another spacing, its values
+    /// would be wrong without any error
+    /// ([#210](https://github.com/biface/oxiflow/issues/210)). The default
+    /// accepts every domain.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::InvalidDomain` with the reason; the solver adds the
+    /// domain and the variable.
+    fn check_supports(&self, _supports: &FieldSupports) -> Result<(), OxiflowError> {
+        Ok(())
     }
 
     /// Human-readable name for logging and error messages.

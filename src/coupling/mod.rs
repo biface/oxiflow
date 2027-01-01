@@ -22,9 +22,13 @@
 //! `CouplingOperator` is object-safe to support INV-4 (plugin-safe API, v0.30.0 / J30, [DA-017](https://github.com/biface/oxiflow/issues/17)).
 //! It can be stored as `Box<dyn CouplingOperator>` in `Scenario` at J3.
 
+use std::sync::Arc;
+
+use crate::boundary::BoundarySite;
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::state::MultiDomainState;
+use crate::mesh::BoundaryRegion;
 use crate::model::traits::RequiresContext;
 use crate::solver::scenario::DomainId;
 
@@ -33,9 +37,24 @@ use crate::solver::scenario::DomainId;
 /// Boundary shared between two physical domains.
 ///
 /// An `Interface` identifies the two domains it connects and carries an
-/// optional label for diagnostics and serialisation. It does not encode any
-/// geometry — spatial discretisation of the interface is the responsibility
-/// of the concrete [`CouplingOperator`] implementation.
+/// optional label for diagnostics and serialisation.
+///
+/// # The two sides
+///
+/// [`with_regions`](Self::with_regions) says where the domains meet: a region
+/// of the boundary of each ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+/// The connection is declared, never deduced from coordinates, and the two
+/// regions need not have the same nodes. It then
+///
+/// - gives the operator the nodes of both sides, in
+///   [`CouplingContext::source_site`] and [`CouplingContext::target_site`];
+/// - covers these regions, for every field: they need no boundary condition,
+///   and a condition on [`BoundaryRegion::Rest`] leaves them alone. A field
+///   the coupling does not exchange still takes the conditions declared on
+///   the region itself.
+///
+/// Without regions, how the domains meet is known by the operator only, and
+/// the interface covers nothing.
 ///
 /// # Examples
 ///
@@ -57,6 +76,21 @@ use crate::solver::scenario::DomainId;
 /// ).with_label("column-reservoir");
 /// assert_eq!(labelled.label(), Some("column-reservoir"));
 /// ```
+///
+/// The end of a channel that opens at the start of a lake:
+///
+/// ```rust
+/// use oxiflow::coupling::Interface;
+/// use oxiflow::mesh::{Mesh, UniformGrid1D};
+/// use oxiflow::solver::DomainId;
+///
+/// let channel = UniformGrid1D::new(20, 0.0, 1.0)?.with_region_name("x_max", "outfall")?;
+/// let lake = UniformGrid1D::new(10, 1.0, 3.0)?;
+/// let outfall = Interface::new(DomainId::new("channel"), DomainId::new("lake"))
+///     .with_regions(channel.region("outfall")?, lake.region("x_min")?);
+/// assert_eq!(outfall.source_region(), Some(channel.region("x_max")?));
+/// # Ok::<(), oxiflow::context::OxiflowError>(())
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -67,6 +101,9 @@ pub struct Interface {
     target: DomainId,
     /// Optional human-readable label for diagnostics.
     label: Option<String>,
+    /// Region of the boundary of the source, then of the target.
+    #[cfg_attr(feature = "serde", serde(default))]
+    regions: Option<(BoundaryRegion, BoundaryRegion)>,
 }
 
 impl Interface {
@@ -76,7 +113,39 @@ impl Interface {
             source,
             target,
             label: None,
+            regions: None,
         }
+    }
+
+    /// Places the interface: `source` is a region of the boundary of the
+    /// source domain, `target` one of the target domain.
+    ///
+    /// [`Scenario::validate`](crate::solver::Scenario::validate) refuses a
+    /// region the mesh of the domain does not have.
+    pub fn with_regions(mut self, source: BoundaryRegion, target: BoundaryRegion) -> Self {
+        self.regions = Some((source, target));
+        self
+    }
+
+    /// The region of the boundary of the source domain, if the interface is
+    /// placed.
+    pub fn source_region(&self) -> Option<BoundaryRegion> {
+        self.regions.map(|(source, _)| source)
+    }
+
+    /// The region of the boundary of the target domain, if the interface is
+    /// placed.
+    pub fn target_region(&self) -> Option<BoundaryRegion> {
+        self.regions.map(|(_, target)| target)
+    }
+
+    /// The two sides: a domain, and a region of its boundary if the interface
+    /// is placed.
+    pub(crate) fn sides(&self) -> [(&DomainId, Option<BoundaryRegion>); 2] {
+        [
+            (&self.source, self.source_region()),
+            (&self.target, self.target_region()),
+        ]
     }
 
     /// Attaches a label to this interface.
@@ -134,7 +203,7 @@ impl std::fmt::Display for Interface {
 /// use oxiflow::context::{ContextValue, ContextVariable};
 /// use oxiflow::coupling::CouplingContext;
 ///
-/// let slope = ContextVariable::SpatialGradient { dimension: 0, component: None };
+/// let slope = ContextVariable::partial(0);
 /// let mut ctx = CouplingContext::new(2.0, 0.1);
 /// ctx.source_mut().insert(
 ///     slope.clone(),
@@ -150,6 +219,8 @@ pub struct CouplingContext {
     source: ComputeContext,
     /// Values computed on the target domain's state.
     target: ComputeContext,
+    /// Where the interface is, on the source then on the target.
+    sites: [Option<Arc<BoundarySite>>; 2],
 }
 
 impl CouplingContext {
@@ -163,15 +234,31 @@ impl CouplingContext {
         Self {
             source: ComputeContext::new(time, time_step),
             target: ComputeContext::new(time, time_step),
+            sites: [None, None],
         }
+    }
+
+    /// Places the two sides of the interface, for a unit test of a coupling
+    /// that reads them.
+    pub fn with_sites(mut self, source: BoundarySite, target: BoundarySite) -> Self {
+        self.sites = [Some(Arc::new(source)), Some(Arc::new(target))];
+        self
     }
 
     /// Assembles the two sides the orchestrator evaluated, both at the same
     /// time and step.
-    pub(crate) fn from_sides(source: ComputeContext, target: ComputeContext) -> Self {
+    pub(crate) fn from_sides(
+        source: ComputeContext,
+        target: ComputeContext,
+        sites: [Option<Arc<BoundarySite>>; 2],
+    ) -> Self {
         debug_assert_eq!(source.time(), target.time());
         debug_assert_eq!(source.time_step(), target.time_step());
-        Self { source, target }
+        Self {
+            source,
+            target,
+            sites,
+        }
     }
 
     /// Time of the exchange.
@@ -192,6 +279,18 @@ impl CouplingContext {
     /// Values computed on the target domain's state.
     pub fn target(&self) -> &ComputeContext {
         &self.target
+    }
+
+    /// The nodes of the source domain on the interface, those of its mesh;
+    /// `None` for an interface without [regions](Interface::with_regions).
+    pub fn source_site(&self) -> Option<&BoundarySite> {
+        self.sites[0].as_deref()
+    }
+
+    /// The nodes of the target domain on the interface, those of its mesh;
+    /// `None` for an interface without [regions](Interface::with_regions).
+    pub fn target_site(&self) -> Option<&BoundarySite> {
+        self.sites[1].as_deref()
     }
 
     /// Source side, to insert values in a unit test of a coupling.

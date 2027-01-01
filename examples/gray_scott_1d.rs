@@ -30,21 +30,24 @@
 //! dv/dt = Dv * d2v/dx2 + u v² - (F + k) v,    x on a ring of period 2.5
 //! ```
 //!
-//! The model is defined in this file: no other target shares it. Its state
-//! is a two-column `VectorField` (u, v); it reads the Laplacian of each
-//! column from an `FDLaplacianCalculator` (`with_component`), second order
-//! in space.
+//! The model is defined in this file: no other target shares it. It reads
+//! the Laplacian of each species from an `FDLaplacianCalculator`, second
+//! order in space.
 //!
-//! ## Periodic closure
+//! ## Field and ring
 //!
-//! The ring is a grid of n nodes with spacing dx = 2.5 / n, node n - 1
-//! being followed by node 0. `FDLaplacianCalculator` takes a one-sided
-//! stencil at the two end nodes, which imposes no condition; the model
-//! replaces its value there with the centred stencil across the closure,
+//! The model defines one field, the two species: two values per node
+//! (`FieldRank::Components(2)`), u then v, held in a `VectorField` with two
+//! columns. The field is evolutive, and transported, since its equations have
+//! spatial derivatives. A transported field needs a condition on every region
+//! of the boundary; a ring has none, so that no condition is declared.
+//!
+//! The ring is a property of the grid, `UniformGrid1D::periodic`: n nodes
+//! with spacing dx = 2.5 / n, node n - 1 being followed by node 0. The
+//! calculators see it and take the centred stencil across the closure,
 //! (u[n-1] - 2 u[0] + u[1]) / dx² and (u[n-2] - 2 u[n-1] + u[0]) / dx².
-//! The ring is a property of this model, not a boundary condition of the
-//! crate: oxiflow has no periodic condition for finite differences, and
-//! its boundary conditions apply to scalar states only.
+//! Nothing in the model says that the domain is closed: on a grid with two
+//! ends and declared conditions, it would describe a segment.
 //!
 //! ## Case 1: Turing instability
 //!
@@ -124,12 +127,12 @@ use nalgebra::DMatrix;
 use oxiflow::{
     context::{
         calculators::FDLaplacianCalculator, compute::ComputeContext, error::OxiflowError,
-        value::ContextValue, variable::ContextVariable,
+        quantity::PhysicalQuantity, value::ContextValue, variable::ContextVariable, Operand,
     },
     mesh::{Mesh, UniformGrid1D},
     model::{
         traits::{PhysicalModel, RequiresContext},
-        PrescribedInitialState,
+        FieldDefinition, FieldRank, PrescribedInitialState,
     },
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
@@ -138,6 +141,9 @@ use oxiflow::{
         SimulationResult, Solver, SolverConfiguration,
     },
 };
+
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 
 // ── Model ─────────────────────────────────────────────────────────────────
 
@@ -148,23 +154,16 @@ const DIFFUSIVITY_U: f64 = 2e-5;
 /// Diffusivity of v (autocatalyst).
 const DIFFUSIVITY_V: f64 = 1e-5;
 
-/// Context slot of the Laplacian of column `component` (0: u, 1: v).
+/// Context slot of the Laplacian of species `component` (0: u, 1: v).
 fn laplacian_variable(component: usize) -> ContextVariable {
-    ContextVariable::External {
-        name: if component == 0 {
-            "laplacian_u".into()
-        } else {
-            "laplacian_v".into()
-        },
-    }
+    ContextVariable::laplacian_of(Operand::component(component))
 }
 
-/// Gray–Scott on a ring. Each case starts it from its own state, through
+/// Gray–Scott reaction and diffusion. Each case starts it from its own state, through
 /// `PrescribedInitialState` (see `solve`).
 struct GrayScott {
     feed: f64,
     kill: f64,
-    spacing: f64,
 }
 
 impl RequiresContext for GrayScott {
@@ -174,6 +173,15 @@ impl RequiresContext for GrayScott {
 }
 
 impl PhysicalModel for GrayScott {
+    /// One field, the two species: u, then v.
+    fn fields(&self) -> Vec<FieldDefinition> {
+        vec![FieldDefinition::new(
+            "species",
+            PhysicalQuantity::concentration(),
+            FieldRank::Components(2),
+        )]
+    }
+
     fn compute_physics(
         &self,
         state: &ContextValue,
@@ -181,27 +189,14 @@ impl PhysicalModel for GrayScott {
     ) -> Result<ContextValue, OxiflowError> {
         let s = state.as_vector_field()?;
         let n = s.nrows();
-        let laplacians = [
-            ctx.external(laplacian_variable(0))?.as_scalar_field()?,
-            ctx.external(laplacian_variable(1))?.as_scalar_field()?,
-        ];
-        // Interior nodes from the calculators; the two end nodes across the
-        // periodic closure (see the module documentation).
-        let laplacian = |i: usize, j: usize| {
-            if i == 0 || i == n - 1 {
-                let (left, right) = ((i + n - 1) % n, (i + 1) % n);
-                (s[(left, j)] - 2.0 * s[(i, j)] + s[(right, j)]) / (self.spacing * self.spacing)
-            } else {
-                laplacians[j][i]
-            }
-        };
+        let laplacian_u = ctx.external(laplacian_variable(0))?.as_scalar_field()?;
+        let laplacian_v = ctx.external(laplacian_variable(1))?.as_scalar_field()?;
         let mut rates = DMatrix::zeros(n, 2);
         for i in 0..n {
             let (u, v) = (s[(i, 0)], s[(i, 1)]);
             let reaction = u * v * v;
-            rates[(i, 0)] = DIFFUSIVITY_U * laplacian(i, 0) - reaction + self.feed * (1.0 - u);
-            rates[(i, 1)] =
-                DIFFUSIVITY_V * laplacian(i, 1) + reaction - (self.feed + self.kill) * v;
+            rates[(i, 0)] = DIFFUSIVITY_U * laplacian_u[i] - reaction + self.feed * (1.0 - u);
+            rates[(i, 1)] = DIFFUSIVITY_V * laplacian_v[i] + reaction - (self.feed + self.kill) * v;
         }
         Ok(ContextValue::VectorField(rates))
     }
@@ -217,12 +212,6 @@ impl PhysicalModel for GrayScott {
     fn name(&self) -> &str {
         "gray_scott"
     }
-}
-
-/// The ring of `nodes` nodes: x_i = i * 2.5 / nodes, the last node one
-/// spacing before the period.
-fn ring(nodes: usize) -> Result<UniformGrid1D, OxiflowError> {
-    UniformGrid1D::new(nodes, 0.0, PERIOD - PERIOD / nodes as f64)
 }
 
 /// Runs `model` from `initial` on a ring of `nodes` nodes with RK4 up to
@@ -245,16 +234,18 @@ fn solve(
         .saving_every(save_every),
         IntegratorKind::RK4,
     );
+    let ring: Arc<dyn Mesh> = Arc::new(UniformGrid1D::periodic(nodes, 0.0, PERIOD)?);
     for component in 0..2 {
-        let mesh: Arc<dyn Mesh> = Arc::new(ring(nodes)?);
-        config = config.with_calculator(Box::new(
-            FDLaplacianCalculator::new(mesh, laplacian_variable(component))
-                .with_component(component),
-        ));
+        config = config.with_calculator(Box::new(FDLaplacianCalculator::new(
+            Arc::clone(&ring),
+            laplacian_variable(component),
+        )));
     }
     let model = PrescribedInitialState::new(Box::new(model), ContextValue::VectorField(initial));
-    let scenario = Scenario::single(Box::new(model), Box::new(ring(nodes)?));
-    RK4Solver.solve(&scenario, &config)
+    let scenario = Scenario::single(Box::new(model), Box::new(ring));
+    let result = RK4Solver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
+    Ok(result)
 }
 
 /// Fails with the quantity, the error and the tolerance.
@@ -334,7 +325,6 @@ fn turing_mode(mode: usize) -> Result<(f64, f64, f64), Box<dyn Error>> {
     let model = GrayScott {
         feed: TURING_FEED,
         kill: TURING_KILL,
-        spacing: dx,
     };
     let result = solve(
         model,
@@ -401,7 +391,6 @@ fn pulses() -> Result<SimulationResult, Box<dyn Error>> {
     let model = GrayScott {
         feed: PULSE_FEED,
         kill: PULSE_KILL,
-        spacing: dx,
     };
     Ok(solve(
         model,

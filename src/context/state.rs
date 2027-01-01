@@ -172,6 +172,11 @@ impl MultiDomainState {
 
     /// Verifies that all fields for a domain have the same number of DOFs.
     ///
+    /// For a domain whose fields are all on the nodes of its mesh. Fields on
+    /// supports of their own
+    /// ([DA-074](https://github.com/biface/oxiflow/issues/233)) may have
+    /// different numbers of DOFs: the engine checks each against its support.
+    ///
     /// Returns `OxiflowError::InvalidDomain` if inconsistent field lengths are
     /// detected for `domain`.
     pub fn validate_domain_consistency(&self, domain: &DomainId) -> Result<(), OxiflowError> {

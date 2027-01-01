@@ -109,6 +109,8 @@ use crate::operators::{
     ghost_cell_wide_divergence, periodic_wide_divergence, truncated_wide_divergence, wrap,
     FluxBoundary, FluxDivergenceOperator,
 };
+#[cfg(feature = "parallel")]
+use crate::solver::parallel::ParallelThreshold;
 
 /// Ratio of consecutive slopes with a safe `0/0` fallback — see the module
 /// documentation ("`r = 0/0`") for why `0.0` is the correct default, not
@@ -178,6 +180,9 @@ pub struct LimitedFlux {
     diffusion: f64,
     limiter: Limiter,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl LimitedFlux {
@@ -188,6 +193,8 @@ impl LimitedFlux {
             diffusion,
             limiter,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 
@@ -207,6 +214,12 @@ impl LimitedFlux {
     }
 }
 
+#[cfg(feature = "parallel")]
+tunable_dispatch!(
+    LimitedFlux,
+    crate::operators::default_reconstruction_threshold
+);
+
 impl RequiresContext for LimitedFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
         // Constant velocity/diffusion — nothing to resolve from ComputeContext
@@ -225,12 +238,13 @@ impl FluxDivergenceOperator for LimitedFlux {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let u = field.as_scalar_field()?;
+        self.boundary.check_on(mesh, ctx)?;
         let dx = mesh.characteristic_length();
 
         let div = match &self.boundary {
             FluxBoundary::Periodic => {
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     periodic_wide_divergence(u, dx, 3, "LimitedFlux", threshold, |u, n, i| {
@@ -249,7 +263,7 @@ impl FluxDivergenceOperator for LimitedFlux {
                 let (margin_left, margin_right) =
                     if self.velocity >= 0.0 { (1, 1) } else { (0, 2) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     truncated_wide_divergence(
@@ -274,17 +288,18 @@ impl FluxDivergenceOperator for LimitedFlux {
                     )?
                 }
             }
-            FluxBoundary::GhostCell(left_bc, right_bc) => {
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => {
+                let edges = self.boundary.edges(mesh, ctx)?;
                 let margins = if self.velocity >= 0.0 { (2, 1) } else { (1, 2) };
                 #[cfg(feature = "parallel")]
-                let threshold = crate::operators::fd::default_parallel_threshold();
+                let threshold = self.parallel_threshold();
                 #[cfg(feature = "parallel")]
                 {
                     ghost_cell_wide_divergence(
                         u,
                         dx,
                         margins,
-                        (left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("LimitedFlux", ctx),
                         threshold,
                         |u, n, i| self.face_flux(dx, u, n, i),
@@ -296,7 +311,7 @@ impl FluxDivergenceOperator for LimitedFlux {
                         u,
                         dx,
                         margins,
-                        (left_bc.as_ref(), right_bc.as_ref()),
+                        &edges,
                         ("LimitedFlux", ctx),
                         |u, n, i| self.face_flux(dx, u, n, i),
                     )?
@@ -463,9 +478,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }
@@ -473,7 +488,7 @@ mod tests {
             &self,
             _depth: usize,
             interior_at_depth: f64,
-            _dx: f64,
+            _node: &crate::mesh::BoundaryNode,
             _ctx: &ComputeContext,
         ) -> Option<f64> {
             Some(2.0 * self.0 - interior_at_depth)
@@ -539,9 +554,9 @@ mod tests {
             }
             fn apply(
                 &self,
-                _state: &mut DVector<f64>,
+                _values: &mut [f64],
                 _ctx: &ComputeContext,
-                _mesh: &dyn Mesh,
+                _site: &crate::boundary::BoundarySite,
             ) -> Result<(), OxiflowError> {
                 Ok(())
             }

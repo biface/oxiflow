@@ -11,6 +11,475 @@ oxiflow adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.11.0] - 2027-01-01
+
+### Added
+
+- `Discretization` (`n_dof`, `spatial_dimension`), the common ancestor of the
+  supports a field can be placed on
+  ([DA-074](https://github.com/biface/oxiflow/issues/233),
+  [#235](https://github.com/biface/oxiflow/issues/235)). It has a module of
+  its own and is re-exported as `mesh::Discretization`.
+- `NodeCoordinates`, in `mesh`: the node storage of a mesh, a contiguous
+  `D × n` matrix of Cartesian coordinates that returns each node as a slice
+  ([DA-049](https://github.com/biface/oxiflow/issues/150),
+  [#236](https://github.com/biface/oxiflow/issues/236)). `UniformGrid1D`
+  uses it, and a mesh implemented outside the crate can.
+- `AffineTransformation`, in `mesh`: translation, rotation, scaling and their
+  compositions, held as a `D × D` matrix and a vector
+  ([DA-049](https://github.com/biface/oxiflow/issues/150),
+  [#236](https://github.com/biface/oxiflow/issues/236)). It maps points and
+  directions, gives its homogeneous matrix on demand, and
+  `NodeCoordinates::transform` applies it to all the nodes of a mesh.
+- `FiniteElementMesh`, in `mesh`: a `Mesh` that lists its elements and their
+  nodes ([DA-049](https://github.com/biface/oxiflow/issues/150),
+  [#236](https://github.com/biface/oxiflow/issues/236)). `Simplex` is the
+  geometry of one element, a segment, a triangle or a tetrahedron: its
+  signed measure, negative for an inverted element, its map to barycentric
+  coordinates, which locates a point, and its homogeneous matrix on demand.
+- `UnstructuredMesh2D` and `TetrahedralMesh3D`: meshes of triangles and of
+  tetrahedra, built from nodes and connectivity
+  ([DD-050](https://github.com/biface/oxiflow/issues/151),
+  [#237](https://github.com/biface/oxiflow/issues/237)). An element that is
+  inverted, flat or overlaps another, an index out of range and a node
+  without an element are refused with an error that names them. The boundary
+  is found from the connectivity; its facets are numbered by region, named
+  or not, and give their outward normal and measure.
+- `BoundaryRegion::Group` designates a region of such a mesh by number
+  ([DA-075](https://github.com/biface/oxiflow/issues/234)); `Dirichlet`
+  applies to it.
+- `BoundaryCondition::data` states what a condition imposes at a point of
+  the boundary, as a `BoundaryData`: a value, a flux ∂u/∂n or a Robin
+  combination, without any formula of a discretisation
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). `Dirichlet`,
+  `DanckwertsInlet`, `DanckwertsOutlet` and `InjectionInlet` provide it.
+- `FluxBoundary::GhostCell` accepts any condition that states its data: the
+  schemes mirror the interior values through the boundary, exactly for a
+  linear profile. `Dirichlet`, `DanckwertsInlet` and `DanckwertsOutlet`, which
+  were refused there, can now close a scheme.
+- `FluxBoundary::Conditions` closes a flux scheme with the boundary
+  conditions of its domain, declared once
+  ([#239](https://github.com/biface/oxiflow/issues/239)). A condition that
+  holds the end node places the boundary on that node. The scheme reads them
+  through `ComputeContext::boundary_conditions`, open to any operator or
+  calculator; `FluxBoundarySpec::Conditions` describes this closure in a
+  configuration.
+- `Neumann` and `Robin` conditions on a region of the boundary, constant or
+  functions of time, with their `BoundaryConditionSpec`
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). They set a flux: the
+  nodes of the region evolve. `FDLaplacianCalculator` balances the half cell
+  of the end node, at second order and without gain or loss of the
+  transported quantity; `FDGradientCalculator` uses the imposed derivative;
+  the flux schemes read them through `FluxBoundary::Conditions`.
+- `Outflow` condition, for a region the field only leaves: the spatial
+  operator closes its stencil from the inside, as at an end without any
+  condition ([#239](https://github.com/biface/oxiflow/issues/239)). A flux
+  scheme with `FluxBoundary::Conditions` can so combine an outflow at one end
+  with another condition at the other, which `FluxBoundary::Truncation` did
+  not allow. New variants `BoundaryType::Outflow`, `BoundaryData::Outflow` and
+  `BoundaryConditionSpec::Outflow`.
+- A boundary condition that states data, holds no node and is read by no
+  operator of the run is refused at the first evaluation, instead of having
+  no effect.
+- `InjectionInlet::on` moves the inlet to another region of the boundary.
+- `PhysicalModel::fields` returns the definitions of the fields of a model
+  ([DA-074](https://github.com/biface/oxiflow/issues/233),
+  [#235](https://github.com/biface/oxiflow/issues/235)): name,
+  `PhysicalQuantity`, `FieldRank`, `Evolution` and `Transport`, gathered in
+  `FieldDefinition`. Empty by default, for one field on the nodes of the
+  domain mesh. A model that wraps another one must forward the method;
+  `CompositeModel::new` refuses contributions that do not define the same
+  fields, and `DiscretizedModel::with_fields` defines those of a scheme.
+- `FieldSupport`, in `discretization`: where the unknowns of a field live
+  ([#235](https://github.com/biface/oxiflow/issues/235)), on the nodes of a
+  mesh, on unknowns with a position (`NodalSupport`: midpoints, faces, nodes
+  of a finite-element space) or on unknowns without one (a modal basis).
+  `Domain::with_field_support` binds a field to its support; the others are
+  on the nodes of the domain mesh. `ComputeContext::supports` gives the
+  supports and the mesh of the domain to the model, the boundary conditions,
+  the calculators and each side of a coupling.
+- `PhysicalModel::initial_condition` gives the initial value of a field at a
+  position and a time, independent of the support and of the dimension
+  ([#235](https://github.com/biface/oxiflow/issues/235)).
+  `solver::initialisation::initial_state` evaluates it at the unknowns of
+  the support of each field; a state prescribed by `PrescribedInitialState`
+  takes precedence over it, and it takes precedence over
+  `PhysicalModel::initial_state`, which now has a default for the models that
+  give a condition. The function returns a `Result`, so that a condition that
+  has no value somewhere stops the run before its first step
+  ([#277](https://github.com/biface/oxiflow/issues/277)).
+- `Solver::complete_initial_state`, run once on the initial state, for the
+  integrators that compute the values of algebraic fields. The default
+  refuses a model that defines one: every integrator of this version does.
+- `MultiDomainOrchestrator::with_solver` registers a domain whose model
+  defines its fields: each is an entry of `MultiDomainState`, under its own
+  quantity. `with_domain` still registers a domain of one field.
+- `ContextValue::Fields`: the state of a model that defines several fields,
+  each with its own number of unknowns
+  ([#235](https://github.com/biface/oxiflow/issues/235)), read with
+  `as_fields`. The integrators combine and check it field by field, and the
+  implicit ones assemble its Jacobian in dense form. A Jacobian bandwidth,
+  which has no meaning across fields, is refused with an explicit error.
+- The regions of a boundary have names on every mesh
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)): an automatic one,
+  `x_min` and `x_max` on `UniformGrid1D`, `group_<number>` on an unstructured
+  mesh, and those given with `with_region_name`. `Mesh::region` finds a
+  region by its name and refuses an unknown one with the list of the names,
+  `Mesh::boundary_regions` lists the regions, `Mesh::region_name` labels one.
+- `BoundaryRegion::Rest` places a condition on every region that no other
+  condition of the domain designates
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `UniformGrid1D::periodic`: a grid on a ring, without a boundary, and
+  `Mesh::period`, where the operators read that an axis repeats itself
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). On it, the
+  finite-difference operators and calculators wrap around and
+  `TrapezoidalIntegral` covers the closing interval; a flux scheme accepts
+  `FluxBoundary::Periodic` only, and a condition on an end is refused.
+- A boundary condition can constrain one field among several, or some of its
+  components ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)):
+  `condition.targeting(Target::field("mobile"))`, or a `Target` by quantity
+  or component indices, or the normal component of a vector field at the
+  ends of a 1D grid. Any condition takes a target, those written outside the
+  crate included.
+- Boundary conditions apply to `VectorField` states and to states with
+  several fields: `apply` receives one component at a time, without a copy.
+  `FDLaplacianCalculator::with_component` and `FDGradientCalculator` read the
+  condition of their component
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+- A boundary cannot be forgotten any more
+  ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)): for each field a
+  model defines, unless its equation has no spatial derivative, every part of
+  the boundary needs a condition or a coupling interface.
+  `Scenario::validate` and the solvers refuse the domain otherwise, with the
+  list of what is missing. Models that define no field are not concerned.
+- `Interface::with_regions` places a coupling interface on a region of the
+  boundary of each of its two domains. It covers these regions, and the
+  operator reads their nodes in `CouplingContext::source_site` and
+  `target_site` ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `Scenario::shared_unknowns` lists the unknowns that several conditions
+  hold, such as the corner of two walls; the condition declared last prevails
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `OrchestratorConfig::with_domain_calculator` registers a context calculator
+  for one domain of a coupled run
+  ([#210](https://github.com/biface/oxiflow/issues/210)). Domains that read
+  the same variable can now be on grids of different spacings, each with a
+  calculator built on its own; on its domain it replaces the shared
+  calculators of the same variable, added with `with_calculator`. Each side
+  of a coupling reads the calculators of its domain.
+- `ContextCalculator::check_supports` lets a calculator check, once per run
+  and before the first step, that it suits the meshes of the domain that
+  reads it ([#210](https://github.com/biface/oxiflow/issues/210)). The
+  default accepts every domain.
+- `ContextVariable::Derived` designates a derived quantity by an `Operator`
+  (`Partial`, `Gradient`, `Divergence`, `Curl`, `Laplacian`) and an
+  `Operand`: a field, one of its components, a named variable or another
+  derived quantity ([DA-079](https://github.com/biface/oxiflow/issues/267),
+  [#268](https://github.com/biface/oxiflow/issues/268)). The constructors
+  `partial`, `partial_of`, `laplacian` and `laplacian_of` cover the common
+  ones. The solvers and `Scenario::validate` refuse a quantity that does not
+  exist: an unknown field, a field left unnamed among several, an axis the
+  mesh does not have, the divergence of a scalar. The calculators of the crate
+  provide the partial derivatives and the Laplacian, in 1D; the others need a
+  calculator of the user.
+- `FDGradientCalculator`, `FDLaplacianCalculator` and `TrapezoidalIntegral`
+  read one field of a state that has several, designated by `with_field`, on
+  the mesh of that field; the first two also read its boundary conditions
+  ([#268](https://github.com/biface/oxiflow/issues/268)). The only field of a
+  state gives the same quantity whether it is named or not.
+- `ComputeContext::external`, `scalar`, `vector`, `matrix` and `try_get` take
+  the variable by value or by reference
+  ([#268](https://github.com/biface/oxiflow/issues/268)): a model can keep its
+  keys instead of building them at every evaluation.
+- `FDGradientCalculator` and `FDLaplacianCalculator` read the value that a
+  condition gives upstream of an end node, as `InjectionInlet` does
+  ([#248](https://github.com/biface/oxiflow/issues/248)). A finite-difference
+  model can now declare its feed on its domain; the condition was refused
+  there, since nothing read it.
+- `SimulationResult::write_vtk` writes meshes of triangles and of tetrahedra,
+  and states of several fields when all of them are on the nodes of the mesh
+  ([#238](https://github.com/biface/oxiflow/issues/238)). The files of a
+  `ScalarField` or `VectorField` state in 1D are unchanged, byte for byte.
+- `SimulationResult::write_vtk_fields` writes each field of a domain where its
+  unknowns are, under its name, and returns the file to open
+  ([#238](https://github.com/biface/oxiflow/issues/238)): point data on the
+  nodes, cell data at the centres of the cells, and a block of its own
+  elsewhere, in a `.vtm` that is written only when there are several. A field
+  of rank `Vector` is a vector for ParaView; the components of a mixture stay
+  separate arrays.
+- `Mesh::as_finite_elements` gives the elements of a mesh held as a
+  `dyn Mesh`, `None` by default
+  ([#238](https://github.com/biface/oxiflow/issues/238)). A
+  `FiniteElementMesh` implemented outside the crate overrides it to be
+  exported.
+- `Expression`, in the new module `expression`: a function of position and
+  time written as a tree of operations, which a file can describe with the
+  `serde` feature ([DD-072](https://github.com/biface/oxiflow/issues/215),
+  [#275](https://github.com/biface/oxiflow/issues/275)). It computes with the
+  functions of `f64` and gives the bits of the equivalent closure. An
+  operation without a finite value is an error that names it, and tells what
+  is not defined (1/0) from what exceeds an `f64` (exp 710).
+- `Dirichlet::from_expression`, `Neumann::from_expression` and
+  `Robin::from_expression` take the value, the flux or the right-hand side as
+  an `Expression` of position and time, so that it can vary along a side of a
+  2D or 3D mesh ([#276](https://github.com/biface/oxiflow/issues/276)). An
+  expression that has no value at a point stops the run with an error that
+  names the region, the node or the point, and the time.
+- `BoundaryValueSpec::Expression` gives the same in a configuration file, for
+  the conditions `Dirichlet`, `Neumann` and `Robin`
+  ([#276](https://github.com/biface/oxiflow/issues/276)).
+- `BoundaryCondition::check_on` checks a condition against the mesh of its
+  domain before the run ([#276](https://github.com/biface/oxiflow/issues/276)):
+  an expression that reads a coordinate the mesh does not have is refused
+  there. It accepts every mesh by default; a condition that wraps another one
+  must forward it.
+- `Domain::with_initial_expression` and `with_field_initial_expression` start a
+  field from an `Expression`, one per component, instead of the initial
+  condition of the model ([#277](https://github.com/biface/oxiflow/issues/277)).
+  It is evaluated at the unknowns of the support of the field, so that the same
+  expression describes the state on any mesh. A field without one keeps the
+  start of the model, and a state prescribed by `PrescribedInitialState`, a
+  snapshot for instance, takes precedence over the expression. An expression
+  that has no value somewhere is refused before the first step, with the field,
+  the position and the time.
+- `InitialStateSpec::Expression` gives the initial expression of a domain in a
+  configuration file ([#277](https://github.com/biface/oxiflow/issues/277)).
+- `CoefficientField::from_expression` builds a coefficient from an
+  `Expression` ([#278](https://github.com/biface/oxiflow/issues/278)). It is
+  evaluated once if the expression does not read the time, at each new time
+  otherwise, and gives the field of the equivalent closure bit for bit. A node
+  where the expression has no value is reported with the coefficient, the
+  position and the time. With the `parallel` feature, it is evaluated in
+  parallel from 10 000 nodes by default, against 100 000 for a function.
+- `MeshSpec` describes the meshes of triangles and of tetrahedra, with the
+  regions of their boundary and the names of these regions
+  (`UnstructuredMesh2D`, `TetrahedralMesh3D`, `FacetGroupSpec`), and the
+  periodic 1D grid (`PeriodicGrid1D`)
+  ([#279](https://github.com/biface/oxiflow/issues/279)). A mesh is built from
+  its description alone with `Arc::<dyn Mesh>::try_from`. The models a file
+  describes still need a 1D grid: a `DomainSpec` that puts one on a mesh of
+  elements is refused.
+- `PhysicalModel::prescribed_state` tells the engine that the state of a model
+  is prescribed from outside its physics
+  ([#277](https://github.com/biface/oxiflow/issues/277)). `None` by default; a
+  model that wraps another one must forward it.
+- `FVCenteredFlux`, `FVUpwindFlux`, `LimitedFlux`, `WENO3`, `WENO5` and
+  `AdaptiveFlux` have a Rayon dispatch threshold of their own, as the
+  calculators and the implicit solvers do: `with_parallel_threshold`,
+  `set_parallel_threshold` and `parallel_threshold`, with the `parallel`
+  feature ([DA-048](https://github.com/biface/oxiflow/issues/140)). Their
+  default depends on the cost of the scheme (see *Changed*).
+
+### Changed
+
+- `Scenario::validate` checks the fields a model defines: their bindings, the
+  dimension of their supports, and the shape of the initial state
+  ([#235](https://github.com/biface/oxiflow/issues/235)). The solvers and the
+  orchestrator make the same checks on the state they start from, and build
+  it once instead of twice.
+- `FluxBoundary::Periodic` is refused on a grid with two ends when the model
+  defines its fields: use `UniformGrid1D::periodic`
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+- `Scenario::validate` refuses a boundary condition on a region its mesh does
+  not have, and two conditions on the rest of the boundary
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+- An evaluation runs the calculators that the model and the boundary
+  conditions of the domain declare to read, in `required_variables` or
+  `optional_variables`, with those they depend on, and no longer every
+  registered calculator
+  ([#210](https://github.com/biface/oxiflow/issues/210)). A model that reads
+  a variable it does not declare no longer finds it in its context.
+- `MultiDomainOrchestrator` names the domain when no calculator provides a
+  variable it requires, or when its calculators depend on each other in a
+  cycle: the error is an `OxiflowError::InvalidDomain`, no longer a
+  `MissingCalculator` or a `CircularDependency`
+  ([#210](https://github.com/biface/oxiflow/issues/210)).
+- A calculator built on another mesh than that of its domain is refused at
+  the start of a run, in the orchestrator as in the single-domain solvers
+  ([#210](https://github.com/biface/oxiflow/issues/210)); its values were
+  wrong without any error. `FDGradientCalculator` and `FDLaplacianCalculator`
+  compare the spacing and the periodicity, `TrapezoidalIntegral` the
+  intervals, `CoefficientField` the positions of the nodes.
+- **Breaking:** `Mesh` extends `Discretization`, which now holds `n_dof` and
+  `spatial_dimension`
+  ([#235](https://github.com/biface/oxiflow/issues/235)). An implementor of
+  `Mesh` moves these two methods to a separate `impl Discretization` block. A
+  call on a concrete mesh, such as `grid.n_dof()`, needs `Discretization` in
+  scope; calls through `dyn Mesh` or a `T: Mesh` bound are unchanged.
+- **Breaking:** `Domain::mesh` is an `Arc<dyn Mesh>` instead of a
+  `Box<dyn Mesh>`, so that the supports of the fields can hold the geometry
+  of the domain without copying it
+  ([#235](https://github.com/biface/oxiflow/issues/235)). `Domain::new`,
+  `Scenario::single` and `Scenario::single_from` still take a
+  `Box<dyn Mesh>`; code that assigns the field must wrap the mesh in an
+  `Arc`, code that reads it is unchanged.
+- **Breaking:** `BoundaryCondition::apply` receives the values of the field
+  as a slice, `&mut [f64]`, and a `BoundarySite`, the nodes of its region, in
+  place of a `DVector` and of the mesh; `constrained_nodes` receives the same
+  site ([DA-075](https://github.com/biface/oxiflow/issues/234),
+  [#239](https://github.com/biface/oxiflow/issues/239)). An implementor
+  returns its region from the new method `region`, reads the nodes with
+  `site.nodes()` or `site.neighbours()`, and still finds the mesh with
+  `site.mesh()`. A condition on a region the mesh does not have is refused
+  before the first step.
+- **Breaking:** `BoundaryCondition::ghost_value` receives the boundary node,
+  its inner neighbour and their distance as a `BoundaryNode`, in place of
+  `dx` ([#188](https://github.com/biface/oxiflow/issues/188)). It is now an
+  override, for a condition whose ghost value does not follow from its data,
+  as `InjectionInlet`.
+- **Breaking:** `Domain::boundary_conditions` holds `Arc<dyn BoundaryCondition>`
+  instead of `Box<dyn BoundaryCondition>`, so that the context can share them
+  ([#239](https://github.com/biface/oxiflow/issues/239)).
+  `Domain::with_boundary_conditions` still takes boxes; only code that
+  assigns the field changes.
+- **Breaking:** `SteppableSolver::step` receives a `PreparedDomain` in place
+  of the domain and the calculator chain
+  ([#239](https://github.com/biface/oxiflow/issues/239)). It is built once
+  for a run, with `PreparedDomain::new(&domain, &chain)`, and holds what the
+  solver worked out about the domain: the nodes of its boundary conditions
+  and the calculators that run before them.
+- `ContextValue::scalar_component` copies a component of a `VectorField` as
+  one block, no longer value by value
+  ([#246](https://github.com/biface/oxiflow/issues/246)). The
+  finite-difference calculators no longer go through it: they read the
+  component in place, without a copy.
+- The default Rayon dispatch thresholds of the operators follow their cost
+  ([#284](https://github.com/biface/oxiflow/issues/284)). They were 49 999
+  nodes for all of them. The finite-difference gradients and Laplacian now
+  dispatch from 250 000 nodes, the finite-volume schemes from 100 000, and the
+  limited, WENO and adaptive schemes from 20 000. Results do not change; the
+  time of a run can. `with_parallel_threshold` sets another value.
+- The finite-difference gradients, centred and upwind, and the Laplacian run
+  over the windows of the field and write their result without filling it with
+  zeros first ([#284](https://github.com/biface/oxiflow/issues/284)). Their
+  values are unchanged, bit for bit.
+- The finite-volume, limited, WENO and adaptive schemes compute the flux of
+  each face once, for the two cells it separates, instead of once per cell
+  ([#284](https://github.com/biface/oxiflow/issues/284)). Their values are
+  unchanged, bit for bit.
+- `CoefficientField` accepts a state of any shape, which it does not read
+  ([#268](https://github.com/biface/oxiflow/issues/268)). Its nodes are
+  compared with those of the domain once, at the start of a run.
+- `FDGradientCalculator`, `FDLaplacianCalculator` and `TrapezoidalIntegral`
+  are compared with the mesh of the field they read, and no longer with any
+  mesh of the domain ([#268](https://github.com/biface/oxiflow/issues/268)).
+- **Breaking:** `ContextVariable::SpatialGradient` is removed
+  ([DA-079](https://github.com/biface/oxiflow/issues/267),
+  [#268](https://github.com/biface/oxiflow/issues/268)).
+  `SpatialGradient { dimension: 0, component: None }` becomes
+  `ContextVariable::partial(0)`, and `component: Some(k)` becomes
+  `ContextVariable::partial_of(Operand::component(k), 0)`. A key written to a
+  file with `serde` changes in the same way.
+- Reference examples define the fields of their model and designate their
+  boundary conditions by region name
+  ([DA-074](https://github.com/biface/oxiflow/issues/233),
+  [DA-075](https://github.com/biface/oxiflow/issues/234)). Their results are
+  unchanged, bit for bit:
+  - `consolidation_1d` ([#243](https://github.com/biface/oxiflow/issues/243))
+  - `magnetic_diffusion_1d` ([#244](https://github.com/biface/oxiflow/issues/244))
+  - `heat_transfer_1d` ([#245](https://github.com/biface/oxiflow/issues/245))
+  - `burgers_boundary_layer`, and `viscous_burgers`, which shares its model
+    ([#246](https://github.com/biface/oxiflow/issues/246)): the velocity is
+    a field of rank `Vector`, a `VectorField` with one column in 1D
+  - `gray_scott_1d` ([#247](https://github.com/biface/oxiflow/issues/247)):
+    the ring is a periodic grid, and the model no longer closes it itself
+  - `competitive_frontal_analysis`, and `langmuir_multi`, which shares its
+    model ([#248](https://github.com/biface/oxiflow/issues/248)): the feed is
+    an `InjectionInlet` on the domain, no longer a parameter of the model
+  - `lahar_lake_wave`, and `lahar_multifield`, which shares its model
+    ([#249](https://github.com/biface/oxiflow/issues/249)): the state is four
+    fields, one per quantity, no longer the columns of one `VectorField`; the
+    walls and the open ends are conditions of the domains, and the interface
+    of the coupling covers the lip of the channel
+- **Breaking:** the field `region` of `BoundaryConditionSpec` is a
+  `BoundaryRegionSpec`: the name of a region (`x_min`, `group_3`, `inlet`), or
+  the region itself ([#279](https://github.com/biface/oxiflow/issues/279)). In
+  code, write `region: region.into()`. The configuration files still read, and
+  can now use the names; an unknown one is refused with those of the mesh.
+- **Breaking:** `BoundaryConditionSpec::DanckwertsInlet` and `DanckwertsOutlet`
+  list the parameters of the condition instead of holding it, so that their
+  `region` takes a name too
+  ([#279](https://github.com/biface/oxiflow/issues/279)). The conditions
+  themselves and the configuration files do not change.
+- **Breaking:** `OxiflowError` is `#[non_exhaustive]` and gains the variant
+  `Expression` ([#275](https://github.com/biface/oxiflow/issues/275)). A
+  `match` on it outside the crate needs a wildcard arm; later variants will no
+  longer break it.
+- **Breaking:** `ComputeContext` and `CouplingContext` are no longer
+  `UnwindSafe` and `RefUnwindSafe`, since they share the supports and the
+  boundary conditions of the domain as trait objects
+  ([#235](https://github.com/biface/oxiflow/issues/235),
+  [#239](https://github.com/biface/oxiflow/issues/239)). Only code that passes
+  one of them through `std::panic::catch_unwind` is concerned: it has to wrap
+  it in `AssertUnwindSafe`.
+- **MSRV raised `1.84` → `1.85.1`**, required by `hdf5-metno 0.15.5` (see
+  Security).
+
+### Deprecated
+
+- `TimeFunctionSpec` is renamed `BoundaryValueSpec`
+  ([#276](https://github.com/biface/oxiflow/issues/276)): the value may now
+  depend on the position. The former name still designates the type, and is
+  removed in v0.20.0 ([#263](https://github.com/biface/oxiflow/issues/263)).
+  An import of its variants (`use TimeFunctionSpec::Constant`) has to be
+  renamed at once. The configuration files do not change.
+
+### Fixed
+
+- A run refuses, before its first step and with `OxiflowError::InvalidDomain`,
+  the time settings it cannot follow. A save frequency of 0
+  (`TimeConfiguration::saving_every(0)`) divided by zero and panicked at a
+  fixed step, and saved every step at an adaptive one. A `dt`, a start time or
+  an end time that is NaN passed the checks, and the run ended without an
+  error on the initial state alone; a NaN bound of an adaptive step was
+  accepted too, and an infinite end time panicked or never ended. The
+  fixed-step solvers, `OperatorSplittingSolver`, `DoPri45Solver` and
+  `MultiDomainOrchestrator` now share these checks
+  ([#280](https://github.com/biface/oxiflow/issues/280)).
+- A run refuses a fixed step more than twice as long as its duration, with
+  `OxiflowError::InvalidDomain`. It took no step and returned the initial state
+  alone, without an error. The number of steps is still the nearest one to the
+  duration divided by `dt`, which is now documented: if `dt` does not divide
+  the duration, the last time differs from `t_end` by up to half a step
+  ([#285](https://github.com/biface/oxiflow/issues/285)).
+- `Solver::on_divergence` is called when Newton's method does not converge
+  (`OxiflowError::NewtonNotConverged`), as its documentation says: the error
+  left the time loop before the call. The snapshot holds the state at the
+  start of the step that failed, from which the run can be resumed with other
+  settings, and the states saved so far. The fixed-step solvers and
+  `OperatorSplittingSolver` are concerned; `MultiDomainOrchestrator` calls no
+  hook, which is now documented
+  ([#281](https://github.com/biface/oxiflow/issues/281)).
+- `OperatorSplittingSolver` gives each sub-step its own instant. The durations
+  of the sub-steps were added up over the contributions: with two of them, the
+  last sub-step ran from `t + 3·dt/2` to `t + 2·dt`. A contribution that depends
+  on time was thus integrated with values taken after the end of the step, and
+  the splitting was of order 1 instead of 2. Contributions that do not depend
+  on time give the same results as before
+  ([#283](https://github.com/biface/oxiflow/issues/283)).
+
+### Security
+
+- The `hdf5` feature requires `hdf5-metno 0.15.5`, which fixes
+  RUSTSEC-2026-0719: a stack buffer overflow when reading an enum datatype
+  from a crafted file. `ExternalTabulated::from_hdf5` reads files given by
+  the user and was exposed to it. The update also removes the unmaintained
+  `proc-macro-error2` from the dependency tree.
+- `Cargo.lock` moves `serde_json` from 1.0.154 to 1.0.157, which fixes
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and replaces the
+  yanked `serde` 1.0.229 and `pin-project-lite` 0.2.17
+  ([#264](https://github.com/biface/oxiflow/issues/264)). The first two
+  advisories need the `raw_value` feature, which oxiflow does not enable. The
+  requirements of `Cargo.toml` are unchanged: a project that depends on
+  oxiflow updates its own lockfile.
+
+---
+
 ## [0.10.0] - 2026-11-06
 
 ### Added
@@ -981,7 +1450,8 @@ config-driven integrator selection DTO (`IntegratorSpec`).
 
 ---
 
-[Unreleased]: https://github.com/biface/oxiflow/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/biface/oxiflow/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/biface/oxiflow/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/biface/oxiflow/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/biface/oxiflow/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/biface/oxiflow/compare/v0.7.0...v0.8.0

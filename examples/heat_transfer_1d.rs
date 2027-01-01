@@ -49,9 +49,21 @@
 //! is a material property. This follows from where coefficient fields were
 //! placed ([DD-066](https://github.com/biface/oxiflow/issues/181)), next to `ExternalTabulated`.
 //!
-//! Both ends are held by `boundary::Dirichlet` conditions on the two faces
-//! of the grid. The solvers hold the constrained nodes exactly, and the
-//! saved states carry the prescribed values, the initial state included.
+//! ## Field and boundary conditions
+//!
+//! The model defines one field, the temperature: one value per node
+//! (`FieldRank::Scalar`), evolutive, and transported, since its equation
+//! has spatial derivatives. A transported field needs a condition on every
+//! region of the boundary, or the run is refused before its first step.
+//!
+//! | Region | Condition | Case (a) | Case (b) |
+//! |---|---|---|---|
+//! | `x_min` | `Dirichlet`, T_lower | 20 °C | 100 °C |
+//! | `x_max` | `Dirichlet`, T_upper | 20 °C | 20 °C |
+//!
+//! The regions are designated by the names the grid gives to its two ends.
+//! The solvers hold the constrained nodes exactly, and the saved states
+//! carry the prescribed values, the initial state included.
 //!
 //! ## (a) Cooling of a homogeneous bar: Fourier series
 //!
@@ -130,6 +142,8 @@ use oxiflow::solver::{
     Solver,
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/graded_conductivity.rs"]
 mod graded_conductivity;
 #[path = "../rsc/models/heat_transfer_1d.rs"]
@@ -192,6 +206,7 @@ fn cooling(xs: &[f64]) -> Result<(), Box<dyn Error>> {
         let run = cooling_run(integrator);
         let label = format!("(a) {name}");
         let result = solve(&run, solver.as_ref())?;
+        fingerprint::print(&result);
 
         // Early behaviour, reported only: one step from the discontinuous
         // initial data, then t = 10 s.
@@ -203,6 +218,7 @@ fn cooling(xs: &[f64]) -> Result<(), Box<dyn Error>> {
             },
             solver.as_ref(),
         )?;
+        fingerprint::print(&first);
         let after_one_step = state_at(&first, COOLING_DT, &label)?;
         let early = state_at(&result, COOLING_EARLY_TIME, &label)?;
         let early_error = max_error(early, xs, |x| fourier_cooling(x, COOLING_EARLY_TIME));
@@ -230,6 +246,7 @@ fn graded(xs: &[f64]) -> Result<(), Box<dyn Error>> {
     );
     let solver = BackwardEulerSolver::new().with_max_newton_iterations(NEWTON_ITERATIONS);
     let result = solve(&run, &solver)?;
+    fingerprint::print(&result);
     for (time, state) in result.times.iter().zip(&result.states).skip(1) {
         let error = max_error(state.as_scalar_field()?, xs, graded_steady);
         println!(

@@ -29,17 +29,22 @@
 //! chrom-rs's process-wide `static`, the `0`-as-sentinel design, why no
 //! trait is imposed on `ContextCalculator` for this).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::context::calculator::ContextCalculator;
 use crate::context::calculators::FDScheme;
 use crate::context::compute::ComputeContext;
+use crate::context::derivation::{Derivation, Operand, Operator};
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
+use crate::discretization::{FieldSupport, FieldSupports};
 use crate::mesh::{uniform_spacing, Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
-use crate::operators::fd::{CenteredGradient, CenteredLaplacian, Direction, UpwindGradient};
+use crate::operators::fd::{
+    CenteredGradient, CenteredLaplacian, Direction, GridEnds, UpwindGradient,
+};
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
 
@@ -93,12 +98,65 @@ fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64,
         .map_err(|message| OxiflowError::PreconditionFailed { context, message })
 }
 
+/// Reads the component of `state` a calculator differentiates, with what the
+/// boundary conditions of its field impose at the ends of `mesh`.
+fn differentiated<'s>(
+    state: &'s ContextValue,
+    ctx: &ComputeContext,
+    mesh: &dyn Mesh,
+    field: Option<&str>,
+    component: Option<usize>,
+) -> Result<(&'s [f64], GridEnds), OxiflowError> {
+    let u = ctx.field_of(state, field)?.component_slice(component)?;
+    let ends = GridEnds::with_conditions(mesh, field, component.unwrap_or(0), u, ctx)?;
+    Ok((u, ends))
+}
+
+/// Checks that the mesh of `field`, `None` for the only one, has the `step`
+/// of the calculator and is closed into a ring as its `mesh` is. The nodes
+/// need not be the same: the stencils read the spacing only, and serve grids
+/// shifted from one another or of different lengths.
+fn check_step(
+    step: &Result<f64, String>,
+    mesh: &Arc<dyn Mesh>,
+    field: Option<&str>,
+    supports: &FieldSupports,
+) -> Result<(), OxiflowError> {
+    // An unsupported mesh is reported by `compute()`.
+    let Ok(step) = step else { return Ok(()) };
+    // A support that is not a mesh cannot be compared with one.
+    let FieldSupport::Mesh(domain) = &supports.designated(field) else {
+        return Ok(());
+    };
+    let suits = |other: &Arc<dyn Mesh>| {
+        Arc::ptr_eq(mesh, other)
+            || mesh.period(0).is_some() == other.period(0).is_some()
+                && uniform_spacing(other.as_ref())
+                    .is_some_and(|other| (other - step).abs() <= SPACING_TOLERANCE * step)
+    };
+    if suits(domain) {
+        return Ok(());
+    }
+    let kind = |mesh: &Arc<dyn Mesh>| match mesh.period(0) {
+        Some(_) => "periodic grid",
+        None => "grid",
+    };
+    Err(OxiflowError::InvalidDomain(format!(
+        "it was built on a {} of spacing {step}, its field is on a {} of spacing {}",
+        kind(mesh),
+        kind(domain),
+        domain.characteristic_length()
+    )))
+}
+
 // ── FDGradientCalculator ──────────────────────────────────────────────────────
 
-/// Computes the finite-difference spatial gradient of the primary field.
+/// Computes a partial derivative of a field by finite differences.
 ///
-/// Provides `ContextVariable::SpatialGradient { dimension, component }` as a
-/// `ContextValue::ScalarField` — one gradient value per mesh node.
+/// Provides [`ContextVariable::partial`] as a `ContextValue::ScalarField`, one
+/// value per mesh node. It reads the only field of the state, or the one
+/// [`with_field`](Self::with_field) designates among several, and then
+/// provides [`ContextVariable::partial_of`] this field.
 ///
 /// The mesh is held as `Arc<dyn Mesh>` internally (INV-1). Stencil math is
 /// delegated to `operators::fd::{UpwindGradient, CenteredGradient}` ([#47](https://github.com/biface/oxiflow/issues/47)).
@@ -118,6 +176,17 @@ fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64,
 /// | `Forward` | `(u[i+1] − u[i]) / dx` | same | `(u[n−1] − u[n−2]) / dx` |
 /// | `Backward` | `(u[i] − u[i−1]) / dx` | `(u[1] − u[0]) / dx` | same |
 /// | `Central` | `(u[i+1] − u[i−1]) / 2dx` | `(u[1] − u[0]) / dx` | `(u[n−1] − u[n−2]) / dx` |
+///
+/// At an end where the domain has a [`Neumann`](crate::boundary::Neumann) or
+/// a [`Robin`](crate::boundary::Robin) condition, the derivative it imposes
+/// gives the value beyond the end, and the interior formula applies; the
+/// central gradient there is the imposed derivative. A condition that gives
+/// that value itself, as [`InjectionInlet`](crate::boundary::InjectionInlet),
+/// makes the end a node like the others: the fluid enters from upstream, and
+/// the end node stays an unknown.
+///
+/// On a periodic mesh ([`Mesh::period`]), the interior formula applies at
+/// every node and wraps around.
 ///
 /// # Examples
 ///
@@ -146,6 +215,8 @@ fn stored_step(step: &Result<f64, String>, context: &'static str) -> Result<f64,
 pub struct FDGradientCalculator {
     mesh: Arc<dyn Mesh>,
     dimension: usize,
+    /// Field to differentiate; `None` for the only one of the state.
+    field: Option<Cow<'static, str>>,
     component: Option<usize>,
     scheme: FDScheme,
     /// Stencil step resolved from `mesh` at construction, or the reason
@@ -196,12 +267,35 @@ impl FDGradientCalculator {
         Self {
             mesh,
             dimension,
+            field: None,
             component,
             scheme,
             step,
             #[cfg(feature = "parallel")]
             parallel_threshold: ParallelThreshold::unset(),
         }
+    }
+
+    /// Designates the field to differentiate, by the name the model gives it
+    /// (builder style).
+    ///
+    /// The mesh of the calculator is then that of this field, and the
+    /// boundary conditions it reads are those of this field.
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::context::calculators::{FDGradientCalculator, FDScheme};
+    /// use oxiflow::context::{ContextCalculator, ContextVariable};
+    /// use oxiflow::mesh::UniformGrid1D;
+    ///
+    /// let mesh = Arc::new(UniformGrid1D::new(5, 0.0, 1.0)?);
+    /// let slope = FDGradientCalculator::new(mesh, 0, None, FDScheme::Central).with_field("bed");
+    /// assert_eq!(slope.provides(), ContextVariable::partial_of("bed", 0));
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn with_field(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        self.field = Some(name.into());
+        self
     }
 
     /// Overrides the Rayon dispatch threshold at construction time ([DT-014](https://github.com/biface/oxiflow/issues/14),
@@ -248,6 +342,7 @@ impl std::fmt::Debug for FDGradientCalculator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("FDGradientCalculator");
         s.field("dimension", &self.dimension)
+            .field("field", &self.field)
             .field("component", &self.component)
             .field("scheme", &self.scheme);
         #[cfg(feature = "parallel")]
@@ -269,19 +364,26 @@ impl RequiresContext for FDGradientCalculator {
 
 impl ContextCalculator for FDGradientCalculator {
     fn provides(&self) -> ContextVariable {
-        ContextVariable::SpatialGradient {
-            dimension: self.dimension,
+        let field = Operand::Field {
+            name: self.field.clone(),
             component: self.component,
-        }
+        };
+        ContextVariable::partial_of(field, self.dimension)
     }
 
     fn compute(
         &self,
         state: &ContextValue,
-        _ctx: &ComputeContext,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDGradientCalculator")?;
-        let u = state.scalar_component(self.component)?;
+        let (u, ends) = differentiated(
+            state,
+            ctx,
+            self.mesh.as_ref(),
+            self.field.as_deref(),
+            self.component,
+        )?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — `Arc<dyn Mesh>` here cannot produce the concrete
@@ -300,12 +402,12 @@ impl ContextCalculator for FDGradientCalculator {
             let threshold = self.parallel_threshold();
             match self.scheme {
                 FDScheme::Forward => {
-                    UpwindGradient::compute_from_dx(&u, dx, Direction::Forward, threshold)
+                    UpwindGradient::compute_from_dx(u, dx, ends, Direction::Forward, threshold)
                 }
                 FDScheme::Backward => {
-                    UpwindGradient::compute_from_dx(&u, dx, Direction::Backward, threshold)
+                    UpwindGradient::compute_from_dx(u, dx, ends, Direction::Backward, threshold)
                 }
-                FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx, threshold),
+                FDScheme::Central => CenteredGradient::compute_from_dx(u, dx, ends, threshold),
                 // Higher-order stencils (new `FDScheme` variants) go here.
                 #[allow(unreachable_patterns)]
                 _ => {
@@ -318,9 +420,9 @@ impl ContextCalculator for FDGradientCalculator {
         };
         #[cfg(not(feature = "parallel"))]
         let grad = match self.scheme {
-            FDScheme::Forward => UpwindGradient::compute_from_dx(&u, dx, Direction::Forward),
-            FDScheme::Backward => UpwindGradient::compute_from_dx(&u, dx, Direction::Backward),
-            FDScheme::Central => CenteredGradient::compute_from_dx(&u, dx),
+            FDScheme::Forward => UpwindGradient::compute_from_dx(u, dx, ends, Direction::Forward),
+            FDScheme::Backward => UpwindGradient::compute_from_dx(u, dx, ends, Direction::Backward),
+            FDScheme::Central => CenteredGradient::compute_from_dx(u, dx, ends),
             #[allow(unreachable_patterns)]
             _ => {
                 return Err(OxiflowError::PreconditionFailed {
@@ -335,6 +437,10 @@ impl ContextCalculator for FDGradientCalculator {
         Ok(ContextValue::ScalarField(grad))
     }
 
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        check_step(&self.step, &self.mesh, self.field.as_deref(), supports)
+    }
+
     fn name(&self) -> &str {
         "fd_gradient (built-in)"
     }
@@ -344,10 +450,10 @@ impl ContextCalculator for FDGradientCalculator {
 
 /// Computes the finite-difference Laplacian ∇²u of the primary field.
 ///
-/// Provides a user-chosen `ContextVariable::External { name }` as a
-/// `ContextValue::ScalarField`. The Laplacian is a scalar nodal field of the
-/// same length as the primary field — no new `ContextVariable` variant is
-/// needed ([DA-026](https://github.com/biface/oxiflow/issues/73) deferred).
+/// Provides, as a `ContextValue::ScalarField`, the variable given at
+/// construction: [`ContextVariable::laplacian`] or
+/// [`laplacian_of`](ContextVariable::laplacian_of), which also says what to
+/// differentiate, or an `External` of any name.
 ///
 /// # Stencil
 ///
@@ -356,6 +462,17 @@ impl ContextCalculator for FDGradientCalculator {
 /// Boundary treatment (1st-order one-sided):
 /// - `i = 0` → `(u[0] − 2u[1] + u[2]) / dx²`
 /// - `i = n−1` → `(u[n−3] − 2u[n−2] + u[n−1]) / dx²`
+///
+/// At an end where the domain has a [`Neumann`](crate::boundary::Neumann) or
+/// a [`Robin`](crate::boundary::Robin) condition, the balance of the half cell
+/// with the outward derivative `g` it imposes, of second order and
+/// conservative: `2(u[1] − u[0]) / dx² + 2g / dx` at `i = 0`. With a condition
+/// that gives the value beyond the end itself, as
+/// [`InjectionInlet`](crate::boundary::InjectionInlet), the interior formula
+/// applies.
+///
+/// On a periodic mesh ([`Mesh::period`]), the interior formula applies at
+/// every node and wraps around.
 ///
 /// # Supported meshes
 ///
@@ -368,7 +485,6 @@ impl ContextCalculator for FDGradientCalculator {
 ///
 /// ```rust
 /// use std::sync::Arc;
-/// use std::borrow::Cow;
 /// use oxiflow::context::calculator::ContextCalculator;
 /// use oxiflow::context::calculators::FDLaplacianCalculator;
 /// use oxiflow::context::compute::ComputeContext;
@@ -378,8 +494,7 @@ impl ContextCalculator for FDGradientCalculator {
 /// use nalgebra::DVector;
 ///
 /// let mesh = Arc::new(UniformGrid1D::new(5, 0.0, 1.0).unwrap());
-/// let var  = ContextVariable::External { name: Cow::Borrowed("laplacian") };
-/// let calc = FDLaplacianCalculator::new(mesh, var);
+/// let calc = FDLaplacianCalculator::new(mesh, ContextVariable::laplacian());
 ///
 /// // Quadratic field u = x²  →  ∇²u = 2 everywhere (interior)
 /// let u = DVector::from_vec(vec![0.0, 0.0625, 0.25, 0.5625, 1.0]);
@@ -391,7 +506,10 @@ impl ContextCalculator for FDGradientCalculator {
 /// ```
 pub struct FDLaplacianCalculator {
     mesh: Arc<dyn Mesh>,
-    variable: ContextVariable,
+    /// Variable to provide; `None` for the Laplacian of the field itself.
+    variable: Option<ContextVariable>,
+    /// Field to differentiate; `None` for the only one of the state.
+    field: Option<Cow<'static, str>>,
     /// Which column of a `VectorField` state to read, or `None` for a
     /// plain mono-component `ScalarField` — see
     /// [`ContextValue::scalar_component`]. Defaults to `None`; set via
@@ -416,8 +534,9 @@ impl FDLaplacianCalculator {
     /// # Arguments
     ///
     /// - `mesh` — shared mesh reference (INV-1 compliant).
-    /// - `variable` — the `ContextVariable` this calculator provides, typically
-    ///   `ContextVariable::External { name: "laplacian".into() }`.
+    /// - `variable` — the `ContextVariable` this calculator provides:
+    ///   `ContextVariable::laplacian_of("temperature")`, whose field and
+    ///   component it then reads, or an `External` variable.
     ///
     /// Never fails: an unsupported mesh is reported by `compute()` (see the
     /// type-level *Supported meshes* section).
@@ -430,15 +549,35 @@ impl FDLaplacianCalculator {
     /// `set_parallel_threshold`; all three exist only when the crate is
     /// built with the `parallel` feature.
     pub fn new(mesh: Arc<dyn Mesh>, variable: ContextVariable) -> Self {
-        let step = grid_step(&*mesh);
+        let mut step = grid_step(&*mesh);
+        let (variable, field, component) = match variable {
+            ContextVariable::Derived(Derivation {
+                operator: Operator::Laplacian,
+                of: Operand::Field { name, component },
+            }) => (None, name, component),
+            other => {
+                if matches!(other, ContextVariable::Derived(_)) {
+                    step = Err(format!("it computes the Laplacian of a field, not {other}"));
+                }
+                (Some(other), None, None)
+            }
+        };
         Self {
             mesh,
             variable,
-            component: None,
+            field,
+            component,
             step,
             #[cfg(feature = "parallel")]
             parallel_threshold: ParallelThreshold::unset(),
         }
+    }
+
+    /// Designates the field to differentiate, by the name the model gives it
+    /// (builder style): see [`FDGradientCalculator::with_field`].
+    pub fn with_field(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        self.field = Some(name.into());
+        self
     }
 
     /// Configures this calculator to read one column of a multi-component
@@ -498,6 +637,7 @@ impl std::fmt::Debug for FDLaplacianCalculator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("FDLaplacianCalculator");
         s.field("variable", &self.variable);
+        s.field("field", &self.field);
         s.field("component", &self.component);
         #[cfg(feature = "parallel")]
         s.field("parallel_threshold", &self.parallel_threshold());
@@ -517,16 +657,27 @@ impl RequiresContext for FDLaplacianCalculator {
 
 impl ContextCalculator for FDLaplacianCalculator {
     fn provides(&self) -> ContextVariable {
-        self.variable.clone()
+        self.variable.clone().unwrap_or_else(|| {
+            ContextVariable::laplacian_of(Operand::Field {
+                name: self.field.clone(),
+                component: self.component,
+            })
+        })
     }
 
     fn compute(
         &self,
         state: &ContextValue,
-        _ctx: &ComputeContext,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let dx = stored_step(&self.step, "FDLaplacianCalculator")?;
-        let u = state.scalar_component(self.component)?;
+        let (u, ends) = differentiated(
+            state,
+            ctx,
+            self.mesh.as_ref(),
+            self.field.as_deref(),
+            self.component,
+        )?;
 
         // Delegates stencil math to `operators::fd` (#47, FD delegation
         // refactor) — see `FDGradientCalculator::compute()` above for why
@@ -534,13 +685,17 @@ impl ContextCalculator for FDLaplacianCalculator {
         // why the call itself (not just its threshold argument) is split by
         // cfg: `compute_from_dx`'s arity differs by feature.
         #[cfg(feature = "parallel")]
-        let lap = CenteredLaplacian::compute_from_dx(&u, dx, self.parallel_threshold());
+        let lap = CenteredLaplacian::compute_from_dx(u, dx, ends, self.parallel_threshold());
         #[cfg(not(feature = "parallel"))]
-        let lap = CenteredLaplacian::compute_from_dx(&u, dx);
+        let lap = CenteredLaplacian::compute_from_dx(u, dx, ends);
 
         let lap = lap.map_err(|e| translate_domain_error(e, "FDLaplacianCalculator"))?;
 
         Ok(ContextValue::ScalarField(lap))
+    }
+
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        check_step(&self.step, &self.mesh, self.field.as_deref(), supports)
     }
 
     fn name(&self) -> &str {
@@ -552,12 +707,9 @@ impl ContextCalculator for FDLaplacianCalculator {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
-    use nalgebra::DVector;
-
     use super::*;
     use crate::mesh::UniformGrid1D;
+    use nalgebra::DVector;
 
     fn grid(n: usize) -> Arc<dyn Mesh> {
         Arc::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap())
@@ -578,13 +730,7 @@ mod tests {
     #[test]
     fn gradient_provides_spatial_gradient_variable() {
         let calc = FDGradientCalculator::new(grid(5), 0, None, FDScheme::Central);
-        assert_eq!(
-            calc.provides(),
-            ContextVariable::SpatialGradient {
-                dimension: 0,
-                component: None
-            }
-        );
+        assert_eq!(calc.provides(), ContextVariable::partial(0));
     }
 
     #[test]

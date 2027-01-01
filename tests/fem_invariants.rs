@@ -29,7 +29,7 @@ use oxiflow::{
         calculator::ContextCalculator, calculators::TrapezoidalIntegral, compute::ComputeContext,
         error::OxiflowError, value::ContextValue, variable::ContextVariable,
     },
-    mesh::{Mesh, UniformGrid1D},
+    mesh::{Discretization, Mesh, UniformGrid1D},
     model::traits::{PhysicalModel, RequiresContext},
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},

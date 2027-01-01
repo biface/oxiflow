@@ -113,11 +113,16 @@ pub fn laplacian_dispatch(c: &mut Criterion) {
     // plateauing around 3-4% by 1e8 -- the signature of a
     // memory-bandwidth-bound kernel, not one still climbing toward a
     // larger win. Sizes beyond 1e8 were not pursued further on that
-    // basis.
+    // basis. The sizes between 1e5 and 1e6 are those of the gradient and of
+    // the pair in `viscous_burgers.rs`, whose crossovers lie there: the
+    // three share one default threshold.
     for &n in &[
         1_000usize,
         10_000,
         100_000,
+        200_000,
+        300_000,
+        500_000,
         1_000_000,
         3_000_000,
         10_000_000,
@@ -146,24 +151,18 @@ pub fn laplacian_dispatch(c: &mut Criterion) {
     group.finish();
 }
 
-/// Diagnostic, not a calibration result in itself: isolates the *raw*
-/// Rayon dispatch cost for a stencil-sized per-element closure -- no
-/// `FDLaplacianCalculator`, no `compute_from_dx`'s double pass (parallel
-/// `collect()` into a temporary `Vec`, then a second sequential copy into
-/// the result buffer). If this shows a real crossover on a given machine
-/// but `laplacian_dispatch` above does not, the double pass is the
-/// dominant cost, not the per-node work itself or the core count -- worth
-/// checking before concluding anything about that machine's parallel
-/// threshold. Only exists when the crate is built with the `parallel`
-/// feature -- there is nothing to compare against without it.
+/// Diagnostic, not a calibration result in itself: the dispatch cost of a
+/// self-contained closure, without a calculator, a field to read or ends to
+/// treat. A machine where this crosses over and `laplacian_dispatch` does not
+/// is limited by its memory, not by its cores. Only exists when the crate is
+/// built with the `parallel` feature -- there is nothing to compare against
+/// without it.
 #[cfg(feature = "parallel")]
 pub fn raw_rayon_dispatch_diagnostic(c: &mut Criterion) {
     use rayon::prelude::*;
 
-    // Same per-element cost class as the Laplacian stencil (a handful of
-    // reads and flops) but entirely self-contained -- no field, no
-    // boundary handling, no allocation beyond the one output buffer both
-    // paths need.
+    // Two trigonometric functions per element: more arithmetic than a
+    // stencil, and no memory read. The output buffer is the only allocation.
     let stencil = |i: usize| -> f64 {
         let x = i as f64 * 0.01;
         0.3 * x.sin() + 0.5 * x.cos() - 0.2 * x

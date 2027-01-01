@@ -42,10 +42,7 @@
 //! [`UniformGrid1D`]: crate::mesh::structured::UniformGrid1D
 
 use nalgebra::DVector;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
-use crate::boundary::BoundaryCondition;
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
@@ -53,7 +50,11 @@ use crate::context::variable::ContextVariable;
 use crate::mesh::structured::UniformGrid1D;
 use crate::mesh::Mesh;
 use crate::model::traits::RequiresContext;
-use crate::operators::{FluxBoundary, FluxDivergenceOperator};
+use crate::operators::{
+    divergence_of_faces, ring_neighbours, FluxBoundary, FluxDivergenceOperator, GhostEdges,
+};
+#[cfg(feature = "parallel")]
+use crate::solver::parallel::ParallelThreshold;
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -67,9 +68,7 @@ use crate::operators::{FluxBoundary, FluxDivergenceOperator};
 /// Two versions exist, split by `#[cfg(feature = "parallel")]` rather than
 /// one that sometimes ignores the threshold — see `operators::fd`'s
 /// `UpwindGradient::compute_from_dx` for the same split and its rationale.
-/// The full `0..n` loop is the dispatch candidate here (no boundary
-/// carve-out, unlike `truncated_divergence`/`ghost_cell_divergence`):
-/// periodic wrap-around gives every cell the same two-face formula.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 pub(crate) fn periodic_divergence(
     u: &DVector<f64>,
@@ -84,22 +83,10 @@ pub(crate) fn periodic_divergence(
         )));
     }
 
-    let stencil = |i: usize| -> f64 {
-        let next = (i + 1) % n;
-        let prev = (i + n - 1) % n;
-        (face_flux(u[i], u[next]) - face_flux(u[prev], u[i])) / dx
-    };
-
-    if n >= parallel_threshold {
-        let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-        return Ok(DVector::from_vec(values));
-    }
-
-    let mut div = DVector::zeros(n);
-    for i in 0..n {
-        div[i] = stencil(i);
-    }
-    Ok(div)
+    Ok(divergence_of_faces(n, 0..n, dx, parallel_threshold, |k| {
+        let (left, right) = ring_neighbours(k, n);
+        face_flux(u[left], u[right])
+    }))
 }
 
 /// Sequential-only counterpart of [`periodic_divergence`], compiled when the
@@ -118,15 +105,10 @@ pub(crate) fn periodic_divergence(
         )));
     }
 
-    let mut div = DVector::zeros(n);
-    for i in 0..n {
-        let next = (i + 1) % n;
-        let prev = (i + n - 1) % n;
-        let flux_right = face_flux(u[i], u[next]);
-        let flux_left = face_flux(u[prev], u[i]);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    Ok(div)
+    Ok(divergence_of_faces(n, 0..n, dx, |k| {
+        let (left, right) = ring_neighbours(k, n);
+        face_flux(u[left], u[right])
+    }))
 }
 
 /// Computes the one-sided (decentered) flux divergence for a non-periodic
@@ -141,10 +123,7 @@ pub(crate) fn periodic_divergence(
 /// posture. Requires at least 3 cells: 2 boundary cells plus 1 interior cell
 /// to borrow from.
 ///
-/// Only the interior loop (`1..n-1`) is a dispatch candidate — the two
-/// boundary values are O(1) copies, not worth Rayon's overhead at any
-/// threshold this module would pick, mirroring
-/// `CenteredLaplacian::compute_from_dx`'s identical boundary/interior split.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 pub(crate) fn truncated_divergence(
     u: &DVector<f64>,
@@ -159,26 +138,13 @@ pub(crate) fn truncated_divergence(
         )));
     }
 
-    let interior_stencil =
-        |i: usize| -> f64 { (face_flux(u[i], u[i + 1]) - face_flux(u[i - 1], u[i])) / dx };
-
-    let mut div = DVector::zeros(n);
-    if n >= parallel_threshold {
-        // Direct write into div's interior slice -- no temporary Vec, no
-        // separate sequential copy pass (sub-issue of #136 -- see
-        // CenteredLaplacian::compute_from_dx's equivalent fix).
-        div.as_mut_slice()[1..n - 1]
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(offset, slot)| *slot = interior_stencil(1 + offset));
-    } else {
-        for i in 1..n - 1 {
-            div[i] = interior_stencil(i);
-        }
-    }
-    div[0] = div[1];
-    div[n - 1] = div[n - 2];
-    Ok(div)
+    Ok(divergence_of_faces(
+        n,
+        1..n - 1,
+        dx,
+        parallel_threshold,
+        |k| face_flux(u[k - 1], u[k]),
+    ))
 }
 
 /// Sequential-only counterpart of [`truncated_divergence`], compiled when
@@ -196,47 +162,31 @@ pub(crate) fn truncated_divergence(
         )));
     }
 
-    let mut div = DVector::zeros(n);
-    for i in 1..n - 1 {
-        let flux_right = face_flux(u[i], u[i + 1]);
-        let flux_left = face_flux(u[i - 1], u[i]);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    div[0] = div[1];
-    div[n - 1] = div[n - 2];
-    Ok(div)
+    Ok(divergence_of_faces(n, 1..n - 1, dx, |k| {
+        face_flux(u[k - 1], u[k])
+    }))
 }
 
 /// Computes the flux divergence using ghost-cell values supplied by real
-/// [`BoundaryCondition`]s — [`FluxBoundary::GhostCell`].
+/// boundary conditions — [`FluxBoundary::GhostCell`].
 ///
 /// Interior cells use the same centered two-face formula as
 /// [`periodic_divergence`]/[`truncated_divergence`]. The two boundary cells
-/// use a ghost value from `left_bc`/`right_bc` (via
-/// [`BoundaryCondition::ghost_value`], depth 1 — FV's 2-point stencil never
-/// needs more) as the missing neighbor, instead of wrapping (`Periodic`) or
-/// reusing an interior formula (`Truncation`) — see
-/// [`FluxBoundary::GhostCell`]'s documentation for why only this variant
-/// references real boundary physics. Fails explicitly if either BC does not
-/// override `ghost_value()` (still returns `None`) — no generic fallback is
-/// substituted ([DD-042](https://github.com/biface/oxiflow/issues/100)).
+/// use a ghost value from `edges`, at depth 1, as the missing neighbor,
+/// instead of wrapping (`Periodic`) or reusing an interior formula
+/// (`Truncation`).
 ///
-/// Only the interior loop (`1..n-1`) is a dispatch candidate — the two
-/// boundary formulas are O(1) each (one `ghost_value` lookup plus one
-/// `face_flux` call per side), not worth Rayon's overhead at any threshold
-/// this module would pick, mirroring `CenteredLaplacian::compute_from_dx`'s
-/// identical boundary/interior split.
+/// The loop and its dispatch are those of [`divergence_of_faces`].
 #[cfg(feature = "parallel")]
 fn ghost_cell_divergence(
     u: &DVector<f64>,
     dx: f64,
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     context: &'static str,
     ctx: &ComputeContext,
     parallel_threshold: usize,
     face_flux: impl Fn(f64, f64) -> f64 + Sync,
 ) -> Result<DVector<f64>, OxiflowError> {
-    let (left_bc, right_bc) = bcs;
     let n = u.len();
     if n < 2 {
         return Err(OxiflowError::InvalidDomain(format!(
@@ -244,48 +194,21 @@ fn ghost_cell_divergence(
         )));
     }
 
-    let ghost_left =
-        left_bc
-            .ghost_value(1, u[0], dx, ctx)
-            .ok_or_else(|| OxiflowError::PreconditionFailed {
-                context,
-                message: format!(
-                    "left boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                    left_bc.boundary_type()
-                ),
-            })?;
-    let ghost_right = right_bc.ghost_value(1, u[n - 1], dx, ctx).ok_or_else(|| {
-        OxiflowError::PreconditionFailed {
-            context,
-            message: format!(
-                "right boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                right_bc.boundary_type()
-            ),
-        }
-    })?;
+    let computed = edges.computed_cells(n, (1, 1), context)?;
+    let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
+    let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
-    let interior_stencil =
-        |i: usize| -> f64 { (face_flux(u[i], u[i + 1]) - face_flux(u[i - 1], u[i])) / dx };
-
-    let mut div = DVector::zeros(n);
-    if n >= parallel_threshold {
-        // Direct write into div's interior slice -- no temporary Vec, no
-        // separate sequential copy pass (sub-issue of #136 -- see
-        // CenteredLaplacian::compute_from_dx's equivalent fix).
-        div.as_mut_slice()[1..n - 1]
-            .par_iter_mut()
-            .enumerate()
-            .for_each(|(offset, slot)| *slot = interior_stencil(1 + offset));
-    } else {
-        for i in 1..n - 1 {
-            div[i] = interior_stencil(i);
-        }
-    }
-    div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
-    div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
-    Ok(div)
+    Ok(divergence_of_faces(
+        n,
+        computed,
+        dx,
+        parallel_threshold,
+        |k| {
+            let left = if k == 0 { ghost_left } else { u[k - 1] };
+            let right = if k == n { ghost_right } else { u[k] };
+            face_flux(left, right)
+        },
+    ))
 }
 
 /// Sequential-only counterpart of [`ghost_cell_divergence`], compiled when
@@ -294,12 +217,11 @@ fn ghost_cell_divergence(
 fn ghost_cell_divergence(
     u: &DVector<f64>,
     dx: f64,
-    bcs: (&dyn BoundaryCondition, &dyn BoundaryCondition),
+    edges: &GhostEdges<'_>,
     context: &'static str,
     ctx: &ComputeContext,
     face_flux: impl Fn(f64, f64) -> f64,
 ) -> Result<DVector<f64>, OxiflowError> {
-    let (left_bc, right_bc) = bcs;
     let n = u.len();
     if n < 2 {
         return Err(OxiflowError::InvalidDomain(format!(
@@ -307,37 +229,22 @@ fn ghost_cell_divergence(
         )));
     }
 
-    let ghost_left =
-        left_bc
-            .ghost_value(1, u[0], dx, ctx)
-            .ok_or_else(|| OxiflowError::PreconditionFailed {
-                context,
-                message: format!(
-                    "left boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                    left_bc.boundary_type()
-                ),
-            })?;
-    let ghost_right = right_bc.ghost_value(1, u[n - 1], dx, ctx).ok_or_else(|| {
-        OxiflowError::PreconditionFailed {
-            context,
-            message: format!(
-                "right boundary condition ({:?}) does not supply a ghost value at depth 1 — \
-                 FluxBoundary::GhostCell requires an exact ghost value, not a generic fallback",
-                right_bc.boundary_type()
-            ),
-        }
-    })?;
+    let computed = edges.computed_cells(n, (1, 1), context)?;
+    let ghost_left = edges.lower.value(u.as_slice(), 1, context, ctx)?;
+    let ghost_right = edges.upper.value(u.as_slice(), 1, context, ctx)?;
 
-    let mut div = DVector::zeros(n);
-    for i in 1..n - 1 {
-        let flux_right = face_flux(u[i], u[i + 1]);
-        let flux_left = face_flux(u[i - 1], u[i]);
-        div[i] = (flux_right - flux_left) / dx;
-    }
-    div[0] = (face_flux(u[0], u[1]) - face_flux(ghost_left, u[0])) / dx;
-    div[n - 1] = (face_flux(u[n - 1], ghost_right) - face_flux(u[n - 2], u[n - 1])) / dx;
-    Ok(div)
+    Ok(divergence_of_faces(n, computed, dx, |k| {
+        let left = if k == 0 { ghost_left } else { u[k - 1] };
+        let right = if k == n { ghost_right } else { u[k] };
+        face_flux(left, right)
+    }))
+}
+
+/// Default Rayon dispatch threshold of the two finite-volume schemes, in
+/// cells — an indicative value, see [`operators`](crate::operators).
+#[cfg(feature = "parallel")]
+fn default_parallel_threshold() -> usize {
+    100_000
 }
 
 // ── FVCenteredFlux ────────────────────────────────────────────────────────────
@@ -351,6 +258,9 @@ pub struct FVCenteredFlux {
     velocity: f64,
     diffusion: f64,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl FVCenteredFlux {
@@ -360,9 +270,14 @@ impl FVCenteredFlux {
             velocity,
             diffusion,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 }
+
+#[cfg(feature = "parallel")]
+tunable_dispatch!(FVCenteredFlux, default_parallel_threshold);
 
 impl RequiresContext for FVCenteredFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -383,19 +298,15 @@ impl FluxDivergenceOperator for FVCenteredFlux {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let u = field.as_scalar_field()?;
+        self.boundary.check_on(mesh, ctx)?;
         let dx = mesh.characteristic_length();
 
         let v = self.velocity;
         let d = self.diffusion;
         let face_flux = |left: f64, right: f64| v * (left + right) / 2.0 - d * (right - left) / dx;
 
-        // No per-instance override, same posture as `CenteredLaplacian`
-        // (`operators::fd`): `default_parallel_threshold()` resolved fresh
-        // on every call, not stored on `self` — keeps this struct a plain
-        // `Clone`-able value (velocity/diffusion/boundary only), at the
-        // cost of no `with_parallel_threshold` for this site specifically.
         #[cfg(feature = "parallel")]
-        let threshold = crate::operators::fd::default_parallel_threshold();
+        let threshold = self.parallel_threshold();
 
         let div = match &self.boundary {
             #[cfg(feature = "parallel")]
@@ -407,20 +318,20 @@ impl FluxDivergenceOperator for FVCenteredFlux {
             #[cfg(not(feature = "parallel"))]
             FluxBoundary::Truncation => truncated_divergence(u, dx, face_flux)?,
             #[cfg(feature = "parallel")]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVCenteredFlux",
                 ctx,
                 threshold,
                 face_flux,
             )?,
             #[cfg(not(feature = "parallel"))]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVCenteredFlux",
                 ctx,
                 face_flux,
@@ -456,6 +367,9 @@ pub struct FVUpwindFlux {
     velocity: f64,
     diffusion: f64,
     boundary: FluxBoundary,
+    /// Rayon dispatch threshold of this scheme.
+    #[cfg(feature = "parallel")]
+    parallel_threshold: ParallelThreshold,
 }
 
 impl FVUpwindFlux {
@@ -465,9 +379,14 @@ impl FVUpwindFlux {
             velocity,
             diffusion,
             boundary,
+            #[cfg(feature = "parallel")]
+            parallel_threshold: ParallelThreshold::unset(),
         }
     }
 }
+
+#[cfg(feature = "parallel")]
+tunable_dispatch!(FVUpwindFlux, default_parallel_threshold);
 
 impl RequiresContext for FVUpwindFlux {
     fn required_variables(&self) -> Vec<ContextVariable> {
@@ -485,6 +404,7 @@ impl FluxDivergenceOperator for FVUpwindFlux {
         ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         let u = field.as_scalar_field()?;
+        self.boundary.check_on(mesh, ctx)?;
         let dx = mesh.characteristic_length();
 
         let v = self.velocity;
@@ -494,9 +414,8 @@ impl FluxDivergenceOperator for FVUpwindFlux {
             advective - d * (right - left) / dx
         };
 
-        // Same posture as `FVCenteredFlux::apply` — see its comment.
         #[cfg(feature = "parallel")]
-        let threshold = crate::operators::fd::default_parallel_threshold();
+        let threshold = self.parallel_threshold();
 
         let div = match &self.boundary {
             #[cfg(feature = "parallel")]
@@ -508,20 +427,20 @@ impl FluxDivergenceOperator for FVUpwindFlux {
             #[cfg(not(feature = "parallel"))]
             FluxBoundary::Truncation => truncated_divergence(u, dx, face_flux)?,
             #[cfg(feature = "parallel")]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVUpwindFlux",
                 ctx,
                 threshold,
                 face_flux,
             )?,
             #[cfg(not(feature = "parallel"))]
-            FluxBoundary::GhostCell(left_bc, right_bc) => ghost_cell_divergence(
+            FluxBoundary::GhostCell(..) | FluxBoundary::Conditions => ghost_cell_divergence(
                 u,
                 dx,
-                (left_bc.as_ref(), right_bc.as_ref()),
+                &self.boundary.edges(mesh, ctx)?,
                 "FVUpwindFlux",
                 ctx,
                 face_flux,
@@ -581,9 +500,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }
@@ -591,7 +510,7 @@ mod tests {
             &self,
             _depth: usize,
             _interior_at_depth: f64,
-            _dx: f64,
+            _node: &crate::mesh::BoundaryNode,
             _ctx: &ComputeContext,
         ) -> Option<f64> {
             Some(self.0)
@@ -616,9 +535,9 @@ mod tests {
         }
         fn apply(
             &self,
-            _state: &mut DVector<f64>,
+            _values: &mut [f64],
             _ctx: &ComputeContext,
-            _mesh: &dyn Mesh,
+            _site: &crate::boundary::BoundarySite,
         ) -> Result<(), OxiflowError> {
             Ok(())
         }
@@ -822,13 +741,8 @@ mod tests {
 
     // ── Parallel dispatch (DA-048 consequence) ────────────────────────────────
     //
-    // No per-instance threshold on FVCenteredFlux/FVUpwindFlux (chosen over
-    // a ParallelThreshold field specifically to keep both structs `Clone` —
-    // mirrors `operators::fd`'s CenteredLaplacian/UpwindGradient, which make
-    // the same trade for the same reason). So these tests call the shared
-    // helpers directly with an explicit threshold, exactly like fd.rs's own
-    // `SEQ`/`PAR`-driven correctness tests — bypassing `apply()` entirely
-    // rather than going through a struct that has nothing to override.
+    // The shared helpers, on a threshold given to them. The threshold of each
+    // scheme is tested for all the families in `tests/flux_dispatch.rs`.
 
     /// A threshold no test field ever reaches — forces the sequential path.
     #[cfg(feature = "parallel")]
@@ -866,12 +780,10 @@ mod tests {
         let left_bc = FixedGhost(0.0);
         let right_bc = FixedGhost(0.0);
         let ctx = ComputeContext::new(0.0, 0.1);
-        let seq =
-            ghost_cell_divergence(&u, 0.1, (&left_bc, &right_bc), "test", &ctx, SEQ, face_flux)
-                .unwrap();
-        let par =
-            ghost_cell_divergence(&u, 0.1, (&left_bc, &right_bc), "test", &ctx, PAR, face_flux)
-                .unwrap();
+        let grid = mesh(u.len());
+        let edges = GhostEdges::new(&grid, (&left_bc, false, 1.0), (&right_bc, false, 1.0));
+        let seq = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, SEQ, face_flux).unwrap();
+        let par = ghost_cell_divergence(&u, 0.1, &edges, "test", &ctx, PAR, face_flux).unwrap();
         assert_eq!(seq, par);
     }
 }

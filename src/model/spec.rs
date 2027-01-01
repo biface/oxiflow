@@ -24,6 +24,7 @@ use nalgebra::DVector;
 use super::{DiscretizedModel, PhysicalModel};
 use crate::boundary::dirac_initial_state;
 use crate::context::value::ContextValue;
+use crate::expression::Expression;
 use crate::mesh::UniformGrid1D;
 use crate::operators::adaptive::AdaptiveFlux;
 use crate::operators::fv::{FVCenteredFlux, FVUpwindFlux};
@@ -165,7 +166,7 @@ fn discretized(
     }
 }
 
-/// The state a domain starts from, one value per node of its mesh.
+/// The state a domain starts from, on the nodes of its mesh.
 ///
 /// With the `serde` feature:
 ///
@@ -173,6 +174,7 @@ fn discretized(
 /// initial_state: { Uniform: 0.0 }
 /// initial_state: { Values: [0.0, 0.5, 1.0] }
 /// initial_state: { Dirac: { amount: 1.0 } }
+/// initial_state: { Expression: { Sin: { Mul: [ { Constant: 6.28 }, { Coord: 0 } ] } } }
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
@@ -189,19 +191,36 @@ pub enum InitialStateSpec {
         /// Value on the first node.
         amount: f64,
     },
+    /// A function of position and time
+    /// ([#277](https://github.com/biface/oxiflow/issues/277)), evaluated at
+    /// the time the run starts; it follows the mesh when the mesh is refined.
+    /// See [`Domain::with_initial_expression`](crate::solver::Domain::with_initial_expression).
+    ///
+    /// It gives one scalar: the models [`ModelSpec`] describes define no
+    /// field.
+    Expression(Expression),
+}
+
+/// What an [`InitialStateSpec`] gives a domain.
+pub(crate) enum InitialSource {
+    /// A state, prescribed in place of the one of the model.
+    State(ContextValue),
+    /// An expression, for the initialisation step to evaluate.
+    Expression(Expression),
 }
 
 impl InitialStateSpec {
-    /// The state this spec describes, on a mesh of `n_dof` nodes. The length
+    /// What this spec describes, on a mesh of `n_dof` nodes. The length
     /// of [`Self::Values`] is not checked here: the domain checks the state
     /// against its mesh once built.
-    pub(crate) fn into_state(self, n_dof: usize) -> ContextValue {
+    pub(crate) fn into_source(self, n_dof: usize) -> InitialSource {
         let field = match self {
             Self::Uniform(value) => DVector::from_element(n_dof, value),
             Self::Values(values) => DVector::from_vec(values),
             Self::Dirac { amount } => dirac_initial_state(n_dof, amount),
+            Self::Expression(expression) => return InitialSource::Expression(expression),
         };
-        ContextValue::ScalarField(field)
+        InitialSource::State(ContextValue::ScalarField(field))
     }
 }
 
@@ -283,7 +302,10 @@ mod tests {
 
     #[test]
     fn initial_states_have_one_value_per_node() {
-        let field = |spec: InitialStateSpec| spec.into_state(4).as_scalar_field().unwrap().clone();
+        let field = |spec: InitialStateSpec| match spec.into_source(4) {
+            InitialSource::State(state) => state.as_scalar_field().unwrap().clone(),
+            InitialSource::Expression(expression) => panic!("{expression:?}"),
+        };
         assert_eq!(
             field(InitialStateSpec::Uniform(1.5)),
             DVector::from_element(4, 1.5)
@@ -339,6 +361,10 @@ mod tests {
         assert_eq!(
             read(r#"{ "Dirac": { "amount": 3.0 } }"#),
             InitialStateSpec::Dirac { amount: 3.0 }
+        );
+        assert_eq!(
+            read(r#"{ "Expression": { "Sin": { "Coord": 0 } } }"#),
+            InitialStateSpec::Expression(Expression::Coord(0).sin())
         );
     }
 }

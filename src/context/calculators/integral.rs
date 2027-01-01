@@ -2,6 +2,7 @@
 //!
 //! Spatial quadrature calculator using the trapezoidal rule.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::context::calculator::ContextCalculator;
@@ -9,7 +10,8 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
-use crate::mesh::Mesh;
+use crate::discretization::{FieldSupport, FieldSupports};
+use crate::mesh::{Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 
 // ── TrapezoidalIntegral ───────────────────────────────────────────────────────
@@ -19,7 +21,9 @@ use crate::model::traits::RequiresContext;
 /// $$I = \int_\Omega u \, dx \approx \sum_{i=0}^{n-2} \frac{u_i + u_{i+1}}{2} \Delta x_i$$
 ///
 /// where $\Delta x_i = x_{i+1} - x_i$ is taken from the mesh coordinates.
-/// This works correctly for both uniform and non-uniform 1D meshes.
+/// This works correctly for both uniform and non-uniform 1D meshes. On a
+/// periodic mesh, the sum also covers the interval from the last node to the
+/// first.
 ///
 /// The result is exposed under a user-chosen `ContextVariable::External { name }`,
 /// typically `"spatial_mean"`, `"total_mass"`, or similar.
@@ -55,6 +59,8 @@ use crate::model::traits::RequiresContext;
 pub struct TrapezoidalIntegral {
     mesh: Arc<dyn Mesh>,
     variable: ContextVariable,
+    /// Field to integrate; `None` for the only one of the state.
+    field: Option<Cow<'static, str>>,
 }
 
 impl TrapezoidalIntegral {
@@ -66,7 +72,19 @@ impl TrapezoidalIntegral {
     /// - `variable` — the `ContextVariable` under which the integral is stored,
     ///   typically `ContextVariable::External { name: "total_mass".into() }`.
     pub fn new(mesh: Arc<dyn Mesh>, variable: ContextVariable) -> Self {
-        Self { mesh, variable }
+        Self {
+            mesh,
+            variable,
+            field: None,
+        }
+    }
+
+    /// Designates the field to integrate, by the name the model gives it
+    /// (builder style). The mesh of the calculator is then that of this
+    /// field.
+    pub fn with_field(mut self, name: impl Into<Cow<'static, str>>) -> Self {
+        self.field = Some(name.into());
+        self
     }
 }
 
@@ -74,6 +92,7 @@ impl std::fmt::Debug for TrapezoidalIntegral {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrapezoidalIntegral")
             .field("variable", &self.variable)
+            .field("field", &self.field)
             .field("mesh_n_dof", &self.mesh.n_dof())
             .finish()
     }
@@ -97,7 +116,7 @@ impl ContextCalculator for TrapezoidalIntegral {
     fn compute(
         &self,
         state: &ContextValue,
-        _ctx: &ComputeContext,
+        ctx: &ComputeContext,
     ) -> Result<ContextValue, OxiflowError> {
         if self.mesh.spatial_dimension() != 1 {
             return Err(OxiflowError::PreconditionFailed {
@@ -109,7 +128,8 @@ impl ContextCalculator for TrapezoidalIntegral {
             });
         }
 
-        let u = state.as_scalar_field()?;
+        let field = ctx.field_of(state, self.field.as_deref())?;
+        let u = field.as_scalar_field()?;
         let n = u.len();
 
         if n < 2 {
@@ -126,8 +146,43 @@ impl ContextCalculator for TrapezoidalIntegral {
             let dx = x_next - x_i;
             integral += (u[i] + u[i + 1]) * 0.5 * dx;
         }
+        if let Some(period) = self.mesh.period(0) {
+            let covered = self.mesh.coordinates(n - 1)[0] - self.mesh.coordinates(0)[0];
+            integral += (u[n - 1] + u[0]) * 0.5 * (period - covered);
+        }
 
         Ok(ContextValue::Scalar(integral))
+    }
+
+    /// The intervals must be those of the mesh of the field; the positions
+    /// may be shifted.
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        // A support that is not a mesh cannot be compared with one.
+        let FieldSupport::Mesh(domain) = &supports.designated(self.field.as_deref()) else {
+            return Ok(());
+        };
+        let interval =
+            |mesh: &Arc<dyn Mesh>, i: usize| mesh.coordinates(i + 1)[0] - mesh.coordinates(i)[0];
+        let suits = |other: &Arc<dyn Mesh>| {
+            let mesh = &self.mesh;
+            Arc::ptr_eq(mesh, other)
+                || other.spatial_dimension() == mesh.spatial_dimension()
+                    && other.n_dof() == mesh.n_dof()
+                    && mesh.period(0).is_some() == other.period(0).is_some()
+                    && (1..mesh.n_dof()).all(|i| {
+                        let [own, other] = [mesh, other].map(|mesh| interval(mesh, i - 1));
+                        (own - other).abs() <= SPACING_TOLERANCE * own.abs()
+                    })
+        };
+        if suits(domain) {
+            return Ok(());
+        }
+        Err(OxiflowError::InvalidDomain(format!(
+            "it was built on a mesh of {} nodes with other intervals than that of its field, \
+             which has {} nodes",
+            self.mesh.n_dof(),
+            domain.n_dof()
+        )))
     }
 
     fn name(&self) -> &str {
@@ -139,12 +194,29 @@ impl ContextCalculator for TrapezoidalIntegral {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
     use nalgebra::DVector;
 
     use super::*;
     use crate::mesh::UniformGrid1D;
+
+    #[test]
+    fn the_integral_over_a_ring_covers_the_interval_that_closes_it() {
+        let ring = Arc::new(UniformGrid1D::periodic(8, 1.0, 3.0).unwrap());
+        let name = Cow::Borrowed("mass");
+        let integral = TrapezoidalIntegral::new(ring, ContextVariable::External { name });
+        // 5 + cos over one period.
+        let u = DVector::from_iterator(
+            8,
+            (0..8).map(|i| 5.0 + (std::f64::consts::TAU * i as f64 / 8.0).cos()),
+        );
+        let value = integral
+            .compute(
+                &ContextValue::ScalarField(u),
+                &ComputeContext::new(0.0, 0.1),
+            )
+            .unwrap();
+        assert!((value.as_scalar().unwrap() - 10.0).abs() < 1e-12);
+    }
 
     fn grid(n: usize) -> Arc<dyn Mesh> {
         Arc::new(UniformGrid1D::new(n, 0.0, 1.0).unwrap())

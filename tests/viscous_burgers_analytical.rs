@@ -10,12 +10,10 @@
 use std::sync::Arc;
 
 use oxiflow::{
-    context::calculators::{FDGradientCalculator, FDLaplacianCalculator, FDScheme},
     mesh::{Mesh, UniformGrid1D},
     solver::{
         config::{IntegratorKind, StepControl, TimeConfiguration},
         methods::ForwardEulerSolver,
-        scenario::Scenario,
         Solver, SolverConfiguration,
     },
 };
@@ -30,7 +28,7 @@ const DOMAIN_HALF_WIDTH: f64 = 3.0;
 #[path = "../rsc/models/viscous_burgers.rs"]
 mod viscous_burgers_model;
 
-use viscous_burgers_model::{laplacian_variable, ViscousBurgers};
+use viscous_burgers_model::{calculators, open_line, velocity, ViscousBurgers};
 
 fn make_model() -> ViscousBurgers {
     ViscousBurgers {
@@ -50,39 +48,26 @@ fn run_and_measure_error(n_nodes: usize) -> f64 {
     let dx = 2.0 * DOMAIN_HALF_WIDTH / (n_nodes as f64 - 1.0);
     let dt = 0.4 * dx * dx / NU;
 
-    let mesh = UniformGrid1D::new(n_nodes, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap();
-    let gradient_mesh: Arc<dyn Mesh> =
+    let mesh: Arc<dyn Mesh> =
         Arc::new(UniformGrid1D::new(n_nodes, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap());
-    let laplacian_mesh: Arc<dyn Mesh> =
-        Arc::new(UniformGrid1D::new(n_nodes, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap());
-    let mesh_for_error =
-        UniformGrid1D::new(n_nodes, -DOMAIN_HALF_WIDTH, DOMAIN_HALF_WIDTH).unwrap();
 
-    let model = make_model();
-    let scenario = Scenario::single(Box::new(model), Box::new(mesh));
+    let scenario = open_line(make_model(), &mesh).unwrap();
     let config = SolverConfiguration::new(
         TimeConfiguration::new(T_END, StepControl::Fixed { dt }),
         IntegratorKind::Euler,
-    )
-    .with_calculator(Box::new(FDGradientCalculator::new(
-        gradient_mesh,
-        0,
-        None,
-        FDScheme::Central,
-    )))
-    .with_calculator(Box::new(FDLaplacianCalculator::new(
-        laplacian_mesh,
-        laplacian_variable(),
-    )));
+    );
+    let config = calculators(&mesh)
+        .into_iter()
+        .fold(config, SolverConfiguration::with_calculator);
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config).unwrap();
-    let final_state = result.states.last().unwrap().as_scalar_field().unwrap();
+    let final_state = velocity(result.states.last().unwrap()).unwrap();
 
     let exact_model = make_model();
     (0..n_nodes)
         .map(|i| {
-            let x = mesh_for_error.coordinates(i)[0];
+            let x = mesh.coordinates(i)[0];
             (final_state[i] - exact_model.exact(x, T_END)).abs()
         })
         .fold(0.0, f64::max)

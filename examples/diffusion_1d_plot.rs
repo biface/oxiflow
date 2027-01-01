@@ -34,6 +34,8 @@ use plotters::prelude::*;
 
 #[path = "../rsc/models/diffusion_1d.rs"]
 mod diffusion_1d_model;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 
 use diffusion_1d_model::{laplacian_variable, Diffusion1D};
 
@@ -72,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let solver = ForwardEulerSolver;
     let result = solver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
 
     let exact_model = Diffusion1D {
         alpha: ALPHA,

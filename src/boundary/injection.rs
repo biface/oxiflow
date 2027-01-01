@@ -4,10 +4,9 @@
 //! [`BoundaryCondition`] that exposes one as a ghost value —
 //! [`InjectionInlet`]. Motivated by [#138](https://github.com/biface/oxiflow/issues/138) (competitive-adsorption
 //! chromatography): the inlet concentration is a genuine function of time
-//! (a pulse, a ramp, a sustained feed), not a fixed Robin/Danckwerts-style
-//! formula — see [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value)'s
-//! own docs for why that needed a signature change ([DD-042](https://github.com/biface/oxiflow/issues/100)'s two original
-//! motivating cases were both steady-state).
+//! (a pulse, a ramp, a sustained feed), read at the time of the context by
+//! [`ghost_value`](crate::boundary::BoundaryCondition::ghost_value). The flux
+//! schemes and the finite-difference calculators read it.
 //!
 //! ## Dirac is deliberately not one of these profiles
 //!
@@ -21,11 +20,12 @@
 //! *at the boundary as time advances* — a Dirac has nothing to evaluate
 //! past `t = 0`.
 
-use crate::boundary::{BoundaryCondition, BoundaryType};
+use crate::boundary::danckwerts::lower_face;
+use crate::boundary::{BoundaryCondition, BoundaryData, BoundarySite, BoundaryType};
 use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::variable::ContextVariable;
-use crate::mesh::Mesh;
+use crate::mesh::{BoundaryNode, BoundaryRegion};
 use crate::model::traits::RequiresContext;
 use nalgebra::DVector;
 
@@ -149,7 +149,7 @@ impl TemporalInjection {
 /// profile, evaluated at the current simulation time via `ctx.time()`.
 ///
 /// Applies no direct constraint to `state` (`apply()` is a no-op): the
-/// profile only supplies the ghost value `FluxBoundary::GhostCell` needs to
+/// profile only supplies the ghost value a scheme needs to
 /// close its face-flux/gradient stencil at the boundary. Interior evolution
 /// (including the boundary node itself) proceeds through the normal
 /// transport equation. It therefore declares no constrained node, unlike
@@ -158,13 +158,23 @@ impl TemporalInjection {
 #[derive(Debug, Clone)]
 pub struct InjectionInlet {
     profile: TemporalInjection,
+    region: BoundaryRegion,
 }
 
 impl InjectionInlet {
     /// Creates an inlet boundary condition from a [`TemporalInjection`]
-    /// profile.
+    /// profile, on the lower face of axis 0.
     pub fn new(profile: TemporalInjection) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            region: lower_face(),
+        }
+    }
+
+    /// Moves the inlet to `region`.
+    pub fn on(mut self, region: BoundaryRegion) -> Self {
+        self.region = region;
+        self
     }
 }
 
@@ -184,20 +194,28 @@ impl BoundaryCondition for InjectionInlet {
         BoundaryType::Dirichlet
     }
 
+    fn region(&self) -> Option<BoundaryRegion> {
+        Some(self.region)
+    }
+
     fn apply(
         &self,
-        _state: &mut DVector<f64>,
+        _values: &mut [f64],
         _ctx: &ComputeContext,
-        _mesh: &dyn Mesh,
+        _site: &BoundarySite,
     ) -> Result<(), OxiflowError> {
         Ok(())
+    }
+
+    fn data(&self, _x: &[f64], ctx: &ComputeContext) -> Result<Option<BoundaryData>, OxiflowError> {
+        Ok(Some(BoundaryData::Value(self.profile.evaluate(ctx.time()))))
     }
 
     fn ghost_value(
         &self,
         _depth: usize,
         _interior_at_depth: f64,
-        _dx: f64,
+        _node: &BoundaryNode,
         ctx: &ComputeContext,
     ) -> Option<f64> {
         Some(self.profile.evaluate(ctx.time()))
@@ -229,8 +247,8 @@ impl BoundaryCondition for InjectionInlet {
 /// need an explicit location and a mass-to-nodal-value conversion once
 /// unstructured meshes exist, so it is left to that cycle ([#151](https://github.com/biface/oxiflow/issues/151)) rather than
 /// broken twice ([#187](https://github.com/biface/oxiflow/issues/187)). The location now has its mechanism: a
-/// [`BoundaryRegion`](crate::mesh::BoundaryRegion) resolved by
-/// [`Mesh::boundary_nodes`] ([DA-071](https://github.com/biface/oxiflow/issues/203)), as
+/// [`BoundaryRegion`] resolved by
+/// [`Mesh::boundary_nodes`](crate::mesh::Mesh::boundary_nodes) ([DA-071](https://github.com/biface/oxiflow/issues/203)), as
 /// the Danckwerts conditions do. Only the mass conversion, which needs the
 /// control volume of a node, still holds the signature back until [#151](https://github.com/biface/oxiflow/issues/151).
 pub fn dirac_initial_state(n_dof: usize, amount: f64) -> DVector<f64> {
@@ -246,6 +264,8 @@ pub fn dirac_initial_state(n_dof: usize, amount: f64) -> DVector<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boundary::site::OnMesh;
+    use std::sync::Arc;
 
     // ── Rectangle ────────────────────────────────────────────────────────────
 
@@ -383,12 +403,13 @@ mod tests {
             concentration: 0.2,
         };
         let inlet = InjectionInlet::new(profile);
+        let node = BoundaryNode::new(0, 1, 0.01);
 
         let ctx_inside = ComputeContext::new(0.5, 0.01);
-        assert_eq!(inlet.ghost_value(1, 0.0, 0.01, &ctx_inside), Some(0.2));
+        assert_eq!(inlet.ghost_value(1, 0.0, &node, &ctx_inside), Some(0.2));
 
         let ctx_outside = ComputeContext::new(5.0, 0.01);
-        assert_eq!(inlet.ghost_value(1, 0.0, 0.01, &ctx_outside), Some(0.0));
+        assert_eq!(inlet.ghost_value(1, 0.0, &node, &ctx_outside), Some(0.0));
     }
 
     #[test]
@@ -402,23 +423,28 @@ mod tests {
         let ctx = ComputeContext::new(10.0, 0.01);
 
         struct DummyMesh;
-        impl crate::mesh::Mesh for DummyMesh {
+        impl crate::mesh::Discretization for DummyMesh {
             fn n_dof(&self) -> usize {
                 3
             }
+            fn spatial_dimension(&self) -> usize {
+                1
+            }
+        }
+
+        impl crate::mesh::Mesh for DummyMesh {
             fn coordinates(&self, i: usize) -> &[f64] {
                 const COORDS: [[f64; 1]; 3] = [[0.0], [1.0], [2.0]];
                 &COORDS[i]
-            }
-            fn spatial_dimension(&self) -> usize {
-                1
             }
             fn characteristic_length(&self) -> f64 {
                 1.0
             }
         }
 
-        inlet.apply(&mut state, &ctx, &DummyMesh).unwrap();
+        inlet
+            .apply_on(&mut state, &ctx, &Arc::new(DummyMesh))
+            .unwrap();
         assert_eq!(state, original);
     }
 

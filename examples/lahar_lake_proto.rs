@@ -49,6 +49,8 @@ const LAMBDA: f64 = 0.2;
 const T_END: f64 = 20.0;
 const DT: f64 = 0.01;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_lake.rs"]
 mod lahar_lake_model;
 
@@ -115,6 +117,7 @@ fn main() {
     let result = orchestrator
         .run(&scenario, &config)
         .expect("orchestrated run should succeed");
+    fingerprint::print(&result);
 
     let initial_mass = total_mass(&result.states[0], &quantity);
     let final_mass = total_mass(result.states.last().expect("at least one state"), &quantity);

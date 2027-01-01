@@ -48,9 +48,10 @@
 //! `_2`, `_3`…; the names are checked against that limit when they are
 //! built.
 //!
-//! The orchestrator holds one calculator chain for all its domains, built
-//! on one grid ([#210](https://github.com/biface/oxiflow/issues/210)): the K domains of a scenario share the same
-//! grid, and the two grids of the lake scenario the same spacing.
+//! The K domains of a scenario are on the same grid and share its
+//! calculators; the two domains of the lake scenario have their own, on
+//! grids of the same spacing
+//! ([#210](https://github.com/biface/oxiflow/issues/210)).
 //!
 //! The measurements depend on the host: the number of Rayon threads is
 //! printed before the first case that runs. Command:
@@ -69,15 +70,14 @@
 use std::{cell::OnceCell, hint::black_box, time::Duration};
 
 use criterion::{measurement::WallTime, BenchmarkGroup, BenchmarkId, Criterion};
-use nalgebra::DMatrix;
 use oxiflow::{
-    context::{error::OxiflowError, quantity::PhysicalQuantity, value::ContextValue},
-    mesh::Mesh,
+    context::{error::OxiflowError, value::ContextValue},
+    mesh::Discretization,
     model::PrescribedInitialState,
     solver::{
         methods::{ForwardEulerSolver, SteppableSolver},
         orchestrator::{MultiDomainOrchestrator, OrchestratorConfig},
-        Domain, DomainId, IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl,
+        DomainId, IntegratorKind, Scenario, Solver, SolverConfiguration, StepControl,
         TimeConfiguration,
     },
 };
@@ -188,10 +188,7 @@ pub fn langmuir_multi_domains(c: &mut Criterion) {
                 configured_group(c, "langmuir_multi", &integrator.label(), internal_label);
             for k in DOMAIN_COUNTS {
                 for n_points in LANGMUIR_NODES {
-                    let n_species = langmuir_multi_model::make_model(
-                        langmuir_multi_model::column_spacing(n_points),
-                    )
-                    .n_species();
+                    let n_species = langmuir_multi_model::make_model().n_species();
                     let total_nodes = k * langmuir_multi_model::column_grid(n_points)
                         .expect("Langmuir grid")
                         .n_dof();
@@ -201,12 +198,9 @@ pub fn langmuir_multi_domains(c: &mut Criterion) {
                         total_nodes,
                         || langmuir_scenario(n_points, k, internal).expect("Langmuir scenario"),
                         |threshold| {
-                            independent_domains(
-                                k,
-                                threshold,
-                                PhysicalQuantity::concentration(),
-                                || integrator.solver(n_species, internal),
-                            )
+                            independent_domains(k, threshold, || {
+                                integrator.solver(n_species, internal)
+                            })
                         },
                     );
                 }
@@ -228,7 +222,7 @@ fn langmuir_scenario(
     internal: Option<usize>,
 ) -> Result<(Scenario, OrchestratorConfig), OxiflowError> {
     use langmuir_multi_model::{
-        column_grid, column_spacing, gradient_calculators, make_model, N_POINTS, N_STEPS,
+        column_domain, gradient_calculators, make_model, reference_feed, N_POINTS, N_STEPS,
         TOTAL_TIME,
     };
 
@@ -236,16 +230,17 @@ fn langmuir_scenario(
     let mut n_species = 0;
     let mut domains = Vec::with_capacity(k);
     for i in 0..k {
-        let mut model = make_model(column_spacing(n_points));
+        let mut model = make_model();
         n_species = model.n_species();
         if let Some(threshold) = internal {
             model.parallel_threshold = threshold;
         }
-        domains.push(Domain::new(
+        domains.push(column_domain(
             domain_id(i),
-            Box::new(model),
-            Box::new(column_grid(n_points)?),
-        ));
+            model,
+            n_points,
+            reference_feed(),
+        )?);
     }
 
     let mut config = OrchestratorConfig::new(measured_time(0.0, dt));
@@ -298,14 +293,7 @@ pub fn lahar_multifield_domains(c: &mut Criterion) {
                         });
                         lahar_scenario(n_points, k, start, internal).expect("lahar scenario")
                     },
-                    |threshold| {
-                        independent_domains(
-                            k,
-                            threshold,
-                            PhysicalQuantity::custom("shallow_layer"),
-                            || Box::new(ForwardEulerSolver),
-                        )
-                    },
+                    |threshold| independent_domains(k, threshold, || Box::new(ForwardEulerSolver)),
                 );
             }
         }
@@ -353,11 +341,12 @@ fn lahar_scenario(
             LAHAR_HALF_WIDTH,
             internal,
         )?;
-        domains.push(Domain::new(
+        domains.push(lahar_validation::domain(
             domain_id(i),
             Box::new(PrescribedInitialState::new(Box::new(model), start.clone())),
-            Box::new(lahar_validation::grid(n_points, LAHAR_HALF_WIDTH)?),
-        ));
+            n_points,
+            LAHAR_HALF_WIDTH,
+        )?);
     }
 
     let config = OrchestratorConfig::new(measured_time(LAHAR_START, lahar_dt(n_points)))
@@ -389,7 +378,7 @@ const LAKE_START: f64 = 500.0;
 /// The parameter of each case is the node count of both grids; each spacing
 /// is printed with its node count when its starting states are computed.
 pub fn lahar_lake_wave_domains(c: &mut Criterion) {
-    let starts: Vec<OnceCell<(DMatrix<f64>, DMatrix<f64>)>> =
+    let starts: Vec<OnceCell<(ContextValue, ContextValue)>> =
         LAKE_SPACINGS.iter().map(|_| OnceCell::new()).collect();
     let total_nodes: Vec<usize> = LAKE_SPACINGS
         .iter()
@@ -424,22 +413,21 @@ pub fn lahar_lake_wave_domains(c: &mut Criterion) {
 
 /// States of the channel and the lake of the reference run at spacing
 /// `dx`, at [`LAKE_START`].
-fn lake_start_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowError> {
+fn lake_start_states(dx: f64) -> Result<(ContextValue, ContextValue), OxiflowError> {
     let dt = LAKE_DT_PER_DX * dx;
     let (channel0, lake0) = lahar_outfall::initial_states(dx)?;
     let scenario = lahar_outfall::scenario(dx, &channel0, &lake0, None)?;
     let mut time = TimeConfiguration::new(LAKE_START, StepControl::Fixed { dt });
     time.save_every = Some((LAKE_START / dt).round() as usize);
-    let config = OrchestratorConfig::new(time)
-        .with_calculator(Box::new(lahar_outfall::bed_gradient(dx, None)?));
+    let config = lahar_outfall::with_bed_gradients(OrchestratorConfig::new(time), dx, None)?;
     let result = lahar_outfall::orchestrator().run(&scenario, &config)?;
     let last = result
         .states
         .last()
         .ok_or_else(|| missing_state("lahar_lake_wave"))?;
     Ok((
-        lahar_outfall::field(last, &lahar_outfall::channel_id())?.clone(),
-        lahar_outfall::field(last, &lahar_outfall::lake_id())?.clone(),
+        lahar_outfall::layer(last, &lahar_outfall::channel_id())?.to_state(),
+        lahar_outfall::layer(last, &lahar_outfall::lake_id())?.to_state(),
     ))
 }
 
@@ -447,13 +435,13 @@ fn lake_start_states(dx: f64) -> Result<(DMatrix<f64>, DMatrix<f64>), OxiflowErr
 /// and the configuration of [`MEASURED_STEPS`] steps from [`LAKE_START`].
 fn lake_scenario(
     dx: f64,
-    channel: &DMatrix<f64>,
-    lake: &DMatrix<f64>,
+    channel: &ContextValue,
+    lake: &ContextValue,
     internal: Option<usize>,
 ) -> Result<(Scenario, OrchestratorConfig), OxiflowError> {
     let scenario = lahar_outfall::scenario(dx, channel, lake, internal)?.with_t_start(LAKE_START);
-    let config = OrchestratorConfig::new(measured_time(LAKE_START, LAKE_DT_PER_DX * dx))
-        .with_calculator(Box::new(lahar_outfall::bed_gradient(dx, internal)?));
+    let config = OrchestratorConfig::new(measured_time(LAKE_START, LAKE_DT_PER_DX * dx));
+    let config = lahar_outfall::with_bed_gradients(config, dx, internal)?;
     Ok((scenario, config))
 }
 
@@ -530,12 +518,11 @@ fn checked_name(name: String) -> String {
 fn independent_domains(
     k: usize,
     threshold: usize,
-    quantity: PhysicalQuantity,
     solver: impl Fn() -> Box<dyn SteppableSolver>,
 ) -> MultiDomainOrchestrator {
     (0..k).fold(
         MultiDomainOrchestrator::new().with_parallel_threshold(threshold),
-        |orchestrator, i| orchestrator.with_domain(domain_id(i), solver(), quantity.clone()),
+        |orchestrator, i| orchestrator.with_solver(domain_id(i), solver()),
     )
 }
 

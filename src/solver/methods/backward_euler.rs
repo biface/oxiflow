@@ -31,12 +31,12 @@
 
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
-use crate::context::ContextCalculator;
 use crate::solver::linear::LinearSolver;
 use crate::solver::methods::implicit::{ImplicitBackend, ImplicitFormula, JacobianDispatch};
 use crate::solver::methods::newton::{JacobianStrategy, NewtonConvergence, NewtonParams};
 use crate::solver::methods::SteppableSolver;
-use crate::solver::scenario::{Domain, Scenario};
+use crate::solver::prepared::PreparedDomain;
+use crate::solver::scenario::Scenario;
 #[cfg(feature = "sparse")]
 use crate::solver::sparse::SparseLinearSolver;
 use crate::solver::{SimulationResult, Solver, SolverConfiguration};
@@ -214,8 +214,7 @@ impl Solver for BackwardEulerSolver {
 impl SteppableSolver for BackwardEulerSolver {
     fn step(
         &self,
-        domain: &Domain,
-        chain: &[&dyn ContextCalculator],
+        prepared: &PreparedDomain<'_>,
         state: &mut ContextValue,
         _history: &[ContextValue],
         t: f64,
@@ -224,8 +223,7 @@ impl SteppableSolver for BackwardEulerSolver {
         // history_depth() defaults to 0 -- Backward Euler is a one-step
         // method, `_history` is always empty here and intentionally unused.
         self.backend.step(
-            domain,
-            chain,
+            prepared,
             state,
             t,
             dt,
@@ -348,7 +346,15 @@ mod tests {
             crate::solver::chain::build_calculator_chain(&requirements, &config.calculators)
                 .unwrap();
         let mut u = domain.model.initial_state(domain.mesh.as_ref());
-        let next = solver.step(domain, &chain, &mut u, &[], 0.0, 0.1).unwrap();
+        let next = solver
+            .step(
+                &PreparedDomain::new(domain, &chain).unwrap(),
+                &mut u,
+                &[],
+                0.0,
+                0.1,
+            )
+            .unwrap();
         let final_via_step = next.as_scalar_field().unwrap();
 
         assert_eq!(final_via_solve.len(), final_via_step.len());

@@ -4,9 +4,9 @@ This document is the architectural reference for oxiflow. It covers the design p
 milestone specifications, design invariants, ecosystem strategy, and decision log that guide
 all implementation work from v0.1.0 to v0.30.0 and beyond.
 
-> **Current version:** v0.9.0 — Parallelism & Benchmarking (published)
-> **Active development:** v0.10.0 — Stable Ecosystem (J10), in progress
-> **Document version:** 3.0 — October 2026
+> **Current version:** v0.11.0 — nD Mesh Foundations (J11), finite element path
+> **Active development:** v0.11.5 — nD Mesh Foundations (J11), structured grids
+> **Document version:** 3.1 — January 2027
 
 ---
 
@@ -92,8 +92,8 @@ boilerplate.
 | J7 — Nonlinear Time Integration | v0.7.0 | ✅ Published | 2026-07-30 | Iterated Newton for implicit integrators ([DD-044](https://github.com/biface/oxiflow/issues/109)) · `IntegratorSpec` extended to BE/CN/BDF2 |
 | J8 — Computational Optimisation | v0.8.0 | ✅ Published | 2026-08-03 | GPU-readiness ([DA-026](https://github.com/biface/oxiflow/issues/73), [DT-045](https://github.com/biface/oxiflow/issues/128)) · `gpu` feature (`wgpu`) · MSRV 1.84 |
 | J9 — Parallelism & Benchmarking | v0.9.0 | ✅ Published | 2026-09-16 | Rayon dispatch ([DT-014](https://github.com/biface/oxiflow/issues/14)/[DA-048](https://github.com/biface/oxiflow/issues/140)) · Criterion benchmark suite (`oxiflow_parallel`) · lahar multi-field model ([DQ-032](https://github.com/biface/oxiflow/issues/85)) · SVG reference plots |
-| J10 — Stable Ecosystem | v0.10.0 | 🚧 In progress | 2026-11-30 | Seven reference examples · `(x, t)` coefficients (`CoefficientField`, [DD-066](https://github.com/biface/oxiflow/issues/181)) · FEM invariant audit · strict SemVer, `cargo-semver-checks` ([DQ-016](https://github.com/biface/oxiflow/issues/16)) |
-| J11 — nD Mesh Foundations | v0.11.0 (FEM) / v0.11.5 (structured) | ⏳ Planned | 2027-01-14 / 2027-02-28 | `FiniteElementMesh`, unstructured 2D/3D meshes ([DA-049](https://github.com/biface/oxiflow/issues/150)) · `UniformGrid1D` generalised to nD ([DD-051](https://github.com/biface/oxiflow/issues/152)) |
+| J10 — Stable Ecosystem | v0.10.0 | ✅ Published | 2026-11-06 | Seven reference examples · `(x, t)` coefficients (`CoefficientField`, [DD-066](https://github.com/biface/oxiflow/issues/181)) · FEM invariant audit · strict SemVer, `cargo-semver-checks` ([DQ-016](https://github.com/biface/oxiflow/issues/16)) |
+| J11 — nD Mesh Foundations | v0.11.0 (FEM) / v0.11.5 (structured) | 🚧 In progress | 2027-01-14 / 2027-02-28 | `FiniteElementMesh`, unstructured 2D/3D meshes ([DA-049](https://github.com/biface/oxiflow/issues/150)) · `UniformGrid1D` generalised to nD ([DD-051](https://github.com/biface/oxiflow/issues/152)) |
 | J12 — Velocity-Pressure Discretisation | v0.12.0 / v0.12.5 | ⏳ Planned | 2027-04-14 / 2027-05-29 | FEM (Gmsh import, [DT-028](https://github.com/biface/oxiflow/issues/76)) or MAC/collocated + Rhie–Chow (structured) |
 | J13 — SaddlePointSolver | v0.13.0 | ⏳ Planned | 2027-07-13 | `SaddlePointSolver`, shared by both paths |
 | J14 — Differential-Algebraic Equations & Navier–Stokes | v0.14.0 | ⏳ Planned | 2027-08-27 | DAE time integration · Navier–Stokes as a `PhysicalModel`, shared |
@@ -164,13 +164,15 @@ pub trait RequiresContext {
 ### 3.4 Mesh trait — INV-1
 
 ```rust
-pub trait Mesh: Send + Sync {
-    fn n_dof(&self) -> usize;
-    fn coordinates(&self, i: usize) -> Vec<f64>;
-    fn spatial_dimension(&self) -> usize;
+pub trait Mesh: Discretization {
+    fn coordinates(&self, i: usize) -> &[f64];
     fn characteristic_length(&self) -> f64;
 }
 ```
+
+Since v0.11.0, `n_dof()` and `spatial_dimension()` belong to the supertrait `Discretization`, the
+common ancestor of every support a field can be placed on
+([DA-074](https://github.com/biface/oxiflow/issues/233)).
 
 **Exit criterion:** a simple chromatography model works end-to-end with `ComputeContext`.
 `UniformGrid1D` implements `Mesh`.
@@ -440,6 +442,7 @@ Each reference model is defined once and used by every target that needs it ([#1
 | `tests/` | Integration tests on real model chains; the epsilon-level comparisons with analytical and literature references (`*_analytical.rs`, `*_reference.rs`) live here | CI (`cargo test`) |
 | `benches/` | Benchmarking against the literature and dispatch charts: conditions of use of the solvers, implementation choices, reproducibility | By hand, locally (`7. Bench` run configuration), not in CI |
 | `rsc/models/` | Shared model definitions, included by the three targets above with `#[path]` | Through the targets that include them |
+| `rsc/diagnostics/` | `fingerprint.rs`: a hash of the bits of the saved states and times, printed by every example after each of its runs, a new example included; `scripts/compare.py` reads it ([#273](https://github.com/biface/oxiflow/issues/273)) | Through the examples and `tests/run_fingerprint.rs` |
 
 Rules for `rsc/models/`:
 

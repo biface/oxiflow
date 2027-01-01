@@ -29,6 +29,8 @@ use std::f64::consts::PI;
 use plotters::coord::Shift;
 use plotters::prelude::*;
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/magnetic_diffusion_1d.rs"]
 mod magnetic_diffusion_1d;
 
@@ -86,6 +88,7 @@ fn panels(
     for ((name, sigma), area) in CONDUCTORS.iter().zip(&areas) {
         let eta = diffusivity(*sigma);
         let result = solve(eta, SAVE_EVERY)?;
+        fingerprint::print(&result);
         let mut chart = ChartBuilder::on(area)
             .caption(*name, ("sans-serif", 17))
             .margin(12)
@@ -140,6 +143,7 @@ fn depth(xs: &[f64]) -> Result<(), Box<dyn Error>> {
     for (name, sigma) in CONDUCTORS {
         let eta = diffusivity(sigma);
         let result = solve(eta, 1)?;
+        fingerprint::print(&result);
         let mut conductor = Vec::new();
         for (t, state) in result
             .times

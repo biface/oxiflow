@@ -35,8 +35,8 @@
 //! ## Rayon dispatch (`parallel` feature, [DT-014](https://github.com/biface/oxiflow/issues/14), [#51](https://github.com/biface/oxiflow/issues/51))
 //!
 //! Each `compute_from_dx` takes an explicit `parallel_threshold: usize`. Past
-//! that node count, the per-index stencil closure runs through Rayon's
-//! `IntoParallelIterator` instead of a plain `for` loop; below it, the
+//! that node count, the stencil runs over the field through Rayon instead of
+//! a sequential loop; below it, the
 //! sequential path always runs, `parallel` feature or not. The
 //! threshold is a parameter rather than a field on these operator structs —
 //! the actual value is owned by the calculators that call this function
@@ -44,25 +44,22 @@
 //! and `FDLaplacianCalculator`'s `parallel_threshold` field), mirroring how
 //! `SparseLinearSolver`'s threshold ([DA-043](https://github.com/biface/oxiflow/issues/103)) lives on the caller rather
 //! than the callee. [`DiscreteOperator::apply`] has no such caller to draw a
-//! value from, so it uses `default_parallel_threshold`, an indicative
-//! value of 49_999: sequential cost of a single stencil evaluation
-//! here (2-3 flops) is ~1 ns/node, the same order of magnitude as typical
-//! Rayon dispatch overhead well below that count. This does not transfer
-//! from `chrom-rs`'s threshold of 999, which was calibrated for a much
-//! heavier per-node cost (e.g. an isotherm evaluation) — only the
-//! operation-volume semantics carries over, not the number itself.
+//! value from, so it uses `default_parallel_threshold`, 250 000 nodes.
 //!
-//! There is no single right threshold. The crossover depends on the model
-//! and its per-node cost, the problem size, how models and calculators are
-//! chained within a time step, and the machine (core count, memory
-//! bandwidth, thermal state) -- see [DA-048](https://github.com/biface/oxiflow/issues/140) and [#140](https://github.com/biface/oxiflow/issues/140). The default is a
-//! starting point; the benchmarks under `benches/` are there to build the
-//! charts that replace it for a given use.
+//! That default is indicative. On the design machine (Intel Core i5-1335U,
+//! 12 Rayon threads), a node costs about 0.45 ns, and the centred gradient and
+//! the Laplacian cross at the same size ([#284](https://github.com/biface/oxiflow/issues/284)). Parallel
+//! time over sequential time:
 //!
-//! A stencil loop is limited by memory bandwidth more than by arithmetic,
-//! so its own crossover lies far above the default: in the reference run
-//! for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)), the Laplacian ran 1.7x slower in parallel at
-//! 100,000 nodes, broke even around 10⁷ and gained under 5 % at 3·10⁷.
+//! | Nodes | 10 000 | 100 000 | 200 000 | 300 000 | 1 000 000 |
+//! |---|---|---|---|---|---|
+//! | centred gradient | 6.6 | 1.48 | 1.07 | 0.96 | 0.68 |
+//! | Laplacian | 5.9 | 1.32 | 1.07 | 0.94 | 0.65 |
+//!
+//! The upwind gradients run the same loop and are not measured. The crossover
+//! moves with the machine, its state, and what surrounds the call in a time
+//! step ([DA-048](https://github.com/biface/oxiflow/issues/140)): the
+//! benchmarks under `benches/` measure it for a given use.
 //! How to read a crossover is explained in the documentation of
 //! `solver::parallel` (`parallel` feature); the abaques of every dispatch
 //! site are on the wiki: [Dispatch abaques](https://github.com/biface/oxiflow/wiki/Dispatch-abaques).
@@ -71,24 +68,249 @@ use nalgebra::DVector;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use crate::boundary::BoundaryData;
+use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::mesh::structured::UniformGrid1D;
-use crate::mesh::Mesh;
+use crate::mesh::{BoundaryNode, BoundaryRegion, FaceSide, Mesh};
 use crate::operators::DiscreteOperator;
 
-/// Default Rayon dispatch threshold for the `compute_from_dx` functions in
-/// this module ([DT-014](https://github.com/biface/oxiflow/issues/14), [#51](https://github.com/biface/oxiflow/issues/51)) — an indicative value, see the module
-/// documentation for its reasoning and limits. Used by [`DiscreteOperator::apply`], which has
-/// no per-calculator config to draw a threshold from; calculators
-/// (`FDGradientCalculator`/`FDLaplacianCalculator`) use this as their own
-/// field default but may override it via `with_parallel_threshold`. Gated
-/// like everything else here: every call site already only exists under
-/// `parallel`, so an unconditional definition would sit unused (and warn)
-/// in a default build.
+/// Default Rayon dispatch threshold of the finite-difference stencils, in
+/// nodes ([#284](https://github.com/biface/oxiflow/issues/284)) — an
+/// indicative value, see the module documentation. [`DiscreteOperator::apply`]
+/// always uses it; the calculators (`FDGradientCalculator`,
+/// `FDLaplacianCalculator`) use it until another is set with
+/// `with_parallel_threshold`.
 #[cfg(feature = "parallel")]
 pub(crate) fn default_parallel_threshold() -> usize {
-    49_999
+    250_000
+}
+
+// ── GridEnds ──────────────────────────────────────────────────────────────────
+
+/// What the stencils read beyond the first and the last node of a 1D grid
+/// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+///
+/// `None` at an end whose condition states neither a flux nor a value
+/// outside: the stencils are one-sided there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum GridEnds {
+    /// Two ends, each with what its boundary condition imposes.
+    Open {
+        lower: Option<Beyond>,
+        upper: Option<Beyond>,
+    },
+    /// None: the first node follows the last one.
+    Periodic,
+}
+
+/// What a boundary condition imposes beyond an end node that it does not
+/// hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Beyond {
+    /// The outward derivative `g`, $\partial u/\partial n$. The stencils read
+    /// the node that is missing outside at distance `dx`, `u[1] + 2·dx·g` at
+    /// the lower end. The Laplacian of the end node is then the balance of
+    /// its half cell, `2·(u[1] − u[0])/dx² + 2·g/dx`: second order, and no
+    /// quantity is gained or lost at the boundary.
+    Slope(f64),
+    /// The value at that missing node, given by a condition that overrides
+    /// [`BoundaryCondition::ghost_value`](crate::boundary::BoundaryCondition::ghost_value):
+    /// the state of the fluid that enters. The end node is then a node like
+    /// the others.
+    Value(f64),
+}
+
+impl GridEnds {
+    /// Those of `mesh` without any condition.
+    pub(crate) fn of(mesh: &dyn Mesh) -> Self {
+        match mesh.period(0) {
+            Some(_) => Self::Periodic,
+            None => Self::Open {
+                lower: None,
+                upper: None,
+            },
+        }
+    }
+
+    /// The one-sided differences that reach outside: the backward one at the
+    /// first node and the forward one at the last. The other one-sided
+    /// difference stands in for them at a free end.
+    fn one_sided(&self, u: &[f64], dx: f64) -> (f64, f64) {
+        let n = u.len();
+        match *self {
+            Self::Open { lower, upper } => (
+                match lower {
+                    None => (u[1] - u[0]) / dx,
+                    Some(Beyond::Slope(g)) => (u[0] - u[1]) / dx - 2.0 * g,
+                    Some(Beyond::Value(v)) => (u[0] - v) / dx,
+                },
+                match upper {
+                    None => (u[n - 1] - u[n - 2]) / dx,
+                    Some(Beyond::Slope(g)) => (u[n - 2] - u[n - 1]) / dx + 2.0 * g,
+                    Some(Beyond::Value(v)) => (v - u[n - 1]) / dx,
+                },
+            ),
+            Self::Periodic => {
+                let closing = (u[0] - u[n - 1]) / dx;
+                (closing, closing)
+            }
+        }
+    }
+
+    /// The centered gradient at the two end nodes: the imposed derivative
+    /// along the axis, the centered difference with the value outside, or a
+    /// 1st-order one-sided difference.
+    fn centered(&self, u: &[f64], dx: f64) -> (f64, f64) {
+        let n = u.len();
+        match *self {
+            Self::Open { lower, upper } => (
+                match lower {
+                    None => (u[1] - u[0]) / dx,
+                    Some(Beyond::Slope(g)) => -g,
+                    Some(Beyond::Value(v)) => (u[1] - v) / (2.0 * dx),
+                },
+                match upper {
+                    None => (u[n - 1] - u[n - 2]) / dx,
+                    Some(Beyond::Slope(g)) => g,
+                    Some(Beyond::Value(v)) => (v - u[n - 2]) / (2.0 * dx),
+                },
+            ),
+            Self::Periodic => (
+                (u[1] - u[n - 1]) / (2.0 * dx),
+                (u[0] - u[n - 2]) / (2.0 * dx),
+            ),
+        }
+    }
+
+    /// The Laplacian at the two end nodes: balance of the half cell with an
+    /// imposed derivative, centered stencil with the value outside, one-sided
+    /// stencil on three nodes otherwise.
+    fn laplacian(&self, u: &[f64], dx: f64) -> (f64, f64) {
+        let (n, dx2) = (u.len(), dx * dx);
+        match *self {
+            Self::Open { lower, upper } => (
+                match lower {
+                    Some(Beyond::Slope(g)) => 2.0 * (u[1] - u[0]) / dx2 + 2.0 * g / dx,
+                    Some(Beyond::Value(v)) => (v - 2.0 * u[0] + u[1]) / dx2,
+                    None => (u[0] - 2.0 * u[1] + u[2]) / dx2,
+                },
+                match upper {
+                    Some(Beyond::Slope(g)) => 2.0 * (u[n - 2] - u[n - 1]) / dx2 + 2.0 * g / dx,
+                    Some(Beyond::Value(v)) => (u[n - 2] - 2.0 * u[n - 1] + v) / dx2,
+                    None => (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2,
+                },
+            ),
+            Self::Periodic => (
+                (u[n - 1] - 2.0 * u[0] + u[1]) / dx2,
+                (u[n - 2] - 2.0 * u[n - 1] + u[0]) / dx2,
+            ),
+        }
+    }
+
+    /// Those of `mesh`, with what the conditions of `ctx` impose on `u`,
+    /// component `component` of the field `field`; `None` designates the
+    /// only field of the domain.
+    ///
+    /// The value a condition gives outside comes first, as for the schemes
+    /// with ghost cells, then the derivative that follows from its data. A
+    /// condition that holds its node imposes nothing here, nor does one that
+    /// only states a value: the grid does not say where it is. A context without conditions, outside the engine, has none
+    /// either.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` for a Robin condition without its
+    /// gradient term; those of
+    /// [`BoundaryCondition::data`](crate::boundary::BoundaryCondition::data).
+    pub(crate) fn with_conditions(
+        mesh: &dyn Mesh,
+        field: Option<&str>,
+        component: usize,
+        u: &[f64],
+        ctx: &ComputeContext,
+    ) -> Result<Self, OxiflowError> {
+        let free = Self::of(mesh);
+        let (Self::Open { .. }, Ok(conditions)) = (free, ctx.boundary_conditions()) else {
+            return Ok(free);
+        };
+        let last = u.len().saturating_sub(1);
+        let at = |side, end: usize, inner: usize| -> Result<Option<Beyond>, OxiflowError> {
+            let region = BoundaryRegion::Face { axis: 0, side };
+            let (Some(sited), Some(&u_end)) =
+                (conditions.find(&region, field, component), u.get(end))
+            else {
+                return Ok(None);
+            };
+            if !sited.constrained_nodes().is_empty() {
+                return Ok(None);
+            }
+            let node = BoundaryNode::new(end, inner, mesh.characteristic_length());
+            let sign = sited.sign();
+            if let Some(value) = sited.condition().ghost_value(1, sign * u_end, &node, ctx) {
+                sited.mark_read(component);
+                return Ok(Some(Beyond::Value(sign * value)));
+            }
+            let data = match sited.data(ctx)? {
+                Some(data @ (BoundaryData::Flux(_) | BoundaryData::Robin { .. })) => data,
+                _ => return Ok(None),
+            };
+            sited.mark_read(component);
+            let slope = data.outward_derivative(u_end).map(Beyond::Slope);
+            slope
+                .map(Some)
+                .ok_or_else(|| OxiflowError::PreconditionFailed {
+                    context: "finite-difference operator",
+                    message: format!(
+                        "{data:?} on {region} sets no derivative; a condition on the value \
+                         alone is a Dirichlet condition"
+                    ),
+                })
+        };
+        Ok(Self::Open {
+            lower: at(FaceSide::Lower, 0, 1)?,
+            upper: at(FaceSide::Upper, last, last.saturating_sub(1))?,
+        })
+    }
+}
+
+// ── Stencil loops ─────────────────────────────────────────────────────────────
+
+/// The field made of `lower`, of `stencil` applied to each window of `width`
+/// consecutive nodes of `u`, then of `upper`: the ends that a window does not
+/// reach.
+///
+/// The values are appended to the allocation, which is not filled with zeros
+/// first. That fill is one more pass over the whole field, of a cost comparable
+/// to the stencil's, and sequential even when the stencil is dispatched.
+fn map_windows(
+    u: &[f64],
+    width: usize,
+    (lower, upper): (Option<f64>, Option<f64>),
+    stencil: impl Fn(&[f64]) -> f64,
+) -> DVector<f64> {
+    let mut values = Vec::with_capacity(u.len());
+    values.extend(lower);
+    values.extend(u.windows(width).map(stencil));
+    values.extend(upper);
+    DVector::from_vec(values)
+}
+
+/// [`map_windows`] through Rayon: same values, bit for bit.
+#[cfg(feature = "parallel")]
+fn par_map_windows(
+    u: &[f64],
+    width: usize,
+    (lower, upper): (Option<f64>, Option<f64>),
+    stencil: impl Fn(&[f64]) -> f64 + Sync + Send,
+) -> DVector<f64> {
+    let values: Vec<f64> = lower
+        .into_par_iter()
+        .chain(u.par_windows(width).map(stencil))
+        .chain(upper)
+        .collect();
+    DVector::from_vec(values)
 }
 
 // ── Direction ───────────────────────────────────────────────────────────────
@@ -96,9 +318,11 @@ pub(crate) fn default_parallel_threshold() -> usize {
 /// Direction of a 1st-order upwind (decentered) stencil.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
-    /// `(u[i+1] − u[i]) / dx`; falls back to `Backward` at the last node.
+    /// `(u[i+1] − u[i]) / dx`; at the last node, wraps around on a periodic
+    /// grid and falls back to `Backward` otherwise.
     Forward,
-    /// `(u[i] − u[i−1]) / dx`; falls back to `Forward` at the first node.
+    /// `(u[i] − u[i−1]) / dx`; at the first node, wraps around on a periodic
+    /// grid and falls back to `Forward` otherwise.
     Backward,
 }
 
@@ -131,8 +355,9 @@ impl UpwindGradient {
     /// calculators' own field (see `context::calculators::spatial`).
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
+        ends: GridEnds,
         direction: Direction,
         parallel_threshold: usize,
     ) -> Result<DVector<f64>, OxiflowError> {
@@ -143,37 +368,17 @@ impl UpwindGradient {
             )));
         }
 
-        let stencil = |i: usize| -> f64 {
-            match direction {
-                Direction::Forward => {
-                    if i < n - 1 {
-                        (u[i + 1] - u[i]) / dx
-                    } else {
-                        // Right boundary fallback: backward.
-                        (u[n - 1] - u[n - 2]) / dx
-                    }
-                }
-                Direction::Backward => {
-                    if i > 0 {
-                        (u[i] - u[i - 1]) / dx
-                    } else {
-                        // Left boundary fallback: forward.
-                        (u[1] - u[0]) / dx
-                    }
-                }
-            }
+        let (first, last) = ends.one_sided(u, dx);
+        let ends = match direction {
+            Direction::Forward => (None, Some(last)),
+            Direction::Backward => (Some(first), None),
         };
+        let stencil = |w: &[f64]| (w[1] - w[0]) / dx;
 
         if n >= parallel_threshold {
-            let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-            return Ok(DVector::from_vec(values));
+            return Ok(par_map_windows(u, 2, ends, stencil));
         }
-
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = stencil(i);
-        }
-        Ok(grad)
+        Ok(map_windows(u, 2, ends, stencil))
     }
 
     /// Sequential-only counterpart of the function above, compiled when the
@@ -181,8 +386,9 @@ impl UpwindGradient {
     /// nothing to threshold against without Rayon in the dependency tree.
     #[cfg(not(feature = "parallel"))]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
+        ends: GridEnds,
         direction: Direction,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
@@ -192,26 +398,13 @@ impl UpwindGradient {
             )));
         }
 
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = match direction {
-                Direction::Forward => {
-                    if i < n - 1 {
-                        (u[i + 1] - u[i]) / dx
-                    } else {
-                        (u[n - 1] - u[n - 2]) / dx
-                    }
-                }
-                Direction::Backward => {
-                    if i > 0 {
-                        (u[i] - u[i - 1]) / dx
-                    } else {
-                        (u[1] - u[0]) / dx
-                    }
-                }
-            };
-        }
-        Ok(grad)
+        let (first, last) = ends.one_sided(u, dx);
+        let ends = match direction {
+            Direction::Forward => (None, Some(last)),
+            Direction::Backward => (Some(first), None),
+        };
+        let stencil = |w: &[f64]| (w[1] - w[0]) / dx;
+        Ok(map_windows(u, 2, ends, stencil))
     }
 }
 
@@ -223,12 +416,18 @@ impl DiscreteOperator for UpwindGradient {
         field: &ContextValue,
         mesh: &Self::MeshType,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = field.as_scalar_field()?;
+        let u = field.as_scalar_field()?.as_slice();
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
-        let grad = Self::compute_from_dx(u, dx, self.direction, default_parallel_threshold())?;
+        let grad = Self::compute_from_dx(
+            u,
+            dx,
+            GridEnds::of(mesh),
+            self.direction,
+            default_parallel_threshold(),
+        )?;
         #[cfg(not(feature = "parallel"))]
-        let grad = Self::compute_from_dx(u, dx, self.direction)?;
+        let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh), self.direction)?;
         Ok(ContextValue::ScalarField(grad))
     }
 }
@@ -237,7 +436,8 @@ impl DiscreteOperator for UpwindGradient {
 
 /// 2nd-order centered gradient — diffusion-dominant schemes.
 ///
-/// Boundary nodes fall back to a 1st-order one-sided stencil (same posture
+/// On a periodic grid, the stencil wraps around. Otherwise, boundary nodes
+/// fall back to a 1st-order one-sided stencil (same posture
 /// as `FDScheme::Central` prior to this refactor).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CenteredGradient;
@@ -254,8 +454,9 @@ impl CenteredGradient {
     /// versions rather than a single one that sometimes ignores it.
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
+        ends: GridEnds,
         parallel_threshold: usize,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
@@ -265,35 +466,24 @@ impl CenteredGradient {
             )));
         }
 
-        let stencil = |i: usize| -> f64 {
-            if i == 0 {
-                // Left boundary: 1st-order forward.
-                (u[1] - u[0]) / dx
-            } else if i == n - 1 {
-                // Right boundary: 1st-order backward.
-                (u[n - 1] - u[n - 2]) / dx
-            } else {
-                // Interior: 2nd-order central.
-                (u[i + 1] - u[i - 1]) / (2.0 * dx)
-            }
-        };
+        let ends = ends.centered(u, dx);
+        let ends = (Some(ends.0), Some(ends.1));
+        let stencil = |w: &[f64]| (w[2] - w[0]) / (2.0 * dx);
 
         if n >= parallel_threshold {
-            let values: Vec<f64> = (0..n).into_par_iter().map(stencil).collect();
-            return Ok(DVector::from_vec(values));
+            return Ok(par_map_windows(u, 3, ends, stencil));
         }
-
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = stencil(i);
-        }
-        Ok(grad)
+        Ok(map_windows(u, 3, ends, stencil))
     }
 
     /// Sequential-only counterpart, compiled when the `parallel` feature is
     /// off — see [`UpwindGradient::compute_from_dx`]'s equivalent split.
     #[cfg(not(feature = "parallel"))]
-    pub(crate) fn compute_from_dx(u: &DVector<f64>, dx: f64) -> Result<DVector<f64>, OxiflowError> {
+    pub(crate) fn compute_from_dx(
+        u: &[f64],
+        dx: f64,
+        ends: GridEnds,
+    ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
         if n < 2 {
             return Err(OxiflowError::InvalidDomain(format!(
@@ -301,17 +491,10 @@ impl CenteredGradient {
             )));
         }
 
-        let mut grad = DVector::zeros(n);
-        for i in 0..n {
-            grad[i] = if i == 0 {
-                (u[1] - u[0]) / dx
-            } else if i == n - 1 {
-                (u[n - 1] - u[n - 2]) / dx
-            } else {
-                (u[i + 1] - u[i - 1]) / (2.0 * dx)
-            };
-        }
-        Ok(grad)
+        let ends = ends.centered(u, dx);
+        let ends = (Some(ends.0), Some(ends.1));
+        let stencil = |w: &[f64]| (w[2] - w[0]) / (2.0 * dx);
+        Ok(map_windows(u, 3, ends, stencil))
     }
 }
 
@@ -323,12 +506,12 @@ impl DiscreteOperator for CenteredGradient {
         field: &ContextValue,
         mesh: &Self::MeshType,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = field.as_scalar_field()?;
+        let u = field.as_scalar_field()?.as_slice();
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
-        let grad = Self::compute_from_dx(u, dx, default_parallel_threshold())?;
+        let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh), default_parallel_threshold())?;
         #[cfg(not(feature = "parallel"))]
-        let grad = Self::compute_from_dx(u, dx)?;
+        let grad = Self::compute_from_dx(u, dx, GridEnds::of(mesh))?;
         Ok(ContextValue::ScalarField(grad))
     }
 }
@@ -337,7 +520,8 @@ impl DiscreteOperator for CenteredGradient {
 
 /// 2nd-order centered Laplacian `∇²u = d²u/dx²`.
 ///
-/// Boundary nodes use a 1st-order one-sided 3-point stencil (same posture as
+/// On a periodic grid, the stencil wraps around. Otherwise, boundary nodes
+/// use a 1st-order one-sided 3-point stencil (same posture as
 /// `FDLaplacianCalculator` prior to this refactor).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CenteredLaplacian;
@@ -352,14 +536,11 @@ impl CenteredLaplacian {
     /// documentation for why this bypasses `Self::MeshType`, and for why
     /// `parallel_threshold` ([DT-014](https://github.com/biface/oxiflow/issues/14), [#51](https://github.com/biface/oxiflow/issues/51)) is split across two cfg-gated
     /// versions rather than a single one that sometimes ignores it.
-    ///
-    /// Only the interior loop is dispatched through Rayon: the two boundary
-    /// nodes are O(1) work each and not worth the dispatch overhead at any
-    /// threshold this module would ever pick.
     #[cfg(feature = "parallel")]
     pub(crate) fn compute_from_dx(
-        u: &DVector<f64>,
+        u: &[f64],
         dx: f64,
+        ends: GridEnds,
         parallel_threshold: usize,
     ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
@@ -370,41 +551,24 @@ impl CenteredLaplacian {
         }
 
         let dx2 = dx * dx;
-        let mut lap = DVector::zeros(n);
-
-        // Left boundary: one-sided stencil using nodes [0, 1, 2].
-        lap[0] = (u[0] - 2.0 * u[1] + u[2]) / dx2;
-        // Right boundary: one-sided stencil using nodes [n-3, n-2, n-1].
-        lap[n - 1] = (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2;
-
-        let interior_stencil = |i: usize| -> f64 { (u[i - 1] - 2.0 * u[i] + u[i + 1]) / dx2 };
+        let (first, last) = ends.laplacian(u, dx);
+        let ends = (Some(first), Some(last));
+        let stencil = |w: &[f64]| (w[0] - 2.0 * w[1] + w[2]) / dx2;
 
         if n >= parallel_threshold {
-            // Writes directly into lap's interior slice in parallel -- no
-            // temporary Vec, no separate sequential copy pass afterward
-            // (sub-issue of #136: collect()-into-a-Vec then copy-into-lap
-            // was large enough to erase the entire parallel benefit at
-            // every problem size tested on real multi-core hardware, not
-            // just a theoretical inefficiency).
-            lap.as_mut_slice()[1..n - 1]
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(offset, slot)| *slot = interior_stencil(1 + offset));
-            return Ok(lap);
+            return Ok(par_map_windows(u, 3, ends, stencil));
         }
-
-        // Interior: standard 3-point central difference.
-        for i in 1..n - 1 {
-            lap[i] = interior_stencil(i);
-        }
-
-        Ok(lap)
+        Ok(map_windows(u, 3, ends, stencil))
     }
 
     /// Sequential-only counterpart, compiled when the `parallel` feature is
     /// off — see [`UpwindGradient::compute_from_dx`]'s equivalent split.
     #[cfg(not(feature = "parallel"))]
-    pub(crate) fn compute_from_dx(u: &DVector<f64>, dx: f64) -> Result<DVector<f64>, OxiflowError> {
+    pub(crate) fn compute_from_dx(
+        u: &[f64],
+        dx: f64,
+        ends: GridEnds,
+    ) -> Result<DVector<f64>, OxiflowError> {
         let n = u.len();
         if n < 3 {
             return Err(OxiflowError::InvalidDomain(format!(
@@ -413,16 +577,10 @@ impl CenteredLaplacian {
         }
 
         let dx2 = dx * dx;
-        let mut lap = DVector::zeros(n);
-
-        lap[0] = (u[0] - 2.0 * u[1] + u[2]) / dx2;
-        lap[n - 1] = (u[n - 3] - 2.0 * u[n - 2] + u[n - 1]) / dx2;
-
-        for i in 1..n - 1 {
-            lap[i] = (u[i - 1] - 2.0 * u[i] + u[i + 1]) / dx2;
-        }
-
-        Ok(lap)
+        let (first, last) = ends.laplacian(u, dx);
+        let ends = (Some(first), Some(last));
+        let stencil = |w: &[f64]| (w[0] - 2.0 * w[1] + w[2]) / dx2;
+        Ok(map_windows(u, 3, ends, stencil))
     }
 }
 
@@ -434,12 +592,12 @@ impl DiscreteOperator for CenteredLaplacian {
         field: &ContextValue,
         mesh: &Self::MeshType,
     ) -> Result<ContextValue, OxiflowError> {
-        let u = field.as_scalar_field()?;
+        let u = field.as_scalar_field()?.as_slice();
         let dx = mesh.characteristic_length();
         #[cfg(feature = "parallel")]
-        let lap = Self::compute_from_dx(u, dx, default_parallel_threshold())?;
+        let lap = Self::compute_from_dx(u, dx, GridEnds::of(mesh), default_parallel_threshold())?;
         #[cfg(not(feature = "parallel"))]
-        let lap = Self::compute_from_dx(u, dx)?;
+        let lap = Self::compute_from_dx(u, dx, GridEnds::of(mesh))?;
         Ok(ContextValue::ScalarField(lap))
     }
 }
@@ -449,6 +607,151 @@ impl DiscreteOperator for CenteredLaplacian {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NO_ENDS: GridEnds = GridEnds::Open {
+        lower: None,
+        upper: None,
+    };
+
+    #[test]
+    fn stencils_with_imposed_derivatives_are_exact_at_the_ends() {
+        // u = 3x² - x + 2 on [0, 2]: outward derivatives 1 and 11, u'' = 6.
+        let dx = 0.25;
+        let u = DVector::from_iterator(
+            9,
+            (0..9).map(|i| {
+                let x = i as f64 * dx;
+                3.0 * x * x - x + 2.0
+            }),
+        );
+        let ends = GridEnds::Open {
+            lower: Some(Beyond::Slope(1.0)),
+            upper: Some(Beyond::Slope(11.0)),
+        };
+        #[cfg(feature = "parallel")]
+        let (laplacian, central) = (
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, ends, usize::MAX).unwrap(),
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, ends, usize::MAX).unwrap(),
+        );
+        #[cfg(not(feature = "parallel"))]
+        let (laplacian, central) = (
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, ends).unwrap(),
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, ends).unwrap(),
+        );
+        for i in 0..9 {
+            assert!((laplacian[i] - 6.0).abs() < 1e-12, "{i}: {}", laplacian[i]);
+            let slope = 6.0 * i as f64 * dx - 1.0;
+            assert!((central[i] - slope).abs() < 1e-12, "{i}: {}", central[i]);
+        }
+
+        // The decentred differences are exact on a linear field.
+        let u = DVector::from_iterator(9, (0..9).map(|i| 1.0 - 2.0 * i as f64 * dx));
+        let ends = GridEnds::Open {
+            lower: Some(Beyond::Slope(2.0)),
+            upper: Some(Beyond::Slope(-2.0)),
+        };
+        for direction in [Direction::Forward, Direction::Backward] {
+            #[cfg(feature = "parallel")]
+            let g = UpwindGradient::compute_from_dx(u.as_slice(), dx, ends, direction, usize::MAX)
+                .unwrap();
+            #[cfg(not(feature = "parallel"))]
+            let g = UpwindGradient::compute_from_dx(u.as_slice(), dx, ends, direction).unwrap();
+            assert!(
+                g.iter().all(|g| (g + 2.0).abs() < 1e-12),
+                "{direction:?}: {g}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_outside_makes_the_ends_ordinary_nodes() {
+        // u = 3x² - x on nodes 0.5 to 1.5, known one node further out.
+        let (dx, u) = (0.125, |i: f64| {
+            let x = 0.5 + 0.125 * i;
+            3.0 * x * x - x
+        });
+        let field = DVector::from_iterator(9, (0..9).map(|i| u(i as f64)));
+        let ends = GridEnds::Open {
+            lower: Some(Beyond::Value(u(-1.0))),
+            upper: Some(Beyond::Value(u(9.0))),
+        };
+        let at = |i: f64| 0.5 + 0.125 * i;
+        let (backward, forward) = ends.one_sided(field.as_slice(), dx);
+        assert!((backward - (3.0 * (at(0.0) + at(-1.0)) - 1.0)).abs() < 1e-12);
+        assert!((forward - (3.0 * (at(9.0) + at(8.0)) - 1.0)).abs() < 1e-12);
+        let (first, last) = ends.centered(field.as_slice(), dx);
+        assert!((first - (6.0 * at(0.0) - 1.0)).abs() < 1e-12);
+        assert!((last - (6.0 * at(8.0) - 1.0)).abs() < 1e-12);
+        let (first, last) = ends.laplacian(field.as_slice(), dx);
+        assert!((first - 6.0).abs() < 1e-11 && (last - 6.0).abs() < 1e-11);
+    }
+
+    #[test]
+    fn stencils_are_those_of_the_formula_node_by_node() {
+        let opened = |lower, upper| GridEnds::Open { lower, upper };
+        let dx = 0.3;
+        for n in [2, 3, 4, 7, 1_000] {
+            let field: Vec<f64> = (0..n).map(|i| (0.7 * i as f64).sin()).collect();
+            let u = field.as_slice();
+            for ends in [
+                NO_ENDS,
+                GridEnds::Periodic,
+                opened(Some(Beyond::Slope(1.5)), Some(Beyond::Value(-0.4))),
+                opened(Some(Beyond::Value(0.6)), Some(Beyond::Slope(-2.5))),
+            ] {
+                let (backward_first, forward_last) = ends.one_sided(u, dx);
+                let (first, last) = ends.centered(u, dx);
+                let forward = DVector::from_fn(n, |i, _| match i {
+                    i if i == n - 1 => forward_last,
+                    i => (u[i + 1] - u[i]) / dx,
+                });
+                let backward = DVector::from_fn(n, |i, _| match i {
+                    0 => backward_first,
+                    i => (u[i] - u[i - 1]) / dx,
+                });
+                let central = DVector::from_fn(n, |i, _| match i {
+                    0 => first,
+                    i if i == n - 1 => last,
+                    i => (u[i + 1] - u[i - 1]) / (2.0 * dx),
+                });
+                // The free ends of the Laplacian read three nodes.
+                let laplacian = (n >= 3).then(|| {
+                    let (first, last) = ends.laplacian(u, dx);
+                    DVector::from_fn(n, |i, _| match i {
+                        0 => first,
+                        i if i == n - 1 => last,
+                        i => (u[i - 1] - 2.0 * u[i] + u[i + 1]) / (dx * dx),
+                    })
+                });
+
+                #[cfg(feature = "parallel")]
+                for threshold in [SEQ, PAR] {
+                    let upwind = |direction| {
+                        UpwindGradient::compute_from_dx(u, dx, ends, direction, threshold).unwrap()
+                    };
+                    let centered =
+                        CenteredGradient::compute_from_dx(u, dx, ends, threshold).unwrap();
+                    assert_eq!(upwind(Direction::Forward), forward, "{n}, {ends:?}");
+                    assert_eq!(upwind(Direction::Backward), backward, "{n}, {ends:?}");
+                    assert_eq!(centered, central, "{n}, {ends:?}");
+                    let second = CenteredLaplacian::compute_from_dx(u, dx, ends, threshold).ok();
+                    assert_eq!(second, laplacian, "{n}, {ends:?}");
+                }
+                #[cfg(not(feature = "parallel"))]
+                {
+                    let upwind = |direction| {
+                        UpwindGradient::compute_from_dx(u, dx, ends, direction).unwrap()
+                    };
+                    let centered = CenteredGradient::compute_from_dx(u, dx, ends).unwrap();
+                    assert_eq!(upwind(Direction::Forward), forward, "{n}, {ends:?}");
+                    assert_eq!(upwind(Direction::Backward), backward, "{n}, {ends:?}");
+                    assert_eq!(centered, central, "{n}, {ends:?}");
+                    let second = CenteredLaplacian::compute_from_dx(u, dx, ends).ok();
+                    assert_eq!(second, laplacian, "{n}, {ends:?}");
+                }
+            }
+        }
+    }
 
     /// A threshold no test field ever reaches — forces the sequential path
     /// for tests whose intent is stencil correctness, not dispatch. Only
@@ -473,33 +776,33 @@ mod tests {
     ) -> Result<DVector<f64>, OxiflowError> {
         #[cfg(feature = "parallel")]
         {
-            UpwindGradient::compute_from_dx(u, dx, direction, SEQ)
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, direction, SEQ)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            UpwindGradient::compute_from_dx(u, dx, direction)
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, direction)
         }
     }
 
     fn centered_gradient_seq(u: &DVector<f64>, dx: f64) -> Result<DVector<f64>, OxiflowError> {
         #[cfg(feature = "parallel")]
         {
-            CenteredGradient::compute_from_dx(u, dx, SEQ)
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            CenteredGradient::compute_from_dx(u, dx)
+            CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS)
         }
     }
 
     fn centered_laplacian_seq(u: &DVector<f64>, dx: f64) -> Result<DVector<f64>, OxiflowError> {
         #[cfg(feature = "parallel")]
         {
-            CenteredLaplacian::compute_from_dx(u, dx, SEQ)
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ)
         }
         #[cfg(not(feature = "parallel"))]
         {
-            CenteredLaplacian::compute_from_dx(u, dx)
+            CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS)
         }
     }
 
@@ -682,8 +985,12 @@ mod tests {
         let m = mesh(64);
         let dx = m.characteristic_length();
         let u = DVector::from_vec((0..64).map(|i| (i as f64 * dx).sin()).collect());
-        let seq = UpwindGradient::compute_from_dx(&u, dx, Direction::Forward, SEQ).unwrap();
-        let par = UpwindGradient::compute_from_dx(&u, dx, Direction::Forward, PAR).unwrap();
+        let seq =
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, Direction::Forward, SEQ)
+                .unwrap();
+        let par =
+            UpwindGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, Direction::Forward, PAR)
+                .unwrap();
         assert_eq!(seq, par);
     }
 
@@ -693,8 +1000,8 @@ mod tests {
         let m = mesh(64);
         let dx = m.characteristic_length();
         let u = DVector::from_vec((0..64).map(|i| (i as f64 * dx).sin()).collect());
-        let seq = CenteredGradient::compute_from_dx(&u, dx, SEQ).unwrap();
-        let par = CenteredGradient::compute_from_dx(&u, dx, PAR).unwrap();
+        let seq = CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ).unwrap();
+        let par = CenteredGradient::compute_from_dx(u.as_slice(), dx, NO_ENDS, PAR).unwrap();
         assert_eq!(seq, par);
     }
 
@@ -704,8 +1011,8 @@ mod tests {
         let m = mesh(64);
         let dx = m.characteristic_length();
         let u = DVector::from_vec((0..64).map(|i| (i as f64 * dx).sin()).collect());
-        let seq = CenteredLaplacian::compute_from_dx(&u, dx, SEQ).unwrap();
-        let par = CenteredLaplacian::compute_from_dx(&u, dx, PAR).unwrap();
+        let seq = CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS, SEQ).unwrap();
+        let par = CenteredLaplacian::compute_from_dx(u.as_slice(), dx, NO_ENDS, PAR).unwrap();
         assert_eq!(seq, par);
     }
 

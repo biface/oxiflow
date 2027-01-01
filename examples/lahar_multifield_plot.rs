@@ -31,6 +31,8 @@ use oxiflow::{
     },
 };
 
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 #[path = "../rsc/models/lahar_flux.rs"]
 mod lahar_flux;
 #[path = "../rsc/models/lahar_physics.rs"]
@@ -40,7 +42,7 @@ mod lahar_source;
 #[path = "../rsc/models/lahar_validation.rs"]
 mod lahar_validation;
 
-use lahar_physics::COL_M;
+use lahar_physics::Layer;
 use lahar_source::{validation_physics, ValidationRegime};
 
 use plotters::prelude::*;
@@ -73,6 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let x_coords: Vec<f64> = (0..N_POINTS).map(|i| plot_mesh.coordinates(i)[0]).collect();
 
     let result = ForwardEulerSolver.solve(&scenario, &config)?;
+    fingerprint::print(&result);
 
     // ── View 1: x_f(t), log-log ──────────────────────────────────────
     // t=0 excluded -- undefined on a log scale, and x_f=0 there anyway.
@@ -130,9 +133,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut snapshots: Vec<(f64, Vec<f64>)> = Vec::new();
     for (idx, (t, state)) in result.times.iter().zip(&result.states).enumerate() {
         if idx % stride == 0 {
-            let m_col = state.as_vector_field()?.column(COL_M).into_owned();
             let rho_f = validation_physics().rho_f; // pure water: h = m / rho_f
-            let h: Vec<f64> = m_col.iter().map(|&m| m / rho_f).collect();
+            let h: Vec<f64> = Layer::of(state)?.m.iter().map(|&m| m / rho_f).collect();
             h_max = h_max.max(h.iter().copied().fold(0.0, f64::max));
             snapshots.push((*t, h));
         }

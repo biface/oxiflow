@@ -30,6 +30,8 @@ use plotters::style::text_anchor::{HPos, Pos, VPos};
 
 #[path = "../rsc/models/consolidation_1d.rs"]
 mod consolidation_1d;
+#[path = "../rsc/diagnostics/fingerprint.rs"]
+mod fingerprint;
 
 use consolidation_1d::{
     degree_of_consolidation, layer, positions, series_consolidation, series_pressure, solve,
@@ -79,6 +81,7 @@ fn label(text: String, x: f64, y: f64, color: RGBColor) -> Text<'static, (f64, f
 /// downwards; its labels show z.
 fn isochrones(zs: &[f64]) -> Result<(), Box<dyn Error>> {
     let result = solve(SAVE_EVERY)?;
+    fingerprint::print(&result);
 
     let file = "consolidation_1d_isochrones.svg";
     let root = SVGBackend::new(file, SIZE).into_drawing_area();
@@ -147,6 +150,7 @@ fn isochrones(zs: &[f64]) -> Result<(), Box<dyn Error>> {
 /// increases downwards; its labels show U.
 fn degree(zs: &[f64]) -> Result<(), Box<dyn Error>> {
     let result = solve(1)?;
+    fingerprint::print(&result);
     let first = TV_STEP;
     let last = TV_STEP * DEGREE_STEPS[DEGREE_STEPS.len() - 1] as f64;
 

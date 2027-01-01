@@ -14,9 +14,15 @@
 //! ```text
 //! src/mesh/
 //! ├── mod.rs              — Mesh trait + public re-exports
+//! ├── affine.rs           — AffineTransformation: translation, rotation, scaling
+//! ├── coordinates.rs      — NodeCoordinates, the node storage of every mesh
+//! ├── simplex.rs          — Simplex: measure and barycentric coordinates of an element
+//! ├── spec.rs             — MeshSpec: a mesh and its regions, read from a file
 //! ├── structured/
 //! │   └── mod.rs          — UniformGrid1D (J1); nD generalisation at v0.11.5 (DD-051)
-//! └── unstructured/       — RESERVED v0.11.0 (J11) (UnstructuredMesh2D, TetrahedralMesh3D)
+//! └── unstructured/
+//!     ├── mod.rs          — FiniteElementMesh trait
+//!     └── simplicial.rs   — UnstructuredMesh2D, TetrahedralMesh3D (DD-050)
 //! ```
 //!
 //! ## Implementations
@@ -24,28 +30,43 @@
 //! | Type | Family | Description | Milestone |
 //! |---|---|---|---|
 //! | [`UniformGrid1D`] | structured | 1D uniform grid, FD/FV | J1 — v0.1.0 |
-//! | `UnstructuredMesh2D` | unstructured | 2D triangular mesh, FEM | J11 — v0.11.0 |
-//! | `TetrahedralMesh3D` | unstructured | 3D tetrahedral mesh, FEM | J11 — v0.11.0 |
+//! | [`UnstructuredMesh2D`] | unstructured | 2D triangular mesh, FEM | J11 — v0.11.0 |
+//! | [`TetrahedralMesh3D`] | unstructured | 3D tetrahedral mesh, FEM | J11 — v0.11.0 |
 //!
 //! ## Boundary regions ([DA-071](https://github.com/biface/oxiflow/issues/203))
 //!
 //! The mesh, not the boundary conditions, knows where its boundary is.
-//! [`BoundaryRegion`] names a region (today a [`BoundaryRegion::Face`] of a
-//! structured grid), [`Mesh::boundary_nodes`] lists its nodes and
+//! [`BoundaryRegion`] names a region, a [`BoundaryRegion::Face`] of a
+//! structured grid or a [`BoundaryRegion::Group`] of facets of an
+//! unstructured mesh; [`Mesh::boundary_nodes`] lists its nodes and
 //! [`Mesh::boundary_neighbours`] pairs each with its first interior
 //! neighbour. Both methods have a default for 1D meshes whose nodes are
 //! ordered along the axis.
+//!
+//! Every region has a name ([DA-075](https://github.com/biface/oxiflow/issues/234)):
+//! an automatic one, such as `x_min` or `group_3`, and those the mesh was
+//! given. [`Mesh::region`] finds a region by its name, and
+//! [`Mesh::boundary_regions`] lists them all.
 
+pub mod affine;
+pub mod coordinates;
+pub mod simplex;
 pub mod spec;
 pub mod structured;
-
-// unstructured/ — RESERVED v0.11.0 (J11)
-// pub mod unstructured;
+pub mod unstructured;
 
 // ── Public re-exports ─────────────────────────────────────────────────────────
 
-pub use spec::MeshSpec;
+pub use crate::discretization::Discretization;
+pub use affine::AffineTransformation;
+pub use coordinates::NodeCoordinates;
+pub use simplex::{BarycentricCoordinates, BarycentricMap, Simplex};
+pub use spec::{BoundaryRegionSpec, FacetGroupSpec, MeshSpec};
 pub use structured::UniformGrid1D;
+pub use unstructured::{
+    BoundaryFacet, FacetGeometry, FiniteElementMesh, SimplicialMesh, TetrahedralMesh3D,
+    UnstructuredMesh2D,
+};
 
 use crate::context::error::OxiflowError;
 
@@ -56,9 +77,6 @@ use crate::context::error::OxiflowError;
 /// Boundary conditions designate the nodes they act on through a region,
 /// which the mesh resolves with [`Mesh::boundary_nodes`] and
 /// [`Mesh::boundary_neighbours`], rather than through node indices (INV-1).
-///
-/// `#[non_exhaustive]`: the boundaries of unstructured meshes, identified by
-/// node tags (Gmsh physical groups, [DD-050](https://github.com/biface/oxiflow/issues/151)), will be a further variant.
 ///
 /// # Examples
 ///
@@ -86,6 +104,42 @@ pub enum BoundaryRegion {
         /// Which of the two faces normal to `axis`.
         side: FaceSide,
     },
+    /// Facets of an unstructured mesh, edges in 2D and faces in 3D, that
+    /// carry the same number: a Gmsh physical group for instance
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    /// [`Mesh::region`] gives it from a name.
+    Group(u32),
+    /// The regions of the boundary that no other condition of the domain
+    /// designates ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// Only a boundary condition can be placed there: which regions these
+    /// are depends on the other conditions, so
+    /// [`DomainConditions`](crate::boundary::DomainConditions) works it out
+    /// and places the condition on each of them. A mesh has no such region.
+    Rest,
+}
+
+/// The automatic name of the region: `x_min`, `x_max`, `y_min`… for the
+/// faces of a grid, `group_<number>` for a group of facets, `rest`.
+impl std::fmt::Display for BoundaryRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Face { axis, side } => {
+                match axis {
+                    0 => write!(f, "x")?,
+                    1 => write!(f, "y")?,
+                    2 => write!(f, "z")?,
+                    _ => write!(f, "axis{axis}")?,
+                }
+                match side {
+                    FaceSide::Lower => write!(f, "_min"),
+                    FaceSide::Upper => write!(f, "_max"),
+                }
+            }
+            Self::Group(number) => write!(f, "group_{number}"),
+            Self::Rest => write!(f, "rest"),
+        }
+    }
 }
 
 /// Which of the two faces normal to an axis ([DA-071](https://github.com/biface/oxiflow/issues/203)).
@@ -137,12 +191,19 @@ fn default_face(
     context: &'static str,
 ) -> Result<(usize, FaceSide), OxiflowError> {
     let refuse = |message: String| OxiflowError::PreconditionFailed { context, message };
-    let BoundaryRegion::Face { axis, side } = region;
     let dimension = mesh.spatial_dimension();
-    if dimension != 1 || *axis != 0 {
+    let side = match region {
+        BoundaryRegion::Face { axis: 0, side } if dimension == 1 => side,
+        _ => {
+            return Err(refuse(format!(
+                "{region:?} is not defined by this mesh: the default implementation covers \
+                 axis 0 of 1D meshes only, got spatial_dimension = {dimension}"
+            )))
+        }
+    };
+    if mesh.period(0).is_some() {
         return Err(refuse(format!(
-            "{region:?} is not defined by this mesh: the default implementation covers \
-             axis 0 of 1D meshes only, got spatial_dimension = {dimension}"
+            "{region} does not exist: the mesh is periodic along axis 0"
         )));
     }
     let n = mesh.n_dof();
@@ -161,6 +222,12 @@ fn default_face(
 /// All spatial information consumed by the engine passes through this trait.
 /// No implementation detail (`dx`, `nx`, node table) leaks into the public API.
 ///
+/// A mesh is a [`Discretization`]: `n_dof()`, its number of nodes, and
+/// `spatial_dimension()` come from that supertrait
+/// ([DA-074](https://github.com/biface/oxiflow/issues/233)). Calls through
+/// `dyn Mesh` or a `T: Mesh` bound find them directly; a call on a concrete
+/// type, such as `grid.n_dof()`, needs `Discretization` in scope.
+///
 /// # Object safety
 ///
 /// This trait is object-safe: it can be used as `Box<dyn Mesh>` and `&dyn Mesh`.
@@ -168,41 +235,44 @@ fn default_face(
 ///
 /// # Implementing `Mesh`
 ///
-/// A minimal implementation for a 1D uniform grid:
+/// A minimal implementation for a 1D uniform grid, whose nodes are held by
+/// a [`NodeCoordinates`]:
 ///
 /// ```rust
-/// use oxiflow::mesh::Mesh;
+/// use oxiflow::mesh::{Discretization, Mesh, NodeCoordinates};
 ///
-/// struct MyGrid { n: usize, dx: f64 }
+/// struct MyGrid { nodes: NodeCoordinates, dx: f64 }
+///
+/// impl MyGrid {
+///     fn new(n: usize, dx: f64) -> Self {
+///         let nodes = NodeCoordinates::new((0..n).map(|i| [i as f64 * dx]));
+///         Self { nodes, dx }
+///     }
+/// }
+///
+/// impl Discretization for MyGrid {
+///     fn n_dof(&self) -> usize { self.nodes.len() }
+///     fn spatial_dimension(&self) -> usize { self.nodes.dimension() }
+/// }
 ///
 /// impl Mesh for MyGrid {
-///     fn n_dof(&self) -> usize { self.n }
-///     fn coordinates(&self, i: usize) -> &[f64] {
-///         // In practice, return a slice into a pre-computed node table.
-///         // This example uses a workaround for illustration only.
-///         std::slice::from_ref(Box::leak(Box::new(i as f64 * self.dx)))
-///     }
-///     fn spatial_dimension(&self) -> usize { 1 }
+///     fn coordinates(&self, i: usize) -> &[f64] { self.nodes.node(i) }
 ///     fn characteristic_length(&self) -> f64 { self.dx }
 /// }
+///
+/// assert_eq!(MyGrid::new(3, 0.5).coordinates(2), [1.0]);
 /// ```
 ///
 /// # INV-1 compliance
 ///
 /// Implementations must **not** expose `dx`, `nx` or raw indices in any public
 /// method beyond those defined here. Spatial parameters are internal details.
-pub trait Mesh: Send + Sync {
-    /// Total number of degrees of freedom (nodes) in the mesh.
-    ///
-    /// For a 1D uniform grid: `n_dof() == n_points`.
-    /// For a 2D FEM mesh: `n_dof()` is the number of mesh nodes.
-    fn n_dof(&self) -> usize;
-
+pub trait Mesh: Discretization {
     /// Coordinates of node `i` as a slice of length `spatial_dimension()`.
     ///
     /// Returns `&[f64]` — zero allocation. Callers must not store the returned
-    /// reference beyond the lifetime of the mesh. Implementors typically return
-    /// a slice into a pre-computed node coordinate table.
+    /// reference beyond the lifetime of the mesh. Implementors return a
+    /// slice of their node storage, usually a [`NodeCoordinates`].
     ///
     /// # Panics
     ///
@@ -210,19 +280,48 @@ pub trait Mesh: Send + Sync {
     /// iteration bounds.
     fn coordinates(&self, i: usize) -> &[f64];
 
-    /// Number of spatial dimensions of this mesh.
-    ///
-    /// - `1` for 1D grids (chromatography column, 1D heat transfer)
-    /// - `2` for 2D meshes (surface flow, 2D diffusion)
-    /// - `3` for 3D meshes (volumetric FEM)
-    fn spatial_dimension(&self) -> usize;
-
     /// A representative spatial length scale of the mesh.
     ///
     /// Used by integrators and operators for stability estimates (CFL condition,
-    /// Péclet number). For a uniform 1D grid: `dx`. For unstructured meshes:
-    /// the minimum element diameter or average edge length.
+    /// Péclet number). For a uniform 1D grid: `dx`. For an unstructured mesh:
+    /// the smallest height of its elements.
     fn characteristic_length(&self) -> f64;
+
+    /// The length after which the mesh repeats itself along `axis`; `None`,
+    /// the default, for an axis with two ends
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// A periodic axis has no boundary: along it, the first node follows the
+    /// last one, and no node is repeated. The operators read here whether to
+    /// wrap around.
+    fn period(&self, _axis: usize) -> Option<f64> {
+        None
+    }
+
+    /// This mesh as a list of elements; `None`, the default, for a mesh that
+    /// has no element to list, such as a structured grid.
+    ///
+    /// A domain holds its mesh as a `dyn Mesh`
+    /// ([`Domain::mesh`](crate::solver::Domain::mesh)): this is how code that
+    /// needs the connectivity, the VTK export for one, finds it there. An
+    /// implementor of [`FiniteElementMesh`] returns `Some(self)`; without it,
+    /// that code takes the mesh for one without elements.
+    ///
+    /// ```rust
+    /// use oxiflow::mesh::{Mesh, NodeCoordinates, UniformGrid1D, UnstructuredMesh2D};
+    ///
+    /// let nodes = NodeCoordinates::new([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    /// let square: Box<dyn Mesh> =
+    ///     Box::new(UnstructuredMesh2D::new(nodes, vec![[0, 1, 2], [0, 2, 3]])?);
+    /// let elements = square.as_finite_elements().expect("a mesh of triangles");
+    /// assert_eq!(elements.element_nodes(1), [0, 2, 3]);
+    ///
+    /// assert!(UniformGrid1D::new(3, 0.0, 1.0)?.as_finite_elements().is_none());
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> {
+        None
+    }
 
     /// Nodes of the boundary `region` ([DA-071](https://github.com/biface/oxiflow/issues/203)).
     ///
@@ -291,13 +390,129 @@ pub trait Mesh: Send + Sync {
         }
         Ok(vec![BoundaryNode::new(node, inner, distance)])
     }
+
+    /// The regions that make up the boundary, each once
+    /// ([DA-075](https://github.com/biface/oxiflow/issues/234)).
+    ///
+    /// The default implementation gives the two faces of a 1D mesh, as
+    /// [`boundary_nodes`](Self::boundary_nodes) does, or none if it is
+    /// periodic. A mesh that defines
+    /// other regions overrides both.
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` if the mesh does not say what its
+    /// boundary is made of (with the default: a mesh that is not 1D).
+    fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {
+        let dimension = self.spatial_dimension();
+        if dimension != 1 {
+            return Err(OxiflowError::PreconditionFailed {
+                context: "Mesh::boundary_regions",
+                message: format!(
+                    "this mesh does not list the regions of its boundary: the default \
+                     implementation covers 1D meshes only, got spatial_dimension = {dimension}"
+                ),
+            });
+        }
+        if self.period(0).is_some() {
+            return Ok(Vec::new());
+        }
+        Ok([FaceSide::Lower, FaceSide::Upper]
+            .map(|side| BoundaryRegion::Face { axis: 0, side })
+            .to_vec())
+    }
+
+    /// The names given to regions of this mesh, in addition to their
+    /// automatic ones; none by default. A region may have several.
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        &[]
+    }
+
+    /// The region a name designates, given or automatic: `x_min` and `x_max`
+    /// are the ends of a 1D grid, `group_<number>` a group of facets.
+    ///
+    /// ```rust
+    /// use oxiflow::boundary::Dirichlet;
+    /// use oxiflow::mesh::{Mesh, UniformGrid1D};
+    ///
+    /// let column = UniformGrid1D::new(5, 0.0, 1.0)?.with_region_name("x_min", "inlet")?;
+    /// let feed = Dirichlet::constant(column.region("inlet")?, 1.0);
+    /// assert_eq!(column.region("inlet")?, column.region("x_min")?);
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `OxiflowError::PreconditionFailed` for an unknown name, with the names
+    /// of this mesh; those of [`boundary_regions`](Self::boundary_regions).
+    fn region(&self, name: &str) -> Result<BoundaryRegion, OxiflowError> {
+        let given = self.region_aliases().iter().find(|(_, n)| n == name);
+        if let Some((region, _)) = given {
+            return Ok(*region);
+        }
+        let regions = self.boundary_regions()?;
+        regions
+            .iter()
+            .find(|region| region.to_string() == name)
+            .copied()
+            .ok_or_else(|| {
+                let names: Vec<_> = regions.iter().map(|r| self.region_name(r)).collect();
+                let known = if names.is_empty() {
+                    "it has none".to_string()
+                } else {
+                    format!("there are: {}", names.join(", "))
+                };
+                OxiflowError::PreconditionFailed {
+                    context: "Mesh::region",
+                    message: format!("no region of the boundary is named '{name}'; {known}"),
+                }
+            })
+    }
+
+    /// The name of a region, for a message or a label: the first one it was
+    /// given, its automatic name otherwise.
+    fn region_name(&self, region: &BoundaryRegion) -> String {
+        self.region_aliases()
+            .iter()
+            .find(|(named, _)| named == region)
+            .map_or_else(|| region.to_string(), |(_, name)| name.clone())
+    }
+}
+
+/// Checks that `name` can be given to `region` of `mesh`. `false` if it
+/// designates it already.
+///
+/// # Errors
+///
+/// `OxiflowError::InvalidDomain` for an empty name, a region the mesh does
+/// not have, or a name that designates another region.
+pub(crate) fn is_new_name(
+    mesh: &dyn Mesh,
+    region: BoundaryRegion,
+    name: &str,
+) -> Result<bool, OxiflowError> {
+    let invalid = |message: String| Err(OxiflowError::InvalidDomain(message));
+    if name.is_empty() {
+        return invalid(format!("empty name for region {region}"));
+    }
+    if !mesh.boundary_regions()?.contains(&region) {
+        return invalid(format!(
+            "'{name}' cannot name region {region}: this mesh does not have it"
+        ));
+    }
+    match mesh.region(name) {
+        Ok(other) if other != region => invalid(format!(
+            "'{name}' cannot name region {region}: it designates region {other}"
+        )),
+        known => Ok(known.is_err()),
+    }
 }
 
 // ── Shared meshes ─────────────────────────────────────────────────────────────
 
 /// A mesh behind an [`Arc`](std::sync::Arc) is a mesh: one grid, built once,
 /// can then serve a component that holds an `Arc` (a flux scheme, a
-/// calculator) and a [`Domain`](crate::solver::Domain), which owns a
+/// calculator) and a [`Domain`](crate::solver::Domain), built from a
 /// `Box<dyn Mesh>`, without being copied or built twice.
 ///
 /// Every method forwards to the shared mesh, including those with a default
@@ -308,7 +523,7 @@ pub trait Mesh: Send + Sync {
 ///
 /// ```rust
 /// use std::sync::Arc;
-/// use oxiflow::mesh::{Mesh, UniformGrid1D};
+/// use oxiflow::mesh::{Discretization, Mesh, UniformGrid1D};
 ///
 /// let grid = Arc::new(UniformGrid1D::new(5, 0.0, 1.0)?);
 /// let owned: Box<dyn Mesh> = Box::new(Arc::clone(&grid));
@@ -317,16 +532,8 @@ pub trait Mesh: Send + Sync {
 /// # Ok::<(), oxiflow::context::OxiflowError>(())
 /// ```
 impl<M: Mesh + ?Sized> Mesh for std::sync::Arc<M> {
-    fn n_dof(&self) -> usize {
-        (**self).n_dof()
-    }
-
     fn coordinates(&self, i: usize) -> &[f64] {
         (**self).coordinates(i)
-    }
-
-    fn spatial_dimension(&self) -> usize {
-        (**self).spatial_dimension()
     }
 
     fn characteristic_length(&self) -> f64 {
@@ -342,6 +549,30 @@ impl<M: Mesh + ?Sized> Mesh for std::sync::Arc<M> {
         region: &BoundaryRegion,
     ) -> Result<Vec<BoundaryNode>, OxiflowError> {
         (**self).boundary_neighbours(region)
+    }
+
+    fn period(&self, axis: usize) -> Option<f64> {
+        (**self).period(axis)
+    }
+
+    fn as_finite_elements(&self) -> Option<&dyn FiniteElementMesh> {
+        (**self).as_finite_elements()
+    }
+
+    fn boundary_regions(&self) -> Result<Vec<BoundaryRegion>, OxiflowError> {
+        (**self).boundary_regions()
+    }
+
+    fn region_aliases(&self) -> &[(BoundaryRegion, String)] {
+        (**self).region_aliases()
+    }
+
+    fn region(&self, name: &str) -> Result<BoundaryRegion, OxiflowError> {
+        (**self).region(name)
+    }
+
+    fn region_name(&self, region: &BoundaryRegion) -> String {
+        (**self).region_name(region)
     }
 }
 
@@ -365,7 +596,8 @@ pub(crate) const SPACING_TOLERANCE: f64 = 1e-6;
 ///
 /// The gaps are compared with `characteristic_length()`, not with their mean:
 /// callers use the returned value as the stencil step, so a mesh with uniform
-/// nodes but a different declared length must be rejected as well. A positive
+/// nodes but a different declared length must be rejected as well. The gap that
+/// closes a periodic mesh is one of them. A positive
 /// reference also rules out nodes in decreasing order.
 ///
 /// Cost is `O(n_dof)`; callers on a hot path resolve it once and store the
@@ -382,7 +614,11 @@ pub(crate) fn uniform_spacing(mesh: &dyn Mesh) -> Option<f64> {
         let gap = mesh.coordinates(i + 1)[0] - mesh.coordinates(i)[0];
         (gap - step).abs() <= bound
     });
-    uniform.then_some(step)
+    let closed = mesh.period(0).is_none_or(|period| {
+        let gap = period - (mesh.coordinates(n - 1)[0] - mesh.coordinates(0)[0]);
+        (gap - step).abs() <= bound
+    });
+    (uniform && closed).then_some(step)
 }
 
 // ── Test mesh ─────────────────────────────────────────────────────────────────
@@ -391,9 +627,7 @@ pub(crate) fn uniform_spacing(mesh: &dyn Mesh) -> Option<f64> {
 /// dimension `D`; `characteristic_length()` returns the declared `length`.
 #[cfg(test)]
 pub(crate) struct NodeCloud {
-    dimension: usize,
-    n_nodes: usize,
-    coordinates: Vec<f64>,
+    nodes: NodeCoordinates,
     length: f64,
 }
 
@@ -402,24 +636,26 @@ impl NodeCloud {
     /// One node per entry of `nodes`, in index order.
     pub(crate) fn new<const D: usize>(nodes: &[[f64; D]], length: f64) -> Self {
         Self {
-            dimension: D,
-            n_nodes: nodes.len(),
-            coordinates: nodes.concat(),
+            nodes: NodeCoordinates::new(nodes.iter().copied()),
             length,
         }
     }
 }
 
 #[cfg(test)]
-impl Mesh for NodeCloud {
+impl Discretization for NodeCloud {
     fn n_dof(&self) -> usize {
-        self.n_nodes
-    }
-    fn coordinates(&self, i: usize) -> &[f64] {
-        &self.coordinates[i * self.dimension..(i + 1) * self.dimension]
+        self.nodes.len()
     }
     fn spatial_dimension(&self) -> usize {
-        self.dimension
+        self.nodes.dimension()
+    }
+}
+
+#[cfg(test)]
+impl Mesh for NodeCloud {
+    fn coordinates(&self, i: usize) -> &[f64] {
+        self.nodes.node(i)
     }
     fn characteristic_length(&self) -> f64 {
         self.length
@@ -536,22 +772,27 @@ mod tests {
     /// overrides the default.
     struct Lattice2D;
 
-    impl Mesh for Lattice2D {
+    impl Discretization for Lattice2D {
         fn n_dof(&self) -> usize {
             4
         }
+        fn spatial_dimension(&self) -> usize {
+            2
+        }
+    }
+
+    impl Mesh for Lattice2D {
         fn coordinates(&self, i: usize) -> &[f64] {
             const NODES: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
             &NODES[i]
-        }
-        fn spatial_dimension(&self) -> usize {
-            2
         }
         fn characteristic_length(&self) -> f64 {
             1.0
         }
         fn boundary_nodes(&self, region: &BoundaryRegion) -> Result<Vec<usize>, OxiflowError> {
-            let BoundaryRegion::Face { axis, side } = region;
+            let BoundaryRegion::Face { axis, side } = region else {
+                panic!("{region:?}");
+            };
             Ok(match (axis, side) {
                 (0, FaceSide::Lower) => vec![0, 2],
                 (0, FaceSide::Upper) => vec![1, 3],

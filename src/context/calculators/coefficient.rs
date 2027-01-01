@@ -3,7 +3,8 @@
 //! Coefficient fields c(x) and c(x, t) evaluated on the mesh nodes ([DD-066](https://github.com/biface/oxiflow/issues/181),
 //! [#182](https://github.com/biface/oxiflow/issues/182)).
 //!
-//! [`CoefficientField`] evaluates a user function on `Mesh::coordinates(i)`
+//! [`CoefficientField`] evaluates a user function, or an [`Expression`]
+//! ([#278](https://github.com/biface/oxiflow/issues/278)), on `Mesh::coordinates(i)`
 //! for every node `i` and publishes the result as a `ScalarField` under
 //! `ContextVariable::Coefficient { name }`. It is the space-dependent sibling
 //! of `ExternalTabulated`, which stays a function of time only and publishes
@@ -52,25 +53,52 @@ use crate::context::compute::ComputeContext;
 use crate::context::error::OxiflowError;
 use crate::context::value::ContextValue;
 use crate::context::variable::ContextVariable;
-use crate::mesh::Mesh;
+use crate::discretization::FieldSupports;
+use crate::expression::Expression;
+use crate::mesh::{Mesh, SPACING_TOLERANCE};
 use crate::model::traits::RequiresContext;
 #[cfg(feature = "parallel")]
 use crate::solver::parallel::ParallelThreshold;
 
-/// Default Rayon dispatch threshold of [`CoefficientField`], in nodes — an
-/// indicative value. One node costs one call of the user function, so the
-/// crossover moves with that function. Measured by
-/// `benches/heat_transfer_1d.rs`'s `coefficient_dispatch` on the design
-/// machine (12 logical cores) for v0.10.0 ([#214](https://github.com/biface/oxiflow/issues/214)): with the cheapest
-/// function measured, the graded profile of the example, parallel is 2.4×
-/// slower at 10 000 nodes and 0.79× the sequential time at 100 000; with a
-/// costlier one, the layered profile, it already wins at 10 000 (0.89×).
-/// The default follows the cheapest function. Measure the crossover on the
-/// target function and mesh, and set it with
-/// [`CoefficientField::with_parallel_threshold`].
+/// Default Rayon dispatch threshold of a [`CoefficientField`] given by a
+/// function, in nodes — an indicative value. One node costs one call of the
+/// function, so the crossover moves with it.
+///
+/// Measured by `benches/heat_transfer_1d.rs`'s `coefficient_dispatch` on the
+/// design machine (12 logical cores) for v0.11.0
+/// ([#284](https://github.com/biface/oxiflow/issues/284)), as parallel time
+/// over sequential time:
+///
+/// | Nodes | 1 000 | 10 000 | 100 000 |
+/// |---|---|---|---|
+/// | graded profile | 11 | 1.9 | 0.54 |
+/// | layered profile | 4.3 | 0.88 | 0.36 |
+///
+/// The graded profile, the cheapest function measured, crosses near 32 000
+/// nodes and the layered one near 8 000. When the same host ran parallel code
+/// slowly, they crossed near 420 000 and 45 000: the default sits between the
+/// two states. Measure the crossover on the target function and mesh, and set
+/// it with [`CoefficientField::with_parallel_threshold`].
 #[cfg(feature = "parallel")]
 pub(crate) fn default_parallel_threshold() -> usize {
     100_000
+}
+
+/// [`default_parallel_threshold`] of a coefficient given by an expression,
+/// which costs more per node than its closure: 35 ns against 3 ns for the
+/// graded profile. From the same run:
+///
+/// | Nodes | 1 000 | 10 000 | 100 000 |
+/// |---|---|---|---|
+/// | graded profile | 1.5 | 0.38 | 0.24 |
+/// | layered profile | 1.1 | 0.34 | 0.23 |
+///
+/// They cross below 2 000 nodes, and below 5 000 when the host ran parallel
+/// code slowly. The default keeps a margin for an expression of a few terms,
+/// which costs less than these two and crosses later.
+#[cfg(feature = "parallel")]
+fn default_expression_threshold() -> usize {
+    10_000
 }
 
 /// Space-time coefficient function, as stored by [`CoefficientField::of_x_t`].
@@ -83,6 +111,9 @@ enum Source {
     /// c(x, t): the function, and the last time with its field.
     SpaceTime {
         function: Box<SpaceTimeFunction>,
+        /// The expression `function` evaluates, if it is one: it knows why it
+        /// has no value at a node.
+        expression: Option<Arc<Expression>>,
         last: RwLock<Option<(f64, Arc<ContextValue>)>>,
     },
 }
@@ -110,10 +141,11 @@ enum Source {
 /// A non-finite value (NaN or infinity) is an [`OxiflowError::ExternalData`]
 /// naming the first such node (lowest index), its coordinates and, for
 /// c(x, t), the time: at construction for c(x) ([`Self::of_x`] returns a
-/// `Result`), at evaluation for c(x, t). A state that is not a `ScalarField`
-/// or `VectorField` is a [`OxiflowError::TypeMismatch`]; one whose node
-/// count differs from the mesh's `n_dof()` is a
-/// [`OxiflowError::PreconditionFailed`].
+/// `Result`), at evaluation for c(x, t). An expression reports the same node
+/// in an [`OxiflowError::Expression`], which also says what has no value.
+///
+/// The state is not read, whatever its shape: the positions of the nodes are
+/// checked once, at the start of a run ([`ContextCalculator::check_supports`]).
 ///
 /// # GPU
 ///
@@ -183,19 +215,83 @@ impl CoefficientField {
         F: Fn(&[f64]) -> f64 + Send + Sync + 'static,
     {
         let name = name.into();
-        #[cfg(feature = "parallel")]
-        let parallel = mesh.n_dof() >= default_parallel_threshold();
-        #[cfg(not(feature = "parallel"))]
-        let parallel = false;
+        let source = evaluate_once(&*mesh, &name, None, f)?;
+        Ok(Self::with_source(mesh, name, source))
+    }
 
-        let field = evaluate(&*mesh, &name, None, parallel, f)?;
-        Ok(Self {
+    /// Creates the coefficient `expression` describes, on every node of
+    /// `mesh`.
+    ///
+    /// Whether it depends on the time is read from the expression: without
+    /// [`Expression::Time`], it is evaluated once, here, as with
+    /// [`of_x`](Self::of_x); otherwise at the time of each evaluation
+    /// context, as with [`of_x_t`](Self::of_x_t). The values are those of the
+    /// equivalent closure, bit for bit, at the cost given in the
+    /// documentation of [`expression`](crate::expression#cost).
+    ///
+    /// # Errors
+    ///
+    /// - [`OxiflowError::InvalidDomain`] if `expression` reads a coordinate
+    ///   the mesh does not have;
+    /// - [`OxiflowError::Expression`] if one that does not read the time has
+    ///   no value on some node: the first such node is reported, with its
+    ///   coordinates. One that reads the time reports it at evaluation, with
+    ///   the time.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::sync::Arc;
+    /// use oxiflow::context::calculators::CoefficientField;
+    /// use oxiflow::expression::Expression;
+    /// use oxiflow::mesh::UniformGrid1D;
+    ///
+    /// let bar = Arc::new(UniformGrid1D::new(5, 0.0, 1.0)?);
+    /// let graded = 50.0 * (1.0 + Expression::Coord(0));
+    /// let conductivity = CoefficientField::from_expression(bar, "conductivity", graded)?;
+    /// # Ok::<(), oxiflow::context::OxiflowError>(())
+    /// ```
+    pub fn from_expression(
+        mesh: Arc<dyn Mesh>,
+        name: impl Into<Cow<'static, str>>,
+        expression: impl Into<Expression>,
+    ) -> Result<Self, OxiflowError> {
+        let (name, expression) = (name.into(), Arc::new(expression.into()));
+        match expression.check_dimension(mesh.spatial_dimension()) {
+            Err(OxiflowError::Expression { error, .. }) => {
+                return Err(OxiflowError::InvalidDomain(format!(
+                    "coefficient field '{name}': {error}"
+                )))
+            }
+            other => other?,
+        }
+        let function = {
+            let expression = Arc::clone(&expression);
+            // A node without a value is found as for a closure, and explained
+            // by `evaluate`.
+            move |x: &[f64], t| expression.evaluate(x, t).unwrap_or(f64::NAN)
+        };
+        if expression.reads_time() {
+            let source = Source::SpaceTime {
+                function: Box::new(function),
+                expression: Some(expression),
+                last: RwLock::new(None),
+            };
+            return Ok(Self::with_source(mesh, name, source));
+        }
+        // The time is not read: any value does.
+        let source = evaluate_once(&*mesh, &name, Some(&expression), |x| function(x, 0.0))?;
+        Ok(Self::with_source(mesh, name, source))
+    }
+
+    fn with_source(mesh: Arc<dyn Mesh>, name: Cow<'static, str>, source: Source) -> Self {
+        Self {
             mesh,
             name,
-            source: Source::Space(Arc::new(field)),
+            source,
             #[cfg(feature = "parallel")]
             parallel_threshold: ParallelThreshold::unset(),
-        })
+        }
     }
 
     /// Creates a coefficient c(x, t), evaluated on every node of `mesh` at
@@ -207,21 +303,23 @@ impl CoefficientField {
     where
         F: Fn(&[f64], f64) -> f64 + Send + Sync + 'static,
     {
-        Self {
-            mesh,
-            name: name.into(),
-            source: Source::SpaceTime {
-                function: Box::new(f),
-                last: RwLock::new(None),
-            },
-            #[cfg(feature = "parallel")]
-            parallel_threshold: ParallelThreshold::unset(),
-        }
+        let source = Source::SpaceTime {
+            function: Box::new(f),
+            expression: None,
+            last: RwLock::new(None),
+        };
+        Self::with_source(mesh, name.into(), source)
     }
 
     /// Overrides the Rayon dispatch threshold at construction time ([DT-014](https://github.com/biface/oxiflow/issues/14),
     /// [DA-048](https://github.com/biface/oxiflow/issues/140)). It governs c(x, t); c(x) has already been evaluated. Only
     /// exists when the crate is built with the `parallel` feature.
+    ///
+    /// The default is 100 000 nodes for a function, and 10 000 for an
+    /// expression ([`from_expression`](Self::from_expression)), which costs
+    /// more per node. Both are indicative: `cargo bench --features parallel
+    /// --bench oxiflow_parallel -- coefficient_dispatch` measures the two forms
+    /// on the machine at hand.
     ///
     /// # Panics
     ///
@@ -246,11 +344,20 @@ impl CoefficientField {
 
     /// Returns the effective Rayon dispatch threshold, in nodes: the
     /// configured override if one was set, otherwise an indicative default
-    /// of 100 000 to be replaced by a measured value. Only exists when the
-    /// crate is built with the `parallel` feature.
+    /// to be replaced by a measured value: 10 000 for an expression that reads
+    /// the time, 100 000 for a function. A coefficient c(x), already
+    /// evaluated, makes no use of it. Only exists when the crate is built with
+    /// the `parallel` feature.
     #[cfg(feature = "parallel")]
     pub fn parallel_threshold(&self) -> usize {
-        self.parallel_threshold.get(default_parallel_threshold())
+        let default = match self.source {
+            Source::SpaceTime {
+                expression: Some(_),
+                ..
+            } => default_expression_threshold(),
+            _ => default_parallel_threshold(),
+        };
+        self.parallel_threshold.get(default)
     }
 
     /// Whether `n` nodes are evaluated through Rayon: `n >= threshold`, as
@@ -267,40 +374,40 @@ impl CoefficientField {
             false
         }
     }
+}
 
-    /// Checks that `state` is a field with one row per mesh node.
-    fn check_state(&self, state: &ContextValue) -> Result<(), OxiflowError> {
-        let nodes = match state {
-            ContextValue::ScalarField(v) => v.len(),
-            ContextValue::VectorField(m) => m.nrows(),
-            other => {
-                return Err(OxiflowError::TypeMismatch {
-                    expected: "ScalarField or VectorField",
-                    actual: other.variant_name(),
-                })
-            }
+/// The field of a coefficient c(x), dispatched on the default threshold of its
+/// form.
+fn evaluate_once<F>(
+    mesh: &dyn Mesh,
+    name: &str,
+    expression: Option<&Expression>,
+    f: F,
+) -> Result<Source, OxiflowError>
+where
+    F: Fn(&[f64]) -> f64 + Sync,
+{
+    #[cfg(feature = "parallel")]
+    let parallel = mesh.n_dof()
+        >= match expression {
+            Some(_) => default_expression_threshold(),
+            None => default_parallel_threshold(),
         };
-        let n_dof = self.mesh.n_dof();
-        if nodes != n_dof {
-            return Err(OxiflowError::PreconditionFailed {
-                context: "CoefficientField",
-                message: format!(
-                    "coefficient field '{}': the state has {nodes} nodes, the mesh has \
-                     n_dof() = {n_dof}",
-                    self.name
-                ),
-            });
-        }
-        Ok(())
-    }
+    #[cfg(not(feature = "parallel"))]
+    let parallel = false;
+
+    let field = evaluate(mesh, name, None, expression, parallel, f)?;
+    Ok(Source::Space(Arc::new(field)))
 }
 
 /// Evaluates `f` on every node of `mesh` and checks that every value is
-/// finite. `time` is only used in the error message.
+/// finite. `time` is only used in the error message, as is `expression`, the
+/// one `f` evaluates if there is one.
 fn evaluate<F>(
     mesh: &dyn Mesh,
     name: &str,
     time: Option<f64>,
+    expression: Option<&Expression>,
     parallel: bool,
     f: F,
 ) -> Result<ContextValue, OxiflowError>
@@ -314,11 +421,20 @@ where
         None => Ok(ContextValue::ScalarField(values)),
         Some(i) => {
             let at_time = time.map_or_else(String::new, |t| format!(", t = {t}"));
+            let x = mesh.coordinates(i);
+            if let Some(expression) = expression {
+                expression
+                    .evaluate(x, time.unwrap_or(0.0))
+                    .map_err(|error| {
+                        error.evaluated_for(|| {
+                            format!("coefficient field '{name}', node {i} at {x:?}{at_time}")
+                        })
+                    })?;
+            }
             Err(OxiflowError::ExternalData(format!(
                 "coefficient field '{name}': non-finite value {} at node {i}, \
-                 coordinates {:?}{at_time}",
-                values[i],
-                mesh.coordinates(i)
+                 coordinates {x:?}{at_time}",
+                values[i]
             )))
         }
     }
@@ -412,13 +528,16 @@ impl ContextCalculator for CoefficientField {
     /// same time (compared bit for bit), otherwise a new one, which is kept.
     fn compute_shared(
         &self,
-        state: &ContextValue,
+        _state: &ContextValue,
         ctx: &ComputeContext,
     ) -> Result<Arc<ContextValue>, OxiflowError> {
-        self.check_state(state)?;
         match &self.source {
             Source::Space(field) => Ok(Arc::clone(field)),
-            Source::SpaceTime { function, last } => {
+            Source::SpaceTime {
+                function,
+                expression,
+                last,
+            } => {
                 let t = ctx.time();
                 // The lock is only held to read or replace the pair, never
                 // while evaluating (see the module documentation), so it
@@ -434,14 +553,44 @@ impl ContextCalculator for CoefficientField {
                 }
 
                 let parallel = self.is_parallel_for(self.mesh.n_dof());
-                let field = Arc::new(evaluate(&*self.mesh, &self.name, Some(t), parallel, |x| {
-                    function(x, t)
-                })?);
+                let field = evaluate(
+                    &*self.mesh,
+                    &self.name,
+                    Some(t),
+                    expression.as_deref(),
+                    parallel,
+                    |x| function(x, t),
+                )?;
+                let field = Arc::new(field);
                 *last.write().unwrap_or_else(PoisonError::into_inner) =
                     Some((t, Arc::clone(&field)));
                 Ok(field)
             }
         }
+    }
+
+    /// The nodes must be those of a mesh of the domain: the coefficient is a
+    /// function of the position.
+    fn check_supports(&self, supports: &FieldSupports) -> Result<(), OxiflowError> {
+        let bound = SPACING_TOLERANCE * self.mesh.characteristic_length();
+        let suits = |other: &Arc<dyn Mesh>| {
+            let mesh = &self.mesh;
+            Arc::ptr_eq(mesh, other)
+                || other.spatial_dimension() == mesh.spatial_dimension()
+                    && other.n_dof() == mesh.n_dof()
+                    && (0..mesh.n_dof()).all(|i| {
+                        let mut axes = mesh.coordinates(i).iter().zip(other.coordinates(i));
+                        axes.all(|(x, y)| (x - y).abs() <= bound)
+                    })
+        };
+        if supports.any_mesh(suits) {
+            return Ok(());
+        }
+        Err(OxiflowError::InvalidDomain(format!(
+            "it was evaluated on a mesh of {} nodes, which are not those of the domain ({} nodes)",
+            self.mesh.n_dof(),
+            supports.mesh().n_dof()
+        )))
     }
 
     fn name(&self) -> &str {
@@ -574,38 +723,14 @@ mod tests {
     }
 
     #[test]
-    fn state_with_another_node_count_is_rejected() {
-        let calc = CoefficientField::of_x(grid(5), "k", |_| 1.0).unwrap();
+    fn a_state_of_any_shape_gives_the_same_values() {
+        let calc = CoefficientField::of_x(grid(5), "k", |x| x[0]).unwrap();
         let ctx = ComputeContext::new(0.0, 0.1);
-        for state in [
-            scalar_state(4),
-            ContextValue::VectorField(DMatrix::zeros(6, 2)),
-        ] {
-            let result = calc.compute_shared(&state, &ctx);
-            assert!(
-                matches!(
-                    result,
-                    Err(OxiflowError::PreconditionFailed {
-                        context: "CoefficientField",
-                        ..
-                    })
-                ),
-                "{result:?}"
-            );
+        let expected = calc.compute(&scalar_state(5), &ctx).unwrap();
+        let pair = ContextValue::Fields(vec![scalar_state(5), scalar_state(4)]);
+        for state in [pair, ContextValue::Scalar(1.0)] {
+            assert_eq!(calc.compute(&state, &ctx).unwrap(), expected);
         }
-    }
-
-    #[test]
-    fn state_that_is_not_a_field_is_rejected() {
-        let calc = CoefficientField::of_x_t(grid(5), "q", |_, _| 1.0);
-        let result = calc.compute(&ContextValue::Scalar(1.0), &ComputeContext::new(0.0, 0.1));
-        assert!(matches!(
-            result,
-            Err(OxiflowError::TypeMismatch {
-                actual: "Scalar",
-                ..
-            })
-        ));
     }
 
     // ── Sharing and caching ───────────────────────────────────────────────────
@@ -750,5 +875,121 @@ mod tests {
             };
             assert!(message.contains("node 501,"), "{message}");
         }
+    }
+
+    // ── Expressions ───────────────────────────────────────────────────────────
+
+    fn x() -> Expression {
+        Expression::Coord(0)
+    }
+
+    #[test]
+    fn an_expression_gives_the_field_of_its_closure() {
+        let state = scalar_state(101);
+        let in_space = (3.0 * x()).sin() / (1.0 + x().powi(2));
+        let expressed = CoefficientField::from_expression(grid(101), "k", in_space).unwrap();
+        let closure = CoefficientField::of_x(grid(101), "k", |x| {
+            (3.0 * x[0]).sin() / (1.0 + x[0].powi(2))
+        });
+        let ctx = ComputeContext::new(0.7, 0.1);
+        assert_eq!(
+            expressed.compute(&state, &ctx).unwrap(),
+            closure.unwrap().compute(&state, &ctx).unwrap()
+        );
+
+        let in_time = x() * (-Expression::Time).exp() + 0.1;
+        let expressed = CoefficientField::from_expression(grid(101), "q", in_time).unwrap();
+        let closure = CoefficientField::of_x_t(grid(101), "q", |x, t| x[0] * (-t).exp() + 0.1);
+        for t in [0.0, 0.7, 1.3] {
+            let ctx = ComputeContext::new(t, 0.1);
+            assert_eq!(
+                expressed.compute(&state, &ctx).unwrap(),
+                closure.compute(&state, &ctx).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn an_expression_without_the_time_is_evaluated_once() {
+        let state = scalar_state(5);
+        let at = |field: &CoefficientField, t| {
+            field
+                .compute_shared(&state, &ComputeContext::new(t, 0.1))
+                .unwrap()
+        };
+        let constant = CoefficientField::from_expression(grid(5), "k", 2.0 * x()).unwrap();
+        assert!(Arc::ptr_eq(&at(&constant, 0.0), &at(&constant, 1.0)));
+        let varying =
+            CoefficientField::from_expression(grid(5), "k", x() * Expression::Time).unwrap();
+        assert!(!Arc::ptr_eq(&at(&varying, 0.0), &at(&varying, 1.0)));
+    }
+
+    #[test]
+    fn an_expression_without_a_value_names_the_coefficient_the_node_and_the_time() {
+        // Undefined from the node 3 of 5 on.
+        let root = (0.6 - x()).sqrt();
+        let err = CoefficientField::from_expression(grid(5), "k", root.clone()).unwrap_err();
+        let place = "in coefficient field 'k', node 3 at [0.75]: square root";
+        assert!(err.to_string().contains(place), "{err}");
+
+        // The same nodes, at t = 2 only.
+        let root = (1.2 - x() * Expression::Time).sqrt();
+        let field = CoefficientField::from_expression(grid(5), "k", root);
+        let ctx = ComputeContext::new(2.0, 0.1);
+        let err = field.unwrap().compute(&scalar_state(5), &ctx).unwrap_err();
+        assert!(matches!(err, OxiflowError::Expression { .. }), "{err:?}");
+        let place = "in coefficient field 'k', node 3 at [0.75], t = 2: square root";
+        assert!(err.to_string().contains(place), "{err}");
+    }
+
+    #[test]
+    fn an_expression_beyond_the_dimension_of_the_mesh_is_refused() {
+        for expression in [
+            Expression::Coord(1),
+            Expression::Coord(1) * Expression::Time,
+        ] {
+            let err = CoefficientField::from_expression(grid(5), "k", expression).unwrap_err();
+            assert!(
+                matches!(&err, OxiflowError::InvalidDomain(m) if m.contains("'k'")),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn an_expression_has_a_lower_default_threshold_than_a_function() {
+        let wave = x() * Expression::Time;
+        let expressed = CoefficientField::from_expression(grid(5), "k", wave).unwrap();
+        let closure = CoefficientField::of_x_t(grid(5), "k", |x, t| x[0] * t);
+        assert_eq!(expressed.parallel_threshold(), 10_000);
+        assert_eq!(closure.parallel_threshold(), 100_000);
+        // The override holds for both forms.
+        for field in [expressed, closure] {
+            assert_eq!(field.with_parallel_threshold(7).parallel_threshold(), 7);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn an_expression_dispatches_without_changing_its_field_or_its_error() {
+        let (n, ctx) = (10_001, ComputeContext::new(0.5, 0.1));
+        let compute = |expression: &Expression, threshold| {
+            CoefficientField::from_expression(grid(n), "k", expression.clone())
+                .unwrap()
+                .with_parallel_threshold(threshold)
+                .compute(&scalar_state(n), &ctx)
+        };
+        let wave = (x() * 7.0).cos() * Expression::Time;
+        assert_eq!(
+            compute(&wave, 1).unwrap(),
+            compute(&wave, usize::MAX).unwrap()
+        );
+        // No value from x = 0.4 on.
+        let root = (0.4 - x()).ln() * Expression::Time;
+        let [parallel, sequential] =
+            [1, usize::MAX].map(|threshold| compute(&root, threshold).unwrap_err().to_string());
+        assert!(sequential.contains("node 4000 at"), "{sequential}");
+        assert_eq!(parallel, sequential);
     }
 }
